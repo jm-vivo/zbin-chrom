@@ -3,13 +3,17 @@ import { Application, GlobalShortcut, Tray, Window } from "nsh/desktop";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
+  ensureBridgeStarted,
   moveSelection,
   openItem,
+  pollInjectedChanges,
   pollSourceChanges,
   quickOpen,
   requestSearchFocus,
   selectedItem,
+  setActivePage,
   setQuickOpen,
+  shutdownBridge,
   syncAll,
   syncIntervalSec,
   toggleQuickOpen,
@@ -19,6 +23,7 @@ import {
 function AppRoot() {
   effect(() => {
     untracked(() => {
+      void ensureBridgeStarted();
       void syncAll();
     });
 
@@ -39,6 +44,10 @@ function AppRoot() {
           label: "快速搜索",
           shortcut: "alt+space",
           onSelect: () => setQuickOpen(true),
+        },
+        {
+          label: "多账号一键同步",
+          onSelect: () => setActivePage("sources"),
         },
         {
           label: "立即同步",
@@ -75,7 +84,14 @@ function AppRoot() {
       { when: "notEditing" },
     );
 
+    // Fast 2.5s check for newly injected Google accounts from companion Chrome extension
+    const injectPollTimer = setInterval(() => {
+      void pollInjectedChanges();
+    }, 2500);
+
     cleanup(() => {
+      clearInterval(injectPollTimer);
+      shutdownBridge();
       unbindSearch();
       unbindNav();
       if (shortcutRegistered) {

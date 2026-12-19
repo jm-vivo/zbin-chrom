@@ -1,8 +1,20 @@
 import fs from "fs/promises";
-import { batch, Clipboard, computed, signal, untracked } from "nsh";
-import { revealPath } from "nsh/desktop";
+import { batch, Clipboard, computed, openUrl, Picker, signal, untracked } from "nsh";
+import { openPath, revealPath } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
-import { exportBackupJson } from "./core/backup";
+import { fileURLToPath } from "url";
+import {
+  BRIDGE_PORT,
+  loadImportedSources,
+  loadInjectedAccounts,
+  readInjectedSignature,
+  removeImportedSource,
+  removeInjectedAccount,
+  saveImportedSource,
+  startLocalBridge,
+  stopLocalBridge,
+} from "./core/account-bridge";
+import { exportBackupJson, mergeUserData } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
@@ -13,6 +25,7 @@ import {
 } from "./core/dedupe";
 import { discoverSources } from "./core/discovery";
 import { toNetscapeHtml } from "./core/exporter";
+import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
@@ -28,6 +41,7 @@ import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { loadDemoDataset } from "./core/sample-data";
 import { createIndex, search } from "./core/search";
+import { detectAndImportFile } from "./core/smart-import";
 import type {
   ActiveView,
   DiscoveryError,
@@ -70,13 +84,38 @@ const _normalizeOptions = signal<NormalizeOptions>({
 });
 const _searchFocusTick = signal<number>(0);
 const _locale = signal<"zh-CN" | "en">("zh-CN");
+const _bridgeStatus = signal<"stopped" | "running">("stopped");
+const _extensionDir = signal<string | null>(null);
+const _isDragOver = signal<boolean>(false);
 
 let _initializedUserData = false;
 let _persistTimer: number | undefined;
 let _toastTimer: number | undefined;
+let _lastInjectedSignature = "";
+let _waitingForPermission = false;
 
 export function sources(): Source[] {
   return _sources();
+}
+
+export function bridgeStatus(): "stopped" | "running" {
+  return _bridgeStatus();
+}
+
+export function bridgePort(): number {
+  return BRIDGE_PORT;
+}
+
+export function extensionDir(): string | null {
+  return _extensionDir();
+}
+
+export function isDragOver(): boolean {
+  return _isDragOver();
+}
+
+export function setDragOver(over: boolean): void {
+  _isDragOver.set(over);
 }
 
 export function query(): string {
@@ -552,7 +591,10 @@ export function loadDemo(): void {
   showToast("已加载多浏览器演示书签库（5 个 Profile）");
 }
 
-export async function syncAll(): Promise<void> {
+export async function syncAll(options?: {
+  forceReal?: boolean;
+  silent?: boolean;
+}): Promise<void> {
   if (untracked(() => _syncStatus()) === "syncing") return;
   _syncStatus.set("syncing");
 
@@ -565,35 +607,71 @@ export async function syncAll(): Promise<void> {
       }
     }
 
-    if (untracked(() => _isDemoMode())) {
+    if (untracked(() => _isDemoMode()) && !options?.forceReal) {
       _lastSyncedAt.set(Date.now());
       _syncStatus.set("ready");
-      showToast("演示数据已刷新");
+      if (!options?.silent) showToast("演示数据已刷新");
       return;
     }
 
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
     );
-    const discovered = await discoverSources();
+    const [discovered, injected, imported] = await Promise.all([
+      discoverSources(),
+      loadInjectedAccounts(),
+      loadImportedSources(),
+    ]);
+
     const now = Date.now();
-    const mergedSources: Source[] = discovered.sources.map((s) => ({
+    const localSources: Source[] = discovered.sources.map((s) => ({
       ...s,
+      origin: "local",
       enabled: prevEnabled.get(s.id) ?? true,
       lastSyncedAt: now,
     }));
 
-    const allRaw: RawBookmark[] = [];
-    for (const src of mergedSources) {
+    const localRaw: RawBookmark[] = [];
+    for (const src of localSources) {
       try {
         const text = await fs.readFile(src.bookmarksPath, "utf8");
-        allRaw.push(...parseBookmarksJson(text, src.id));
+        localRaw.push(...parseBookmarksJson(text, src.id));
       } catch {
         // Keep other sources syncing cleanly
       }
     }
 
+    const injectedSources: Source[] = injected.sources.map((s) => ({
+      ...s,
+      enabled: prevEnabled.get(s.id) ?? true,
+    }));
+    const importedSources: Source[] = imported.sources.map((s) => ({
+      ...s,
+      enabled: prevEnabled.get(s.id) ?? true,
+    }));
+
+    // Order: live extension accounts first, then local discovered profiles, then imported files
+    const mergedSources: Source[] = [
+      ...injectedSources,
+      ...localSources,
+      ...importedSources,
+    ];
+    const allRaw: RawBookmark[] = [
+      ...injected.rawBookmarks,
+      ...localRaw,
+      ...imported.rawBookmarks,
+    ];
+
+    _lastInjectedSignature = injected.signature;
+    if (localSources.length > 0) {
+      _waitingForPermission = false;
+    }
+
     batch(() => {
+      if (options?.forceReal) {
+        _isDemoMode.set(false);
+        _healthMap.set({});
+      }
       _sources.set(mergedSources);
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
@@ -601,13 +679,58 @@ export async function syncAll(): Promise<void> {
       _syncStatus.set("ready");
     });
 
-    if (mergedSources.length > 0) {
+    if (!options?.silent && mergedSources.length > 0) {
+      const extPart =
+        injectedSources.length > 0
+          ? `（含 ${injectedSources.length} 个联网账号）`
+          : "";
       showToast(
-        `已同步 ${mergedSources.length} 个来源，共 ${untracked(() => _items()).length} 条书签`,
+        `已同步 ${mergedSources.length} 个来源${extPart}，共 ${untracked(() => _items()).length} 条书签`,
       );
     }
   } catch {
     _syncStatus.set("error");
+  }
+}
+
+export async function ensureBridgeStarted(): Promise<void> {
+  await startLocalBridge((status) => {
+    _bridgeStatus.set(status);
+  });
+}
+
+export function shutdownBridge(): void {
+  stopLocalBridge();
+  _bridgeStatus.set("stopped");
+}
+
+/**
+ * Lightweight 2.5s poller: detects new Google account injections from the companion Chrome extension
+ * and automatically detects when macOS Full Disk Access permission starts working.
+ */
+export async function pollInjectedChanges(): Promise<void> {
+  if (untracked(() => _syncStatus() === "syncing")) return;
+
+  const sig = await readInjectedSignature();
+  if (sig !== _lastInjectedSignature) {
+    _lastInjectedSignature = sig;
+    if (sig.length > 0) {
+      await syncAll({ forceReal: true });
+      return;
+    }
+    if (!untracked(() => _isDemoMode())) {
+      await syncAll({ forceReal: true, silent: true });
+      return;
+    }
+  }
+
+  // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
+  if (_waitingForPermission && !untracked(() => _isDemoMode())) {
+    const discovered = await discoverSources();
+    if (discovered.sources.length > 0) {
+      _waitingForPermission = false;
+      await syncAll({ forceReal: true });
+    }
   }
 }
 
@@ -618,16 +741,263 @@ export async function pollSourceChanges(): Promise<void> {
 
   for (const src of current) {
     if (!src.enabled) continue;
+    if (src.origin === "extension" || src.origin === "imported") continue;
     try {
       const stats = await fs.stat(src.bookmarksPath);
       if (src.mtimeMs !== undefined && stats.mtimeMs !== src.mtimeMs) {
-        await syncAll();
+        await syncAll({ silent: true });
         return;
       }
     } catch {
       // Ignore transient stat failures during background polling
     }
   }
+}
+
+/**
+ * Materializes the self-contained MV3 extension into `${dataDir}/chrome-extension/`,
+ * copies `chrome://extensions` to clipboard, opens Finder to the folder, and ensures the sync bridge is live.
+ */
+export async function prepareExtensionInstall(): Promise<void> {
+  await ensureBridgeStarted();
+
+  let dir: string | null = null;
+  try {
+    dir = await materializeExtensionBundle();
+    _extensionDir.set(dir);
+  } catch {
+    showToast("生成同步插件文件夹失败，请检查应用数据目录权限");
+    return;
+  }
+
+  try {
+    await Clipboard.writeText("chrome://extensions");
+  } catch {
+    // Clipboard optional
+  }
+
+  if (dir) {
+    try {
+      await openPath(dir);
+    } catch {
+      try {
+        await revealPath(dir);
+      } catch {
+        // Ignore headless
+      }
+    }
+    showToast(
+      "已打开插件文件夹并复制 chrome://extensions，在浏览器粘贴回车后直接拖入文件夹即可！",
+    );
+  } else {
+    showToast("当前环境暂无本地数据目录，无法生成插件文件夹");
+  }
+}
+
+export async function copyExtensionsUrl(): Promise<void> {
+  try {
+    await Clipboard.writeText("chrome://extensions");
+    showToast("已复制 chrome://extensions，在浏览器地址栏按 ⌘V 回车即可打开");
+  } catch {
+    showToast("复制失败：请手动在地址栏输入 chrome://extensions");
+  }
+}
+
+export async function openSystemPrivacySettings(): Promise<void> {
+  _waitingForPermission = true;
+  try {
+    await openUrl(
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+    );
+    showToast(
+      "已打开「完全磁盘访问权限」，勾选「书签中枢」后返回将自动扫描全部浏览器",
+    );
+  } catch {
+    showToast("请手动打开：系统设置 → 隐私与安全性 → 完全磁盘访问权限");
+  }
+}
+
+async function applyImportedEntries(
+  entries: { name: string; content: string }[],
+): Promise<number> {
+  let totalBookmarks = 0;
+  let restoredMetaCount = 0;
+  const summaries: string[] = [];
+  const opts = untracked(() => _normalizeOptions());
+  const addedSources: Source[] = [];
+  const addedRaw: RawBookmark[] = [];
+  let updatedUserData = untracked(() => _userData());
+  let userDataDirty = false;
+
+  for (const entry of entries) {
+    try {
+      const res = detectAndImportFile(entry.name, entry.content, opts);
+      summaries.push(res.summary);
+
+      if (res.kind === "json-backup" && res.userData) {
+        updatedUserData = mergeUserData(updatedUserData, res.userData);
+        restoredMetaCount += Object.keys(res.userData).length;
+        userDataDirty = true;
+        continue;
+      }
+
+      if (res.source && res.bookmarks.length > 0) {
+        const persisted = { ...res.source, origin: "imported" as const };
+        await saveImportedSource(persisted, res.bookmarks);
+        addedSources.push(persisted);
+        addedRaw.push(...res.bookmarks);
+        totalBookmarks += res.bookmarks.length;
+
+        if (Object.keys(res.tagsByCanonicalUrl).length > 0) {
+          const nextData: UserData = { ...updatedUserData };
+          for (const [canon, tags] of Object.entries(res.tagsByCanonicalUrl)) {
+            const id = fnv1aHex(canon);
+            const existing = nextData[id] ?? {};
+            nextData[id] = {
+              ...existing,
+              tags: Array.from(new Set([...(existing.tags ?? []), ...tags])),
+            };
+          }
+          updatedUserData = nextData;
+          userDataDirty = true;
+        }
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "导入文件解析失败");
+    }
+  }
+
+  if (userDataDirty) {
+    _userData.set(updatedUserData);
+    schedulePersist();
+  }
+
+  if (addedSources.length > 0) {
+    const addedIds = new Set(addedSources.map((s) => s.id));
+    batch(() => {
+      const wasDemo = _isDemoMode();
+      _isDemoMode.set(false);
+      if (wasDemo) {
+        _healthMap.set({});
+        _sources.set(addedSources);
+        _rawBookmarks.set(addedRaw);
+      } else {
+        _sources.update((prev) => [
+          ...prev.filter((s) => !addedIds.has(s.id)),
+          ...addedSources,
+        ]);
+        _rawBookmarks.update((prev) => [
+          ...prev.filter((b) => !addedIds.has(b.sourceId)),
+          ...addedRaw,
+        ]);
+      }
+      _lastSyncedAt.set(Date.now());
+      _syncStatus.set("ready");
+      _activePage.set("library");
+      _activeView.set("all");
+      _selectedId.set(null);
+    });
+    showToast(`✦ 导入成功：${summaries.join("、")}`);
+  } else if (restoredMetaCount > 0) {
+    showToast(`✦ 已从备份恢复 ${restoredMetaCount} 条标签与备注`);
+  }
+
+  return totalBookmarks;
+}
+
+/**
+ * Opens the native file picker so beginners can pick Chrome `Bookmarks`, exported `.html`, or JSON backup files.
+ */
+export async function pickAndImportFiles(): Promise<number> {
+  try {
+    const picked = await Picker.pickFiles({ multiple: true });
+    if (!picked || picked.length === 0) return 0;
+
+    const entries: { name: string; content: string }[] = [];
+    for (const item of picked) {
+      if (item.status === "read" && item.file) {
+        const content = await item.file.text();
+        entries.push({ name: item.name, content });
+      }
+    }
+    if (entries.length === 0) {
+      showToast("所选文件过大或无法读取");
+      return 0;
+    }
+    return await applyImportedEntries(entries);
+  } catch (err) {
+    showToast(
+      `选择文件失败：${err instanceof Error ? err.message : "未授予文件选择权限"}`,
+    );
+    return 0;
+  }
+}
+
+/**
+ * Handles drag-and-drop of local Chrome `Bookmarks`, Netscape `.html`, or JSON backup files onto the app window.
+ */
+export async function importDroppedFiles(payload: {
+  uris: string[];
+  files: { file: File | null; name: string; status: string }[];
+}): Promise<number> {
+  _isDragOver.set(false);
+  const entries: { name: string; content: string }[] = [];
+
+  for (const uri of payload.uris) {
+    try {
+      const filePath = uri.startsWith("file:") ? fileURLToPath(uri) : uri;
+      const content = await fs.readFile(filePath, "utf8");
+      const name = filePath.split(/[\\/]/).pop() || "Bookmarks";
+      entries.push({ name, content });
+    } catch {
+      // Skip unreadable dropped items (e.g. folders)
+    }
+  }
+
+  for (const item of payload.files) {
+    if (item.status === "read" && item.file) {
+      try {
+        const content = await item.file.text();
+        entries.push({ name: item.name, content });
+      } catch {
+        // Skip unreadable
+      }
+    }
+  }
+
+  if (entries.length === 0) {
+    showToast("请拖入 Chrome Bookmarks 文件、导出的 .html 书签或 JSON 备份文件");
+    return 0;
+  }
+  return await applyImportedEntries(entries);
+}
+
+/**
+ * Removes an extension-synced or manually imported source from disk and the current library.
+ */
+export async function removeSavedSource(sourceId: string): Promise<void> {
+  const src = untracked(() => sourceById(sourceId));
+  if (!src) return;
+
+  if (src.origin === "extension") {
+    await removeInjectedAccount(sourceId);
+    _lastInjectedSignature = await readInjectedSignature();
+  } else if (src.origin === "imported") {
+    await removeImportedSource(sourceId);
+  } else {
+    toggleSource(sourceId);
+    showToast("本机浏览器来源已停用（可随时重新开启）");
+    return;
+  }
+
+  batch(() => {
+    _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
+    _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
+    if (_activeView() === `source:${sourceId}`) {
+      _activeView.set("all");
+    }
+  });
+  showToast(`已移除来源「${src.account ?? src.name}」`);
 }
 
 export async function openItem(id: string, sourceId?: string): Promise<void> {

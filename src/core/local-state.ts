@@ -2,6 +2,8 @@ export interface ProfileMeta {
   profileDir: string;
   name: string;
   account?: string;
+  gaiaName?: string;
+  hostedDomain?: string;
 }
 
 interface LocalStateFile {
@@ -10,15 +12,35 @@ interface LocalStateFile {
       string,
       {
         name?: unknown;
+        shortcut_name?: unknown;
         gaia_name?: unknown;
         user_name?: unknown;
+        hosted_domain?: unknown;
       }
     >;
   };
 }
 
+interface PreferencesFile {
+  profile?: {
+    name?: unknown;
+  };
+  account_info?: Array<{
+    email?: unknown;
+    full_name?: unknown;
+    given_name?: unknown;
+    hosted_domain?: unknown;
+  }>;
+}
+
+function cleanStr(val: unknown): string | undefined {
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /**
- * Parses Chromium's `Local State` JSON and extracts profile directories, display names, and accounts.
+ * Parses Chromium's `Local State` JSON and extracts profile directories, display names, and Google accounts.
  */
 export function parseLocalState(text: string): ProfileMeta[] {
   let parsed: LocalStateFile;
@@ -36,23 +58,21 @@ export function parseLocalState(text: string): ProfileMeta[] {
   const profiles: ProfileMeta[] = [];
   for (const [profileDir, info] of Object.entries(cache)) {
     if (!info || typeof info !== "object") continue;
+    const gaiaName = cleanStr(info.gaia_name);
     const rawName =
-      typeof info.name === "string" && info.name.trim()
-        ? info.name.trim()
-        : typeof info.gaia_name === "string" && info.gaia_name.trim()
-          ? info.gaia_name.trim()
-          : profileDir === "Default"
-            ? "默认"
-            : profileDir;
-    const account =
-      typeof info.user_name === "string" && info.user_name.trim()
-        ? info.user_name.trim()
-        : undefined;
+      cleanStr(info.name) ??
+      cleanStr(info.shortcut_name) ??
+      gaiaName ??
+      (profileDir === "Default" ? "默认" : profileDir);
+    const account = cleanStr(info.user_name);
+    const hostedDomain = cleanStr(info.hosted_domain);
 
     profiles.push({
       profileDir,
       name: rawName,
       account,
+      gaiaName,
+      hostedDomain,
     });
   }
 
@@ -63,4 +83,29 @@ export function parseLocalState(text: string): ProfileMeta[] {
   });
 
   return profiles;
+}
+
+/**
+ * Fallback parser for `<Profile>/Preferences` JSON to recover signed-in Google account email and name
+ * when `Local State` is missing or lacks `user_name`.
+ */
+export function parsePreferencesAccount(
+  text: string,
+): { account?: string; gaiaName?: string; profileName?: string } {
+  let parsed: PreferencesFile;
+  try {
+    parsed = JSON.parse(text) as PreferencesFile;
+  } catch {
+    return {};
+  }
+
+  const firstAcc = Array.isArray(parsed.account_info)
+    ? parsed.account_info[0]
+    : undefined;
+
+  return {
+    account: cleanStr(firstAcc?.email),
+    gaiaName: cleanStr(firstAcc?.full_name) ?? cleanStr(firstAcc?.given_name),
+    profileName: cleanStr(parsed.profile?.name),
+  };
 }

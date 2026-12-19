@@ -8,12 +8,17 @@ export type BrowserKind =
 
 export type HealthState = "ok" | "dead" | "redirect";
 
+export type SourceOrigin = "local" | "extension" | "imported";
+
 export interface Source {
   id: string;
   browser: BrowserKind;
   profileDir: string;
   name: string;
   account?: string;
+  gaiaName?: string;
+  channel?: string;
+  origin?: SourceOrigin;
   bookmarksPath: string;
   enabled: boolean;
   lastSyncedAt?: number;

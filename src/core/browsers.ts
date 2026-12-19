@@ -1,5 +1,15 @@
 import type { BrowserKind } from "./types";
 
+export interface BrowserChannel {
+  channelId: string;
+  label: string;
+  dirs: {
+    macos: string | null;
+    windows: string | null;
+    linux: string | null;
+  };
+}
+
 export interface BrowserMeta {
   kind: BrowserKind;
   label: string;
@@ -11,6 +21,7 @@ export interface BrowserMeta {
     windows: string | null;
     linux: string | null;
   };
+  extraChannels?: readonly BrowserChannel[];
 }
 
 export const BROWSERS: readonly BrowserMeta[] = [
@@ -25,6 +36,26 @@ export const BROWSERS: readonly BrowserMeta[] = [
       windows: "AppData/Local/Google/Chrome/User Data",
       linux: ".config/google-chrome",
     },
+    extraChannels: [
+      {
+        channelId: "beta",
+        label: "Chrome Beta",
+        dirs: {
+          macos: "Library/Application Support/Google/Chrome Beta",
+          windows: "AppData/Local/Google/Chrome Beta/User Data",
+          linux: ".config/google-chrome-beta",
+        },
+      },
+      {
+        channelId: "canary",
+        label: "Chrome Canary",
+        dirs: {
+          macos: "Library/Application Support/Google/Chrome Canary",
+          windows: "AppData/Local/Google/Chrome SxS/User Data",
+          linux: ".config/google-chrome-unstable",
+        },
+      },
+    ],
   },
   {
     kind: "edge",
@@ -109,6 +140,18 @@ export function normalizePlatform(
   return null;
 }
 
+function joinHomePath(
+  os: "macos" | "windows" | "linux",
+  home: string,
+  rel: string,
+): string {
+  const cleanHome = home.replace(/[\\/]+$/, "");
+  if (os === "windows") {
+    return `${cleanHome}\\${rel.replace(/\//g, "\\")}`;
+  }
+  return `${cleanHome}/${rel}`;
+}
+
 export function userDataDir(
   kind: BrowserKind,
   platform: string,
@@ -118,9 +161,48 @@ export function userDataDir(
   if (!os) return null;
   const rel = getBrowserMeta(kind).dirs[os];
   if (!rel) return null;
-  const cleanHome = home.replace(/[\\/]+$/, "");
-  if (os === "windows") {
-    return `${cleanHome}\\${rel.replace(/\//g, "\\")}`;
+  return joinHomePath(os, home, rel);
+}
+
+export interface BrowserDataRoot {
+  kind: BrowserKind;
+  channelId?: string;
+  channelLabel?: string;
+  dir: string;
+}
+
+/**
+ * Returns all Chromium data root directories (including stable + Beta/Canary channels) for a platform.
+ */
+export function allBrowserDataRoots(
+  platform: string,
+  home: string,
+): BrowserDataRoot[] {
+  const os = normalizePlatform(platform);
+  if (!os) return [];
+
+  const roots: BrowserDataRoot[] = [];
+  for (const browser of BROWSERS) {
+    const mainRel = browser.dirs[os];
+    if (mainRel) {
+      roots.push({
+        kind: browser.kind,
+        dir: joinHomePath(os, home, mainRel),
+      });
+    }
+    if (browser.extraChannels) {
+      for (const ch of browser.extraChannels) {
+        const chRel = ch.dirs[os];
+        if (chRel) {
+          roots.push({
+            kind: browser.kind,
+            channelId: ch.channelId,
+            channelLabel: ch.label,
+            dir: joinHomePath(os, home, chRel),
+          });
+        }
+      }
+    }
   }
-  return `${cleanHome}/${rel}`;
+  return roots;
 }

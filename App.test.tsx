@@ -61,7 +61,30 @@ describe("书签中枢 App E2E", () => {
 
     await app.press("id:nav-sources-page");
     await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+    expect(app.shows("id:account-connect-wizard")).toBe(true);
     expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+
+    // Test 1-click file picker import on SourcesPage
+    const sampleHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>账号导出</H3>
+  <DL><p>
+    <DT><A HREF="https://docs.python.org/3/" ADD_DATE="1797604200">Python 官方文档</A>
+  </DL><p>
+</DL><p>`;
+    app.onPick(() => [
+      {
+        name: "work_google_bookmarks.html",
+        type: "text/html",
+        data: new TextEncoder().encode(sampleHtml),
+      },
+    ]);
+    await app.press("id:sources-pick-file-btn");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Python 官方文档")),
+      { timeout: 5000 },
+    );
+    expect(app.texts()).toContain("Python 官方文档");
 
     await app.press("id:nav-settings-page");
     await app.waitUntil(() => app.shows("id:settings-page"), { timeout: 5000 });

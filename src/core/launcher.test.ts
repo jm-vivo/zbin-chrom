@@ -28,6 +28,36 @@ describe("launchCommand", () => {
     expect(edge?.args[3]).toBe("--profile-directory=Default");
   });
 
+  test("opens browser without --profile-directory for extension or imported sources", () => {
+    const ext = launchCommand(
+      {
+        browser: "chrome",
+        profileDir: "alice@company.dev",
+        origin: "extension",
+      },
+      "https://nsh.dev",
+      "macos",
+    );
+    expect(ext).toEqual({
+      command: "open",
+      args: ["-a", "Google Chrome", "https://nsh.dev"],
+    });
+
+    const imp = launchCommand(
+      {
+        browser: "edge",
+        profileDir: "bookmarks_export",
+        origin: "imported",
+      },
+      "https://github.com",
+      "macos",
+    );
+    expect(imp).toEqual({
+      command: "open",
+      args: ["-a", "Microsoft Edge", "https://github.com"],
+    });
+  });
+
   test("returns null on non-macOS platforms so caller falls back to openUrl", () => {
     expect(
       launchCommand(

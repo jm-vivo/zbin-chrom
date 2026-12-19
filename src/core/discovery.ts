@@ -2,8 +2,12 @@ import fs from "fs/promises";
 import os from "os";
 import { join } from "path";
 import process from "process";
-import { BROWSERS, userDataDir } from "./browsers";
-import { parseLocalState, type ProfileMeta } from "./local-state";
+import { allBrowserDataRoots } from "./browsers";
+import {
+  parseLocalState,
+  parsePreferencesAccount,
+  type ProfileMeta,
+} from "./local-state";
 import type { DiscoveryError, Source } from "./types";
 
 export interface FsLike {
@@ -24,6 +28,27 @@ export interface DiscoverResult {
   errors: DiscoveryError[];
 }
 
+const SKIP_DIRS = new Set([
+  "Crashpad",
+  "GrShaderCache",
+  "GraphiteDawnCache",
+  "ShaderCache",
+  "Subresource Filter",
+  "WidevineCdm",
+  "Safe Browsing",
+  "CertificateRevocation",
+  "Crowd Deny",
+  "FileTypePolicies",
+  "MEIPreload",
+  "OriginTrials",
+  "PKIMetadata",
+  "SSLErrorAssistant",
+  "SafetyTips",
+  "System Profile",
+  "Guest Profile",
+  "Snapshots",
+]);
+
 function getErrorCode(err: unknown): string {
   if (err && typeof err === "object" && "code" in err) {
     const code = (err as { code?: unknown }).code;
@@ -40,12 +65,14 @@ function isPermissionError(code: string): boolean {
   );
 }
 
-function isProfileDirName(name: string): boolean {
-  return name === "Default" || /^Profile \d+$/.test(name);
+function isCandidateProfileDir(name: string): boolean {
+  if (!name || name.startsWith(".") || SKIP_DIRS.has(name)) return false;
+  return name === "Default" || /^Profile \d+$/.test(name) || /^Person \d+$/.test(name);
 }
 
 /**
- * Discovers installed Chromium-family browser profiles and their Bookmarks files.
+ * Discovers installed Chromium-family browser profiles (across stable + Beta/Canary channels)
+ * and enriches each profile with its Google account email from `Local State` and `<Profile>/Preferences`.
  * Permission failures (EPERM / EACCES / ERR_ACCESS_DENIED) are captured in `errors` rather than thrown.
  */
 export async function discoverSources(
@@ -75,10 +102,10 @@ export async function discoverSources(
 
   const sources: Source[] = [];
   const errors: DiscoveryError[] = [];
+  const roots = allBrowserDataRoots(platform, homeDir);
 
-  for (const browser of BROWSERS) {
-    const baseDir = userDataDir(browser.kind, platform, homeDir);
-    if (!baseDir) continue;
+  for (const root of roots) {
+    const baseDir = root.dir;
 
     let baseExists = false;
     try {
@@ -87,7 +114,7 @@ export async function discoverSources(
       const code = getErrorCode(err);
       if (isPermissionError(code)) {
         errors.push({
-          browser: browser.kind,
+          browser: root.kind,
           path: baseDir,
           code,
           message: err instanceof Error ? err.message : undefined,
@@ -98,19 +125,22 @@ export async function discoverSources(
 
     if (!baseExists) continue;
 
-    let profiles: ProfileMeta[] = [];
+    // 1. Read Local State metadata
+    const profileMap = new Map<string, ProfileMeta>();
     const localStatePath = join(baseDir, "Local State");
 
     try {
       if (await fsImpl.exists(localStatePath)) {
         const text = await fsImpl.readFile(localStatePath, "utf8");
-        profiles = parseLocalState(text);
+        for (const meta of parseLocalState(text)) {
+          profileMap.set(meta.profileDir, meta);
+        }
       }
     } catch (err) {
       const code = getErrorCode(err);
       if (isPermissionError(code)) {
         errors.push({
-          browser: browser.kind,
+          browser: root.kind,
           path: localStatePath,
           code,
           message: err instanceof Error ? err.message : undefined,
@@ -119,43 +149,81 @@ export async function discoverSources(
       }
     }
 
-    if (profiles.length === 0) {
-      try {
-        const entries = await fsImpl.readdir(baseDir);
-        const dirs = entries.filter(isProfileDirName).sort((a, b) => {
-          if (a === "Default") return -1;
-          if (b === "Default") return 1;
-          return a.localeCompare(b);
-        });
-        profiles = dirs.map((profileDir) => ({
-          profileDir,
-          name: profileDir === "Default" ? "默认" : profileDir,
-        }));
-      } catch (err) {
-        const code = getErrorCode(err);
-        if (isPermissionError(code)) {
-          errors.push({
-            browser: browser.kind,
-            path: baseDir,
-            code,
-            message: err instanceof Error ? err.message : undefined,
+    // 2. Union with directory scan so profiles missing from Local State are never dropped
+    try {
+      const entries = await fsImpl.readdir(baseDir);
+      for (const entry of entries) {
+        if (!isCandidateProfileDir(entry)) continue;
+        if (!profileMap.has(entry)) {
+          profileMap.set(entry, {
+            profileDir: entry,
+            name: entry === "Default" ? "默认" : entry,
           });
         }
+      }
+    } catch (err) {
+      const code = getErrorCode(err);
+      if (isPermissionError(code) && profileMap.size === 0) {
+        errors.push({
+          browser: root.kind,
+          path: baseDir,
+          code,
+          message: err instanceof Error ? err.message : undefined,
+        });
         continue;
       }
     }
+
+    const profiles = Array.from(profileMap.values()).sort((a, b) => {
+      if (a.profileDir === "Default") return -1;
+      if (b.profileDir === "Default") return 1;
+      return a.profileDir.localeCompare(b.profileDir);
+    });
 
     for (const profile of profiles) {
       const bookmarksPath = join(baseDir, profile.profileDir, "Bookmarks");
       try {
         if (!(await fsImpl.exists(bookmarksPath))) continue;
         const stats = await fsImpl.stat(bookmarksPath);
+
+        // 3. Fallback to <Profile>/Preferences for Google account email when Local State omits it
+        let account = profile.account;
+        let gaiaName = profile.gaiaName;
+        let displayName = profile.name;
+
+        if (!account) {
+          const prefsPath = join(baseDir, profile.profileDir, "Preferences");
+          try {
+            if (await fsImpl.exists(prefsPath)) {
+              const prefText = await fsImpl.readFile(prefsPath, "utf8");
+              const prefInfo = parsePreferencesAccount(prefText);
+              if (prefInfo.account) account = prefInfo.account;
+              if (!gaiaName && prefInfo.gaiaName) gaiaName = prefInfo.gaiaName;
+              if (
+                (displayName === "默认" || /^Profile \d+$/.test(displayName)) &&
+                prefInfo.profileName
+              ) {
+                displayName = prefInfo.profileName;
+              }
+            }
+          } catch {
+            // Optional enrichment — ignore if Preferences is unreadable
+          }
+        }
+
+        const idPrefix = root.channelId
+          ? `${root.kind}-${root.channelId}`
+          : root.kind;
+
         sources.push({
-          id: `${browser.kind}:${profile.profileDir}`,
-          browser: browser.kind,
+          id: `${idPrefix}:${profile.profileDir}`,
+          browser: root.kind,
           profileDir: profile.profileDir,
-          name: profile.name,
-          account: profile.account,
+          name: displayName,
+          account,
+          gaiaName,
+          channel: root.channelLabel,
+          origin: "local",
           bookmarksPath,
           enabled: true,
           mtimeMs: stats.mtimeMs,
@@ -164,7 +232,7 @@ export async function discoverSources(
         const code = getErrorCode(err);
         if (isPermissionError(code)) {
           errors.push({
-            browser: browser.kind,
+            browser: root.kind,
             path: bookmarksPath,
             code,
             message: err instanceof Error ? err.message : undefined,

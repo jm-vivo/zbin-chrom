@@ -42,5 +42,5 @@ inspector:
   notePlaceholder: "Add a note for search…"
   canonicalUrl: "Canonical URL"
 permission:
-  title: "Cannot read some browser bookmark folders"
-  desc: "macOS privacy blocked access to browser data directories. Grant Full Disk Access in System Settings, or explore with built-in demo data."
+  title: "Connect all your Chrome & browser Google accounts"
+  desc: "macOS blocks direct access to browser folders by default. Use the 1-click companion extension (no system permission needed, live multi-account sync), drop a bookmark file, or grant Full Disk Access."

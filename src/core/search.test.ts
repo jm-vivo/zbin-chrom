@@ -75,4 +75,22 @@ describe("search engine", () => {
     const weread = search(index, "wxds");
     expect(weread.some((h) => h.item.title.includes("微信读书"))).toBe(true);
   });
+
+  test("filters bookmarks by Google account email via in:<email>", () => {
+    const workHits = search(index, "in:zbin@company.dev");
+    expect(workHits.length).toBeGreaterThan(0);
+    for (const h of workHits) {
+      expect(
+        h.item.occurrences.some((o) => o.sourceId === "chrome:Profile 1"),
+      ).toBe(true);
+    }
+
+    const personalHits = search(index, "in:zbin.personal@gmail.com");
+    expect(personalHits.length).toBeGreaterThan(0);
+    for (const h of personalHits) {
+      expect(
+        h.item.occurrences.some((o) => o.sourceId === "chrome:Default"),
+      ).toBe(true);
+    }
+  });
 });

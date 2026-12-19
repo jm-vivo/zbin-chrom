@@ -10,11 +10,14 @@ export interface LaunchSpec {
 
 /**
  * Builds the OS command to open `url` inside a specific Chromium browser Profile.
- * On macOS: `open -na "<App Name>" --args --profile-directory=<dir> <url>`.
+ * On macOS:
+ * - For local disk profiles: `open -na "<App Name>" --args --profile-directory=<dir> <url>`.
+ * - For extension-synced or imported sources (whose `profileDir` is an account email/label rather than a Chrome directory):
+ *   `open -a "<App Name>" <url>` so we open in the right browser without creating a bogus profile directory.
  * On other platforms (v0.1): returns `null`, so callers fall back to `openUrl`.
  */
 export function launchCommand(
-  source: Pick<Source, "browser" | "profileDir">,
+  source: Pick<Source, "browser" | "profileDir" | "origin">,
   url: string,
   platform: string = process.platform,
 ): LaunchSpec | null {
@@ -22,6 +25,13 @@ export function launchCommand(
   if (os !== "macos") return null;
 
   const meta = getBrowserMeta(source.browser);
+  if (source.origin === "extension" || source.origin === "imported") {
+    return {
+      command: "open",
+      args: ["-a", meta.macAppName, url],
+    };
+  }
+
   return {
     command: "open",
     args: [
@@ -43,7 +53,7 @@ export interface OpenInSourceResult {
  * Opens `url` in the specified browser profile when supported, falling back to the system default browser.
  */
 export async function openInSource(
-  source: Pick<Source, "browser" | "profileDir"> | undefined,
+  source: Pick<Source, "browser" | "profileDir" | "origin"> | undefined,
   url: string,
 ): Promise<OpenInSourceResult> {
   if (source) {

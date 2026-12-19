@@ -44,9 +44,13 @@ export function Sidebar() {
     const grouped = new Map<BrowserKind, TreeItem[]>();
     for (const src of sources()) {
       const list = grouped.get(src.browser) ?? [];
+      const prefix = src.origin === "extension" ? "✦ " : "";
+      const displayLabel = src.account
+        ? `${prefix}${src.name} (${src.account.split("@")[0]})`
+        : `${prefix}${src.name}`;
       list.push({
         id: `source:${src.id}`,
-        label: src.name,
+        label: displayLabel,
       });
       grouped.set(src.browser, list);
     }
@@ -173,11 +177,12 @@ export function Sidebar() {
               <View class="h-px w-5 bg-sidebar-foreground/45" />
             </View>
             <View
+              testID="sidebar-connect-accounts-btn"
               role="button"
               onPress={() => setActivePage("sources")}
               class="rounded-(--radius) px-1.5 py-0.5 hover:bg-sidebar-accent"
             >
-              <Text class="text-xs text-sidebar-primary/90">管理 →</Text>
+              <Text class="text-xs text-sidebar-primary/90">＋ 接入账号</Text>
             </View>
           </View>
 

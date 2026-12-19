@@ -5,10 +5,12 @@ import {
   discoveryErrors,
   loadDemo,
   openItem,
+  pickAndImportFiles,
   query,
   results,
   searchFocusTick,
   selectedItem,
+  setActivePage,
   setQuery,
   setQuickOpen,
   setSortBy,
@@ -152,13 +154,29 @@ export function BookmarkList() {
               {t("search.empty")}
             </Text>
             <If when={sources().length === 0}>
-              <Button
-                testID="empty-load-demo-btn"
-                variant="primary"
-                size="sm"
-                label={t("actions.useDemo")}
-                onPress={() => loadDemo()}
-              />
+              <View class="flex-row flex-wrap items-center justify-center gap-2">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  label="✦ 一键接入多账号书签 →"
+                  onPress={() => setActivePage("sources")}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  label="选择 / 拖入书签文件"
+                  onPress={() => {
+                    void pickAndImportFiles();
+                  }}
+                />
+                <Button
+                  testID="empty-load-demo-btn"
+                  variant="ghost"
+                  size="sm"
+                  label={t("actions.useDemo")}
+                  onPress={() => loadDemo()}
+                />
+              </View>
             </If>
           </View>
         }

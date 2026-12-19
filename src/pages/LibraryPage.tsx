@@ -4,13 +4,26 @@ import { BookmarkList } from "../components/BookmarkList";
 import { Inspector } from "../components/Inspector";
 import { Sidebar } from "../components/Sidebar";
 import { StatusBar } from "../components/StatusBar";
-import { activePage, toastMessage } from "../store";
+import {
+  activePage,
+  importDroppedFiles,
+  isDragOver,
+  setDragOver,
+  toastMessage,
+} from "../store";
 import { SettingsPage } from "./SettingsPage";
 import { SourcesPage } from "./SourcesPage";
 
 export function LibraryPage() {
   return (
-    <View class="relative flex-1 bg-background">
+    <View
+      class="relative flex-1 bg-background"
+      onFileDragEnter={() => setDragOver(true)}
+      onFileDragLeave={() => setDragOver(false)}
+      onFileDrop={(e) => {
+        void importDroppedFiles({ uris: e.uris, files: e.files });
+      }}
+    >
       <View class="min-h-0 flex-1">
         <If
           when={activePage() === "library"}
@@ -55,6 +68,24 @@ export function LibraryPage() {
       </View>
 
       <StatusBar />
+
+      {/* Drag-and-drop file import overlay */}
+      <If when={isDragOver()}>
+        <View
+          testID="file-drop-overlay"
+          class="absolute inset-0 items-center justify-center bg-popover/90 p-8"
+        >
+          <View class="items-center gap-2.5 rounded-(--radius) border-2 border-popover-foreground/60 bg-popover px-10 py-8">
+            <Text class="text-2xl text-popover-foreground">✦</Text>
+            <Text class="font-(family-name:--font-serif) text-base font-semibold text-popover-foreground">
+              松开鼠标即可一键导入书签
+            </Text>
+            <Text class="text-xs italic text-popover-foreground/80">
+              自动识别 Chrome Bookmarks、浏览器导出的 .html 书签或 JSON 备份文件
+            </Text>
+          </View>
+        </View>
+      </If>
 
       {/* Prussian blue archival toast */}
       <If when={toastMessage()}>

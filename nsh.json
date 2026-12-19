@@ -28,11 +28,12 @@
       "write": ["${dataDir}"]
     },
     "homeDir": true,
+    "picker": true,
     "process": {
-      "execute": ["open"]
+      "execute": ["open", "python3"]
     },
     "openUrl": {
-      "schemes": ["http", "https"]
+      "schemes": ["http", "https", "x-apple.systempreferences"]
     },
     "clipboard": true,
     "application": true,

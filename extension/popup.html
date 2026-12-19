@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>书签中枢 · 一键同步</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    width: 348px;
+    background: #F8F2E4;
+    color: #0A2B63;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .serif { font-family: "New York", "Iowan Old Style", Georgia, "Songti SC", serif; }
+  .mono { font-family: "SF Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  .header {
+    background: #083884;
+    color: #F4E8D0;
+    padding: 14px 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid #1C4EA3;
+  }
+  .brand { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; }
+  .pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 2px;
+    border: 1px solid rgba(244, 232, 208, 0.38);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #9FB5DA; }
+  .dot.on { background: #6EE7B7; }
+  .main { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: #FBF7EC;
+    border: 1px solid #D4C7AA;
+    border-radius: 3px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .eyebrow { font-size: 10px; letter-spacing: 0.14em; color: #083884; text-transform: uppercase; }
+  .rule { width: 18px; height: 1px; background: rgba(8, 56, 132, 0.45); margin-top: 2px; }
+  .acc-email { font-size: 14px; font-weight: 600; color: #0A2B63; word-break: break-all; }
+  .meta { font-size: 11.5px; color: #4A6594; display: flex; gap: 8px; align-items: center; }
+  .label-row { display: flex; flex-direction: column; gap: 4px; }
+  .label-row label { font-size: 11px; color: #4A6594; }
+  .label-row input {
+    width: 100%;
+    padding: 6px 8px;
+    border: 1px solid #B8CBE4;
+    border-radius: 2px;
+    background: #F8F2E4;
+    color: #0A2B63;
+    font-size: 12.5px;
+    outline: none;
+  }
+  .label-row input:focus { border-color: #083884; }
+  .cta {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid #083884;
+    border-radius: 3px;
+    background: #083884;
+    color: #F6ECD8;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .cta:hover { background: #0C439E; }
+  .cta:disabled { opacity: 0.45; cursor: not-allowed; }
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: #0A2B63;
+    padding-top: 2px;
+  }
+  .status-msg {
+    font-size: 12px;
+    padding: 8px 10px;
+    border-radius: 2px;
+    border: 1px solid #D4C7AA;
+    background: #EFE5CE;
+    color: #0A2B63;
+    display: none;
+  }
+  .status-msg.ok { border-color: #166534; background: rgba(22, 101, 52, 0.08); color: #166534; display: block; }
+  .status-msg.err { border-color: #A61B1B; background: rgba(166, 27, 27, 0.08); color: #A61B1B; display: block; }
+  .synced-list { display: flex; flex-direction: column; gap: 5px; }
+  .synced-item {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(212, 199, 170, 0.6);
+  }
+  .synced-item:last-child { border-bottom: none; }
+  .hint { font-size: 11px; color: #4A6594; font-style: italic; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand serif"><span>✦</span><span>书签中枢</span></div>
+    <div class="pill"><span id="connDot" class="dot"></span><span id="connText">检测连接…</span></div>
+  </div>
+  <div class="main">
+    <div class="card">
+      <div>
+        <div class="eyebrow serif">CURRENT ACCOUNT · 当前浏览器账号</div>
+        <div class="rule"></div>
+      </div>
+      <div id="accountEmail" class="acc-email serif">正在识别 Google 账号…</div>
+      <div class="meta">
+        <span id="browserLabel">Google Chrome</span>
+        <span>|</span>
+        <span id="bookmarkCount" class="mono">0 条书签</span>
+      </div>
+      <div class="label-row">
+        <label for="profileInput">账号显示名称（例如：工作账号 / 个人账号）</label>
+        <input id="profileInput" type="text" placeholder="自动使用邮箱前缀" />
+      </div>
+      <button id="syncBtn" class="cta" disabled>✦ 一键注入当前账号书签 →</button>
+      <label class="toggle-row">
+        <span>书签变动自动联网同步（推荐）</span>
+        <input id="autoSyncCheck" type="checkbox" checked />
+      </label>
+      <div id="statusMsg" class="status-msg"></div>
+    </div>
+
+    <div class="card">
+      <div>
+        <div class="eyebrow serif">SYNCED ACCOUNTS · 已汇总账号</div>
+        <div class="rule"></div>
+      </div>
+      <div id="syncedList" class="synced-list">
+        <div class="hint">尚未同步账号，点击上方按钮即可一键注入。</div>
+      </div>
+      <div class="hint">提示：切换到其他 Chrome / Edge 账号窗口，再点一次即可汇总全部 Google 账号书签。</div>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

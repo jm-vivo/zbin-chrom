@@ -1,10 +1,12 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
+  bridgeStatus,
   exportHtml,
   isDemoMode,
   lastSyncedAt,
   results,
+  setActivePage,
   setQuickOpen,
   syncAll,
   syncStatus,
@@ -29,9 +31,19 @@ export function StatusBar() {
         </Text>
         <Text class="text-xs text-muted-foreground/45">|</Text>
         <Text class="text-xs italic text-muted-foreground">{syncLabel()}</Text>
+        <Text class="text-xs text-muted-foreground/45">|</Text>
+        <Badge
+          label={
+            bridgeStatus() === "running"
+              ? "● 多账号同步就绪"
+              : "＋ 接入浏览器账号"
+          }
+          variant={bridgeStatus() === "running" ? "accent" : "default"}
+          onPress={() => setActivePage("sources")}
+        />
         <If when={isDemoMode()}>
           <Text class="text-xs text-muted-foreground/45">|</Text>
-          <Badge label={t("status.demoMode")} variant="accent" />
+          <Badge label={t("status.demoMode")} variant="warning" />
         </If>
       </View>
 
@@ -47,6 +59,12 @@ export function StatusBar() {
           </Text>
           <Kbd>⌥Space</Kbd>
         </View>
+        <Button
+          size="sm"
+          variant="ghost"
+          label="＋ 接入/导入"
+          onPress={() => setActivePage("sources")}
+        />
         <Button
           size="sm"
           variant="ghost"
