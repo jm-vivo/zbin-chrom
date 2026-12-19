@@ -306,8 +306,10 @@ zbin-chrom/
 
 ## 10. 视觉与交互规范
 
-- 系统原生风格：macOS 使用 `sidebar` 背板材质、隐藏标题栏、红绿灯嵌入侧边栏顶部。
-- 每个浏览器一个识别色（Chrome 蓝、Edge 青、Brave 橙、Arc 紫、Vivaldi 红），来源徽章 = 色点 + Profile 名。
+> 详细视觉风格与设计 Token 规范见 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md)（v0.2 升级方向：**蓝晒藏书馆 Cyanotype Archive**，普鲁士蓝 `#083884` × 暖羊皮纸 `#F4E8D0` × 编辑感衬线与 1px 锋利发丝控件）。
+
+- 系统原生 + 蓝晒编目风格：macOS 隐藏标题栏、红绿灯嵌入深蓝晒侧边栏顶部；浅色模式采用「深蓝侧栏 + 暖羊皮纸主区」，深色模式采用「午夜蓝晒 + 象牙米白」。
+- 每个浏览器采用低饱和古典版画颜料识别色（钴蓝 Chrome、铜绿 Edge、朱砂赭 Brave、紫藤 Arc、胭脂红 Vivaldi），来源徽章 = 颜料色点 + Profile 名。
 - 键盘优先：`⌘K` 聚焦搜索、`↑↓` 移动、`↵` 打开、`⌘↵` 选择 Profile 打开、`⌘C` 复制、`⌘D` 星标、`⌘⌫` 从库隐藏。
 - 浅色 / 深色跟随系统；所有颜色走 `theme.json` 语义 token。
 
