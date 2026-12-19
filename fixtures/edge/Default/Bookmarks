@@ -1,0 +1,117 @@
+{
+  "checksum": "c3d4e5f60718293a4b5c6d7e8f90a1b2",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {
+          "date_added": "13441950000000000",
+          "date_last_used": "13442138000000000",
+          "guid": "e0-0001-nsh-project-dup",
+          "id": "10",
+          "name": "NSH 项目结构文档",
+          "type": "url",
+          "url": "https://nsh.dev/docs/project-structure?utm_source=hn&utm_campaign=launch"
+        },
+        {
+          "date_added": "13441500000000000",
+          "date_last_used": "13442020000000000",
+          "guid": "e0-0002-figma",
+          "id": "11",
+          "name": "Figma · 产品原型与设计系统",
+          "type": "url",
+          "url": "https://www.figma.com/files/recents-and-sharing"
+        },
+        {
+          "date_added": "13441000000000000",
+          "date_last_used": "13441980000000000",
+          "guid": "e0-0003-stackoverflow",
+          "id": "12",
+          "name": "Stack Overflow · Questions",
+          "type": "url",
+          "url": "https://stackoverflow.com/questions"
+        },
+        {
+          "children": [
+            {
+              "date_added": "13440600000000000",
+              "date_last_used": "13442060000000000",
+              "guid": "e0-0004-anthropic-docs",
+              "id": "20",
+              "name": "Anthropic Claude 文档",
+              "type": "url",
+              "url": "https://docs.anthropic.com/en/docs/welcome"
+            },
+            {
+              "date_added": "13440300000000000",
+              "date_last_used": "13441910000000000",
+              "guid": "e0-0005-gemini-docs",
+              "id": "21",
+              "name": "Google AI for Developers · Gemini API",
+              "type": "url",
+              "url": "https://ai.google.dev/gemini-api/docs"
+            },
+            {
+              "date_added": "13439600000000000",
+              "date_last_used": "13441300000000000",
+              "guid": "e0-0006-github-pulls-dup",
+              "id": "22",
+              "name": "GitHub Pull Requests",
+              "type": "url",
+              "url": "https://github.com/pulls"
+            }
+          ],
+          "date_added": "13433083200000000",
+          "date_modified": "13440600000000000",
+          "guid": "e0-folder-ai",
+          "id": "6",
+          "name": "AI 与研究",
+          "type": "folder"
+        },
+        {
+          "date_added": "13438500000000000",
+          "date_last_used": "13441700000000000",
+          "guid": "e0-0007-mdn-dup",
+          "id": "30",
+          "name": "CSS Flexible Box Layout - MDN",
+          "type": "url",
+          "url": "https://developer.mozilla.org/zh-CN/docs/Web/CSS/CSS_flexible_box_layout#guides"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13441950000000000",
+      "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+      "id": "1",
+      "name": "收藏夹栏",
+      "type": "folder"
+    },
+    "other": {
+      "children": [
+        {
+          "date_added": "13439200000000000",
+          "date_last_used": "13441650000000000",
+          "guid": "e0-0008-shadcn",
+          "id": "40",
+          "name": "shadcn/ui · Component Library",
+          "type": "url",
+          "url": "https://ui.shadcn.com/docs"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13439200000000000",
+      "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+      "id": "2",
+      "name": "其他收藏夹",
+      "type": "folder"
+    },
+    "synced": {
+      "children": [],
+      "date_added": "13430000000000000",
+      "date_modified": "0",
+      "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+      "id": "3",
+      "name": "移动设备收藏夹",
+      "type": "folder"
+    }
+  },
+  "version": 1
+}

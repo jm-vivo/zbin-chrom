@@ -1,0 +1,392 @@
+import { getBrowserMeta } from "./browsers";
+import { parseQuery } from "./query";
+import type {
+  HighlightRange,
+  LibraryItem,
+  ParsedQuery,
+  SearchHit,
+  Source,
+} from "./types";
+
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+
+const WEIGHT_TITLE = 5;
+const WEIGHT_TAGS = 4;
+const WEIGHT_HOST = 3;
+const WEIGHT_FOLDER = 2;
+const WEIGHT_URL_NOTE = 1;
+
+interface IndexedEntry {
+  item: LibraryItem;
+  titleLower: string;
+  titleTokens: string[];
+  hostLower: string;
+  urlLower: string;
+  urlPathLower: string;
+  tagsLower: string[];
+  foldersLower: string[];
+  noteLower: string;
+  sourceLabelsLower: string[];
+  allSearchText: string;
+}
+
+export interface SearchIndex {
+  entries: IndexedEntry[];
+  sourceMap: Map<string, Source>;
+}
+
+function splitWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .split(/[\s/\-_.:?#&=,·|()[\]{}]+/)
+    .filter((w) => w.length > 0);
+}
+
+/**
+ * Computes a normalized match score for a single query term against a field.
+ * Exact token match (4) > prefix (3) > substring (2) > subsequence fuzzy (1) > no match (0).
+ */
+function scoreTermInText(
+  term: string,
+  textLower: string,
+  tokens?: string[],
+): number {
+  if (!textLower || !term) return 0;
+
+  if (textLower === term) return 4;
+
+  const words = tokens ?? splitWords(textLower);
+  for (const w of words) {
+    if (w === term) return 4;
+  }
+
+  if (textLower.startsWith(term)) return 3;
+  for (const w of words) {
+    if (w.startsWith(term)) return 3;
+  }
+
+  if (textLower.includes(term)) return 2;
+
+  // Subsequence fuzzy match (only for terms >= 2 chars to avoid noise)
+  if (term.length >= 2) {
+    let ti = 0;
+    let consecutive = 0;
+    let maxConsecutive = 0;
+    for (let i = 0; i < textLower.length && ti < term.length; i += 1) {
+      if (textLower[i] === term[ti]) {
+        ti += 1;
+        consecutive += 1;
+        if (consecutive > maxConsecutive) maxConsecutive = consecutive;
+      } else {
+        consecutive = 0;
+      }
+    }
+    if (ti === term.length) {
+      return maxConsecutive >= 2 ? 1.2 : 0.8;
+    }
+  }
+
+  return 0;
+}
+
+function mergeRanges(ranges: HighlightRange[]): HighlightRange[] {
+  if (ranges.length <= 1) return ranges;
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [[sorted[0]![0], sorted[0]![1]]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const curr = sorted[i]!;
+    const last = merged[merged.length - 1]!;
+    if (curr[0] <= last[1]) {
+      if (curr[1] > last[1]) last[1] = curr[1];
+    } else {
+      merged.push([curr[0], curr[1]]);
+    }
+  }
+  return merged;
+}
+
+function findHighlightRanges(
+  textLower: string,
+  terms: readonly string[],
+): HighlightRange[] {
+  if (!textLower || terms.length === 0) return [];
+  const ranges: HighlightRange[] = [];
+
+  for (const term of terms) {
+    if (!term) continue;
+    let from = 0;
+    let foundExact = false;
+    while (from < textLower.length) {
+      const idx = textLower.indexOf(term, from);
+      if (idx === -1) break;
+      foundExact = true;
+      ranges.push([idx, idx + term.length]);
+      from = idx + term.length;
+    }
+
+    // Fallback: subsequence positions when fuzzy matched
+    if (!foundExact && term.length >= 2) {
+      let ti = 0;
+      const positions: number[] = [];
+      for (let i = 0; i < textLower.length && ti < term.length; i += 1) {
+        if (textLower[i] === term[ti]) {
+          positions.push(i);
+          ti += 1;
+        }
+      }
+      if (ti === term.length) {
+        for (const p of positions) {
+          ranges.push([p, p + 1]);
+        }
+      }
+    }
+  }
+
+  return mergeRanges(ranges);
+}
+
+function matchesSite(hostLower: string, site: string): boolean {
+  return hostLower === site || hostLower.endsWith(`.${site}`);
+}
+
+export function createIndex(
+  items: readonly LibraryItem[],
+  sources: readonly Source[],
+): SearchIndex {
+  const sourceMap = new Map<string, Source>(sources.map((s) => [s.id, s]));
+
+  const entries: IndexedEntry[] = items.map((item) => {
+    const titleLower = item.title.toLowerCase();
+    const hostLower = item.host.toLowerCase();
+    const urlLower = item.url.toLowerCase();
+    let urlPathLower = urlLower;
+    try {
+      const parsed = new URL(item.url);
+      urlPathLower = `${parsed.pathname}${parsed.search}`.toLowerCase();
+    } catch {
+      // Keep urlLower
+    }
+
+    const tagsLower = item.tags.map((t) => t.toLowerCase());
+    const foldersSet = new Set<string>();
+    const sourceLabelsSet = new Set<string>();
+
+    for (const occ of item.occurrences) {
+      const joined = occ.folderPath.join("/").toLowerCase();
+      if (joined) foldersSet.add(joined);
+      for (const seg of occ.folderPath) {
+        if (seg) foldersSet.add(seg.toLowerCase());
+      }
+
+      sourceLabelsSet.add(occ.sourceId.toLowerCase());
+      const src = sourceMap.get(occ.sourceId);
+      if (src) {
+        const meta = getBrowserMeta(src.browser);
+        sourceLabelsSet.add(src.browser.toLowerCase());
+        sourceLabelsSet.add(meta.shortLabel.toLowerCase());
+        sourceLabelsSet.add(meta.label.toLowerCase());
+        sourceLabelsSet.add(src.name.toLowerCase());
+        sourceLabelsSet.add(src.profileDir.toLowerCase());
+        sourceLabelsSet.add(`${meta.shortLabel}·${src.name}`.toLowerCase());
+      }
+    }
+
+    const foldersLower = Array.from(foldersSet);
+    const sourceLabelsLower = Array.from(sourceLabelsSet);
+    const noteLower = (item.note ?? "").toLowerCase();
+
+    return {
+      item,
+      titleLower,
+      titleTokens: splitWords(titleLower),
+      hostLower,
+      urlLower,
+      urlPathLower,
+      tagsLower,
+      foldersLower,
+      noteLower,
+      sourceLabelsLower,
+      allSearchText: [
+        titleLower,
+        hostLower,
+        urlLower,
+        tagsLower.join(" "),
+        foldersLower.join(" "),
+        noteLower,
+      ].join(" "),
+    };
+  });
+
+  return { entries, sourceMap };
+}
+
+export interface SearchOptions {
+  limit?: number;
+  now?: number;
+}
+
+export function search(
+  index: SearchIndex,
+  queryInput: string | ParsedQuery,
+  options: SearchOptions = {},
+): SearchHit[] {
+  const q = typeof queryInput === "string" ? parseQuery(queryInput) : queryInput;
+  const now = options.now ?? Date.now();
+  const hasTerms = q.terms.length > 0;
+
+  const hits: SearchHit[] = [];
+
+  for (const entry of index.entries) {
+    const { item } = entry;
+
+    // 1. Structured filters
+    if (
+      q.sites.length > 0 &&
+      !q.sites.every((site) => matchesSite(entry.hostLower, site))
+    ) {
+      continue;
+    }
+
+    if (
+      q.excludeSites.length > 0 &&
+      q.excludeSites.some((site) => matchesSite(entry.hostLower, site))
+    ) {
+      continue;
+    }
+
+    if (
+      q.tags.length > 0 &&
+      !q.tags.every((tag) =>
+        entry.tagsLower.some((t) => t === tag || t.startsWith(tag)),
+      )
+    ) {
+      continue;
+    }
+
+    if (
+      q.excludeTags.length > 0 &&
+      q.excludeTags.some((tag) => entry.tagsLower.includes(tag))
+    ) {
+      continue;
+    }
+
+    if (
+      q.sources.length > 0 &&
+      !q.sources.every((s) =>
+        entry.sourceLabelsLower.some((label) => label.includes(s)),
+      )
+    ) {
+      continue;
+    }
+
+    if (
+      q.folders.length > 0 &&
+      !q.folders.every((f) =>
+        entry.foldersLower.some((folder) => folder.includes(f)),
+      )
+    ) {
+      continue;
+    }
+
+    let flagsOk = true;
+    for (const flag of q.flags) {
+      if (flag === "starred" && !item.starred) {
+        flagsOk = false;
+        break;
+      }
+      if (flag === "dup" && item.occurrences.length < 2) {
+        flagsOk = false;
+        break;
+      }
+      if (flag === "dead" && item.health !== "dead") {
+        flagsOk = false;
+        break;
+      }
+    }
+    if (!flagsOk) continue;
+
+    // 2. Exclusions
+    if (
+      q.excludes.length > 0 &&
+      q.excludes.some((ex) => entry.allSearchText.includes(ex))
+    ) {
+      continue;
+    }
+
+    // 3. Text terms (AND semantics)
+    let score = 0;
+    if (hasTerms) {
+      let matchedAll = true;
+      for (const term of q.terms) {
+        const sTitle =
+          scoreTermInText(term, entry.titleLower, entry.titleTokens) *
+          WEIGHT_TITLE;
+        let sTag = 0;
+        for (const t of entry.tagsLower) {
+          const st = scoreTermInText(term, t) * WEIGHT_TAGS;
+          if (st > sTag) sTag = st;
+        }
+        const sHost = scoreTermInText(term, entry.hostLower) * WEIGHT_HOST;
+        let sFolder = 0;
+        for (const f of entry.foldersLower) {
+          const sf = scoreTermInText(term, f) * WEIGHT_FOLDER;
+          if (sf > sFolder) sFolder = sf;
+        }
+        const sUrlNote =
+          Math.max(
+            scoreTermInText(term, entry.urlPathLower),
+            scoreTermInText(term, entry.noteLower),
+          ) * WEIGHT_URL_NOTE;
+
+        const best = Math.max(sTitle, sTag, sHost, sFolder, sUrlNote);
+        if (best <= 0) {
+          matchedAll = false;
+          break;
+        }
+        score += best;
+      }
+
+      if (!matchedAll) continue;
+
+      // Boosts
+      if (item.starred) score *= 1.3;
+      if (item.dateLastUsed && now - item.dateLastUsed <= THIRTY_DAYS_MS) {
+        score *= 1.2;
+      }
+      if (item.occurrences.length > 1) {
+        score += Math.log2(item.occurrences.length);
+      }
+    }
+
+    hits.push({
+      item,
+      score,
+      titleRanges: hasTerms
+        ? findHighlightRanges(entry.titleLower, q.terms)
+        : [],
+      urlRanges: hasTerms
+        ? findHighlightRanges(entry.urlLower, q.terms)
+        : [],
+    });
+  }
+
+  if (hasTerms) {
+    hits.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.item.dateAdded - a.item.dateAdded ||
+        a.item.title.localeCompare(b.item.title),
+    );
+  } else {
+    hits.sort(
+      (a, b) =>
+        b.item.dateAdded - a.item.dateAdded ||
+        a.item.title.localeCompare(b.item.title),
+    );
+  }
+
+  if (options.limit && options.limit > 0 && hits.length > options.limit) {
+    return hits.slice(0, options.limit);
+  }
+  return hits;
+}

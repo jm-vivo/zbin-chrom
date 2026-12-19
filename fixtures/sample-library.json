@@ -1,0 +1,474 @@
+{
+  "sources": [
+    {
+      "id": "chrome:Profile 1",
+      "browser": "chrome",
+      "profileDir": "Profile 1",
+      "name": "工作",
+      "account": "zbin@company.dev",
+      "bookmarksPath": "~/Library/Application Support/Google/Chrome/Profile 1/Bookmarks",
+      "enabled": true,
+      "lastSyncedAt": 1797673200000
+    },
+    {
+      "id": "chrome:Default",
+      "browser": "chrome",
+      "profileDir": "Default",
+      "name": "个人",
+      "account": "zbin.personal@gmail.com",
+      "bookmarksPath": "~/Library/Application Support/Google/Chrome/Default/Bookmarks",
+      "enabled": true,
+      "lastSyncedAt": 1797673200000
+    },
+    {
+      "id": "edge:Default",
+      "browser": "edge",
+      "profileDir": "Default",
+      "name": "默认",
+      "account": "zbin@outlook.com",
+      "bookmarksPath": "~/Library/Application Support/Microsoft Edge/Default/Bookmarks",
+      "enabled": true,
+      "lastSyncedAt": 1797673100000
+    },
+    {
+      "id": "brave:Default",
+      "browser": "brave",
+      "profileDir": "Default",
+      "name": "测试",
+      "bookmarksPath": "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/Bookmarks",
+      "enabled": true,
+      "lastSyncedAt": 1797672900000
+    },
+    {
+      "id": "arc:Default",
+      "browser": "arc",
+      "profileDir": "Default",
+      "name": "设计",
+      "account": "zbin@studio.design",
+      "bookmarksPath": "~/Library/Application Support/Arc/User Data/Default/Bookmarks",
+      "enabled": true,
+      "lastSyncedAt": 1797672600000
+    }
+  ],
+  "rawBookmarks": [
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-01",
+      "title": "Native Shell · Project structure",
+      "url": "https://nsh.dev/docs/project-structure/",
+      "folderPath": ["书签栏", "开发", "框架"],
+      "dateAdded": 1797604200000,
+      "dateLastUsed": 1797670800000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-01-edge",
+      "title": "NSH 项目结构文档",
+      "url": "https://nsh.dev/docs/project-structure?utm_source=hn&utm_campaign=launch",
+      "folderPath": ["书签栏", "前端资料"],
+      "dateAdded": 1797476400000,
+      "dateLastUsed": 1797664600000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-02",
+      "title": "GitHub · longbridge/nsh",
+      "url": "https://github.com/longbridge/nsh",
+      "folderPath": ["书签栏", "开发", "开源"],
+      "dateAdded": 1797328800000,
+      "dateLastUsed": 1797626400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-02-personal",
+      "title": "longbridge/nsh: Build once, native everywhere",
+      "url": "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme",
+      "folderPath": ["书签栏", "开源收藏"],
+      "dateAdded": 1797226400000,
+      "dateLastUsed": 1797536400000
+    },
+    {
+      "sourceId": "brave:Default",
+      "guid": "demo-02-brave",
+      "title": "GitHub - longbridge/nsh",
+      "url": "https://github.com/longbridge/nsh/",
+      "folderPath": ["书签栏", "测试"],
+      "dateAdded": 1797100000000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-03",
+      "title": "MDN Web Docs · CSS 弹性盒子布局指南",
+      "url": "https://developer.mozilla.org/zh-CN/docs/Web/CSS/CSS_flexible_box_layout",
+      "folderPath": ["书签栏", "开发", "前端"],
+      "dateAdded": 1796083200000,
+      "dateLastUsed": 1797426400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-03-edge",
+      "title": "CSS Flexible Box Layout - MDN",
+      "url": "https://developer.mozilla.org/zh-CN/docs/Web/CSS/CSS_flexible_box_layout#guides",
+      "folderPath": ["书签栏", "前端资料"],
+      "dateAdded": 1794026400000,
+      "dateLastUsed": 1797226400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-04",
+      "title": "TypeScript Handbook",
+      "url": "https://www.typescriptlang.org/docs/handbook/intro.html",
+      "folderPath": ["书签栏", "开发", "语言"],
+      "dateAdded": 1794297600000,
+      "dateLastUsed": 1797026400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-05",
+      "title": "Tailwind CSS v4 文档",
+      "url": "https://tailwindcss.com/docs/installation",
+      "folderPath": ["书签栏", "开发", "前端"],
+      "dateAdded": 1794376400000,
+      "dateLastUsed": 1797526400000
+    },
+    {
+      "sourceId": "arc:Default",
+      "guid": "demo-05-arc",
+      "title": "Tailwind CSS - Rapidly build modern websites",
+      "url": "https://tailwindcss.com/docs/installation/",
+      "folderPath": ["书签栏", "UI 参考"],
+      "dateAdded": 1795100000000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-06",
+      "title": "飞书云文档 · 架构评审记录",
+      "url": "https://feishu.cn/drive/home/",
+      "folderPath": ["书签栏", "协作工具"],
+      "dateAdded": 1796726400000,
+      "dateLastUsed": 1797656400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-07",
+      "title": "Linear · Sprint 看板",
+      "url": "https://linear.app/",
+      "folderPath": ["书签栏", "协作工具"],
+      "dateAdded": 1796426400000,
+      "dateLastUsed": 1797646400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-08",
+      "title": "Vercel Dashboard",
+      "url": "https://vercel.com/dashboard",
+      "folderPath": ["书签栏", "云服务"],
+      "dateAdded": 1795426400000,
+      "dateLastUsed": 1797126400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-09",
+      "title": "阿里云控制台 · ECS 与域名",
+      "url": "https://home.console.aliyun.com/",
+      "folderPath": ["书签栏", "云服务"],
+      "dateAdded": 1793026400000,
+      "dateLastUsed": 1796526400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-10",
+      "title": "The Rust Programming Language",
+      "url": "https://doc.rust-lang.org/book/",
+      "folderPath": ["书签栏", "开发", "语言"],
+      "dateAdded": 1797526400000,
+      "dateLastUsed": 1797666400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-11",
+      "title": "旧版内部 Wiki（已迁移）",
+      "url": "https://legacy-wiki.invalid.example/docs",
+      "folderPath": ["书签栏", "归档"],
+      "dateAdded": 1794626400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-12",
+      "title": "GitHub Pull Requests & Issues",
+      "url": "https://github.com/pulls?utm_source=digest&utm_medium=email",
+      "folderPath": ["其他书签"],
+      "dateAdded": 1795626400000,
+      "dateLastUsed": 1797326400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-12-edge",
+      "title": "GitHub Pull Requests",
+      "url": "https://github.com/pulls",
+      "folderPath": ["书签栏", "AI 与研究"],
+      "dateAdded": 1795126400000
+    },
+    {
+      "sourceId": "chrome:Profile 1",
+      "guid": "demo-13",
+      "title": "OpenAI API Reference",
+      "url": "https://platform.openai.com/docs/overview",
+      "folderPath": ["其他书签", "AI"],
+      "dateAdded": 1795026400000,
+      "dateLastUsed": 1796626400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-14",
+      "title": "稀土掘金 · 前端技术社区",
+      "url": "https://juejin.cn/",
+      "folderPath": ["书签栏", "日常阅读"],
+      "dateAdded": 1797426400000,
+      "dateLastUsed": 1797661400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-15",
+      "title": "V2EX · 创意工作者们的社区",
+      "url": "https://www.v2ex.com/",
+      "folderPath": ["书签栏", "日常阅读"],
+      "dateAdded": 1797126400000,
+      "dateLastUsed": 1797616400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-16",
+      "title": "知乎 · 深度问答与专栏",
+      "url": "https://www.zhihu.com/",
+      "folderPath": ["书签栏", "日常阅读"],
+      "dateAdded": 1796926400000,
+      "dateLastUsed": 1797576400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-17",
+      "title": "哔哩哔哩 (゜-゜)つロ 干杯~",
+      "url": "https://www.bilibili.com/?spm=333.1007.0.0",
+      "folderPath": ["书签栏", "日常阅读"],
+      "dateAdded": 1796626400000,
+      "dateLastUsed": 1797651400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-18",
+      "title": "Notion · 个人知识库",
+      "url": "https://www.notion.so/",
+      "folderPath": ["书签栏", "效率"],
+      "dateAdded": 1796326400000,
+      "dateLastUsed": 1797476400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-19",
+      "title": "YouTube · 订阅频道",
+      "url": "https://www.youtube.com/feed/subscriptions",
+      "folderPath": ["书签栏", "视频"],
+      "dateAdded": 1795726400000,
+      "dateLastUsed": 1797516400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-20",
+      "title": "微信读书网页版",
+      "url": "https://weread.qq.com/",
+      "folderPath": ["书签栏", "读书"],
+      "dateAdded": 1795326400000,
+      "dateLastUsed": 1796926400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-21",
+      "title": "Raycast · macOS 效率启动器",
+      "url": "https://www.raycast.com/",
+      "folderPath": ["其他书签"],
+      "dateAdded": 1795926400000,
+      "dateLastUsed": 1797276400000
+    },
+    {
+      "sourceId": "chrome:Default",
+      "guid": "demo-22",
+      "title": "豆瓣读书 · 想读清单",
+      "url": "https://book.douban.com/",
+      "folderPath": ["其他书签", "读书"],
+      "dateAdded": 1794426400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-23",
+      "title": "Figma · 产品原型与设计系统",
+      "url": "https://www.figma.com/files/recents-and-sharing",
+      "folderPath": ["书签栏", "设计"],
+      "dateAdded": 1797026400000,
+      "dateLastUsed": 1797546400000
+    },
+    {
+      "sourceId": "arc:Default",
+      "guid": "demo-23-arc",
+      "title": "Figma Recents",
+      "url": "https://figma.com/files/recents-and-sharing?ref=bookmark",
+      "folderPath": ["书签栏", "UI 设计"],
+      "dateAdded": 1797300000000,
+      "dateLastUsed": 1797660000000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-24",
+      "title": "Stack Overflow · Questions",
+      "url": "https://stackoverflow.com/questions",
+      "folderPath": ["书签栏", "开发"],
+      "dateAdded": 1796526400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-25",
+      "title": "Anthropic Claude 文档",
+      "url": "https://docs.anthropic.com/en/docs/welcome",
+      "folderPath": ["书签栏", "AI 与研究"],
+      "dateAdded": 1796126400000,
+      "dateLastUsed": 1797586400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-26",
+      "title": "Google AI for Developers · Gemini API",
+      "url": "https://ai.google.dev/gemini-api/docs",
+      "folderPath": ["书签栏", "AI 与研究"],
+      "dateAdded": 1795826400000,
+      "dateLastUsed": 1797436400000
+    },
+    {
+      "sourceId": "edge:Default",
+      "guid": "demo-27",
+      "title": "shadcn/ui · Component Library",
+      "url": "https://ui.shadcn.com/docs",
+      "folderPath": ["其他书签"],
+      "dateAdded": 1794726400000,
+      "dateLastUsed": 1797176400000
+    },
+    {
+      "sourceId": "brave:Default",
+      "guid": "demo-28",
+      "title": "Playwright · 端到端测试文档",
+      "url": "https://playwright.dev/docs/intro",
+      "folderPath": ["书签栏", "测试工具"],
+      "dateAdded": 1796800000000,
+      "dateLastUsed": 1797490000000
+    },
+    {
+      "sourceId": "brave:Default",
+      "guid": "demo-29",
+      "title": "Can I use · 浏览器特性兼容性查询",
+      "url": "https://caniuse.com/",
+      "folderPath": ["书签栏", "测试工具"],
+      "dateAdded": 1795500000000
+    },
+    {
+      "sourceId": "brave:Default",
+      "guid": "demo-30",
+      "title": "过期测试环境（已下线）",
+      "url": "https://staging-old.invalid.example/login",
+      "folderPath": ["书签栏", "测试环境"],
+      "dateAdded": 1792000000000
+    },
+    {
+      "sourceId": "arc:Default",
+      "guid": "demo-31",
+      "title": "Apple Human Interface Guidelines · macOS",
+      "url": "https://developer.apple.com/design/human-interface-guidelines/designing-for-macos",
+      "folderPath": ["书签栏", "设计规范"],
+      "dateAdded": 1797400000000,
+      "dateLastUsed": 1797650000000
+    },
+    {
+      "sourceId": "arc:Default",
+      "guid": "demo-32",
+      "title": "Lucide Icons · 开源矢量图标库",
+      "url": "https://lucide.dev/icons/",
+      "folderPath": ["书签栏", "设计资产"],
+      "dateAdded": 1796200000000,
+      "dateLastUsed": 1797350000000
+    },
+    {
+      "sourceId": "arc:Default",
+      "guid": "demo-33",
+      "title": "Mobbin · 移动与桌面交互灵感",
+      "url": "https://mobbin.com/",
+      "folderPath": ["书签栏", "设计灵感"],
+      "dateAdded": 1795200000000
+    }
+  ],
+  "initialMeta": {
+    "https://nsh.dev/docs/project-structure": {
+      "tags": ["dev", "docs"],
+      "starred": true,
+      "note": "书签中枢使用的桌面开发框架官方文档"
+    },
+    "https://github.com/longbridge/nsh": {
+      "tags": ["dev", "opensource"],
+      "starred": true,
+      "note": "Native Shell 源码仓库与 release 页面"
+    },
+    "https://developer.mozilla.org/zh-CN/docs/Web/CSS/CSS_flexible_box_layout": {
+      "tags": ["dev", "docs"],
+      "starred": false
+    },
+    "https://typescriptlang.org/docs/handbook/intro.html": {
+      "tags": ["dev", "docs"],
+      "starred": false
+    },
+    "https://tailwindcss.com/docs/installation": {
+      "tags": ["dev", "design"],
+      "starred": false
+    },
+    "https://doc.rust-lang.org/book": {
+      "tags": ["dev", "docs", "读书"],
+      "starred": true
+    },
+    "https://github.com/pulls": {
+      "tags": ["dev"],
+      "starred": false
+    },
+    "https://platform.openai.com/docs/overview": {
+      "tags": ["ai", "docs"],
+      "starred": false
+    },
+    "https://docs.anthropic.com/en/docs/welcome": {
+      "tags": ["ai", "docs"],
+      "starred": true
+    },
+    "https://ai.google.dev/gemini-api/docs": {
+      "tags": ["ai", "docs"],
+      "starred": true
+    },
+    "https://figma.com/files/recents-and-sharing": {
+      "tags": ["design"],
+      "starred": true
+    },
+    "https://developer.apple.com/design/human-interface-guidelines/designing-for-macos": {
+      "tags": ["design", "docs"],
+      "starred": true
+    },
+    "https://lucide.dev/icons": {
+      "tags": ["design"],
+      "starred": false
+    },
+    "https://weread.qq.com": {
+      "tags": ["读书"],
+      "starred": false
+    },
+    "https://book.douban.com": {
+      "tags": ["读书"],
+      "starred": false
+    }
+  },
+  "healthByCanonicalUrl": {
+    "https://legacy-wiki.invalid.example/docs": "dead",
+    "https://staging-old.invalid.example/login": "dead"
+  }
+}

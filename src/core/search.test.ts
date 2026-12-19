@@ -1,0 +1,70 @@
+import { describe, expect, test } from "nsh/test";
+import { buildLibrary } from "./library";
+import { loadDemoDataset } from "./sample-data";
+import { createIndex, search } from "./search";
+
+describe("search engine", () => {
+  const demo = loadDemoDataset();
+  const items = buildLibrary(
+    demo.rawBookmarks,
+    demo.userData,
+    undefined,
+    demo.healthByCanonicalUrl,
+  );
+  const index = createIndex(items, demo.sources);
+
+  test("filters with site:github.com tag:dev", () => {
+    const hits = search(index, "site:github.com tag:dev");
+    expect(hits.length).toBeGreaterThanOrEqual(2);
+    for (const hit of hits) {
+      expect(hit.item.host).toBe("github.com");
+      expect(hit.item.tags).toContain("dev");
+    }
+  });
+
+  test("filters by source (in:), folder:, flags (is:dup, is:dead, is:starred) and exclusions", () => {
+    const edgeHits = search(index, "in:edge");
+    expect(edgeHits.length).toBeGreaterThan(0);
+    for (const h of edgeHits) {
+      expect(h.item.occurrences.some((o) => o.sourceId === "edge:Default")).toBe(
+        true,
+      );
+    }
+
+    const dupHits = search(index, "is:dup");
+    expect(dupHits.length).toBeGreaterThanOrEqual(4);
+    for (const h of dupHits) {
+      expect(h.item.occurrences.length).toBeGreaterThanOrEqual(2);
+    }
+
+    const deadHits = search(index, "is:dead");
+    expect(deadHits.length).toBe(2);
+
+    const excluded = search(index, "github -pulls");
+    expect(excluded.length).toBe(1);
+    expect(excluded[0]?.item.url).toContain("longbridge/nsh");
+  });
+
+  test("ranks title matches higher and returns highlight ranges", () => {
+    const hits = search(index, "Native Shell", { now: 1797673200000 });
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits[0]?.item.title).toContain("Native Shell");
+    expect(hits[0]?.titleRanges.length).toBeGreaterThan(0);
+  });
+
+  test("supports multi-keyword AND and empty query dateAdded descending order", () => {
+    const multi = search(index, "nsh project");
+    expect(multi.length).toBe(1);
+    expect(multi[0]?.item.canonicalUrl).toBe(
+      "https://nsh.dev/docs/project-structure",
+    );
+
+    const empty = search(index, "");
+    expect(empty.length).toBe(items.length);
+    for (let i = 1; i < empty.length; i += 1) {
+      expect(empty[i - 1]!.item.dateAdded).toBeGreaterThanOrEqual(
+        empty[i]!.item.dateAdded,
+      );
+    }
+  });
+});

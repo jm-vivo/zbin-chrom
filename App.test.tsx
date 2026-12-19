@@ -1,0 +1,72 @@
+import { describe, expect, open, test } from "nsh/test";
+
+describe("书签中枢 App E2E", () => {
+  test("loads demo data, filters with search query, and shows URL in inspector", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    await app.waitUntil(
+      () =>
+        app.shows("id:load-demo-btn") ||
+        app.shows("id:empty-load-demo-btn") ||
+        app.shows("id:bookmark-list"),
+      { timeout: 5000 },
+    );
+
+    if (app.shows("id:load-demo-btn")) {
+      await app.press("id:load-demo-btn");
+    } else if (app.shows("id:empty-load-demo-btn")) {
+      await app.press("id:empty-load-demo-btn");
+    } else {
+      await app.press("id:nav-sources-page");
+      await app.press("使用演示数据");
+    }
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Native Shell")),
+      { timeout: 5000 },
+    );
+
+    // Search with structured syntax
+    await app.type("id:main-search-input", "site:github.com tag:dev");
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // Select GitHub row and verify inspector displays URL
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(
+      () =>
+        app
+          .texts()
+          .some((t) => t.includes("https://github.com/longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    expect(app.texts()).toContain("https://github.com/longbridge/nsh");
+
+    // Clear search and test smart view + sources & settings navigation
+    await app.clear("id:main-search-input");
+    await app.press("id:nav-dup");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Native Shell")),
+      { timeout: 5000 },
+    );
+
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+
+    await app.press("id:nav-settings-page");
+    await app.waitUntil(() => app.shows("id:settings-page"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes("URL 规范化与去重规则"))).toBe(
+      true,
+    );
+  });
+});

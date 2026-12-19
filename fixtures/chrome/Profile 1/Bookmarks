@@ -1,0 +1,172 @@
+{
+  "checksum": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {
+          "children": [
+            {
+              "date_added": "13442077800000000",
+              "date_last_used": "13442144400000000",
+              "guid": "c1-0001-nsh-project-structure",
+              "id": "10",
+              "name": "Native Shell · Project structure",
+              "type": "url",
+              "url": "https://nsh.dev/docs/project-structure/"
+            },
+            {
+              "date_added": "13441802400000000",
+              "date_last_used": "13442100000000000",
+              "guid": "c1-0002-github-nsh",
+              "id": "11",
+              "name": "GitHub · longbridge/nsh",
+              "type": "url",
+              "url": "https://github.com/longbridge/nsh"
+            },
+            {
+              "date_added": "13440556800000000",
+              "date_last_used": "13441900000000000",
+              "guid": "c1-0003-mdn-flexbox",
+              "id": "12",
+              "name": "MDN Web Docs · CSS 弹性盒子布局指南",
+              "type": "url",
+              "url": "https://developer.mozilla.org/zh-CN/docs/Web/CSS/CSS_flexible_box_layout"
+            },
+            {
+              "date_added": "13438771200000000",
+              "date_last_used": "13441500000000000",
+              "guid": "c1-0004-ts-handbook",
+              "id": "13",
+              "name": "TypeScript Handbook",
+              "type": "url",
+              "url": "https://www.typescriptlang.org/docs/handbook/intro.html"
+            },
+            {
+              "date_added": "13438850000000000",
+              "date_last_used": "13442000000000000",
+              "guid": "c1-0005-tailwind-v4",
+              "id": "14",
+              "name": "Tailwind CSS v4 文档",
+              "type": "url",
+              "url": "https://tailwindcss.com/docs/installation"
+            }
+          ],
+          "date_added": "13433083200000000",
+          "date_modified": "13442077800000000",
+          "guid": "c1-folder-dev",
+          "id": "5",
+          "name": "开发",
+          "type": "folder"
+        },
+        {
+          "children": [
+            {
+              "date_added": "13441200000000000",
+              "date_last_used": "13442130000000000",
+              "guid": "c1-0006-feishu-docs",
+              "id": "20",
+              "name": "飞书云文档 · 架构评审记录",
+              "type": "url",
+              "url": "https://feishu.cn/drive/home/"
+            },
+            {
+              "date_added": "13440900000000000",
+              "date_last_used": "13442120000000000",
+              "guid": "c1-0007-linear-issues",
+              "id": "21",
+              "name": "Linear · Sprint 看板",
+              "type": "url",
+              "url": "https://linear.app/"
+            },
+            {
+              "date_added": "13439900000000000",
+              "date_last_used": "13441600000000000",
+              "guid": "c1-0008-vercel-dashboard",
+              "id": "22",
+              "name": "Vercel Dashboard",
+              "type": "url",
+              "url": "https://vercel.com/dashboard"
+            },
+            {
+              "date_added": "13437500000000000",
+              "date_last_used": "13441000000000000",
+              "guid": "c1-0009-aliyun-console",
+              "id": "23",
+              "name": "阿里云控制台 · ECS 与域名",
+              "type": "url",
+              "url": "https://home.console.aliyun.com/"
+            }
+          ],
+          "date_added": "13433083200000000",
+          "date_modified": "13441200000000000",
+          "guid": "c1-folder-work",
+          "id": "6",
+          "name": "协作工具",
+          "type": "folder"
+        },
+        {
+          "date_added": "13442000000000000",
+          "date_last_used": "13442140000000000",
+          "guid": "c1-0010-rust-book",
+          "id": "30",
+          "name": "The Rust Programming Language",
+          "type": "url",
+          "url": "https://doc.rust-lang.org/book/"
+        },
+        {
+          "date_added": "13439100000000000",
+          "date_last_used": "0",
+          "guid": "c1-0011-legacy-wiki",
+          "id": "31",
+          "name": "旧版内部 Wiki（已迁移）",
+          "type": "url",
+          "url": "https://legacy-wiki.invalid.example/docs"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13442077800000000",
+      "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+      "id": "1",
+      "name": "书签栏",
+      "type": "folder"
+    },
+    "other": {
+      "children": [
+        {
+          "date_added": "13440100000000000",
+          "date_last_used": "13441800000000000",
+          "guid": "c1-0012-github-notifications",
+          "id": "40",
+          "name": "GitHub Pull Requests & Issues",
+          "type": "url",
+          "url": "https://github.com/pulls?utm_source=digest&utm_medium=email"
+        },
+        {
+          "date_added": "13439500000000000",
+          "date_last_used": "13441100000000000",
+          "guid": "c1-0013-openai-docs",
+          "id": "41",
+          "name": "OpenAI API Reference",
+          "type": "url",
+          "url": "https://platform.openai.com/docs/overview"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13440100000000000",
+      "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+      "id": "2",
+      "name": "其他书签",
+      "type": "folder"
+    },
+    "synced": {
+      "children": [],
+      "date_added": "13430000000000000",
+      "date_modified": "0",
+      "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+      "id": "3",
+      "name": "移动设备书签",
+      "type": "folder"
+    }
+  },
+  "version": 1
+}

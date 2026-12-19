@@ -1,0 +1,135 @@
+{
+  "checksum": "b2c3d4e5f60718293a4b5c6d7e8f90a1",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {
+          "children": [
+            {
+              "date_added": "13441900000000000",
+              "date_last_used": "13442135000000000",
+              "guid": "c0-0001-juejin",
+              "id": "10",
+              "name": "稀土掘金 · 前端技术社区",
+              "type": "url",
+              "url": "https://juejin.cn/"
+            },
+            {
+              "date_added": "13441600000000000",
+              "date_last_used": "13442090000000000",
+              "guid": "c0-0002-v2ex",
+              "id": "11",
+              "name": "V2EX · 创意工作者们的社区",
+              "type": "url",
+              "url": "https://www.v2ex.com/"
+            },
+            {
+              "date_added": "13441400000000000",
+              "date_last_used": "13442050000000000",
+              "guid": "c0-0003-zhihu",
+              "id": "12",
+              "name": "知乎 · 有问题，就会有答案",
+              "type": "url",
+              "url": "https://www.zhihu.com/"
+            },
+            {
+              "date_added": "13441100000000000",
+              "date_last_used": "13442125000000000",
+              "guid": "c0-0004-bilibili",
+              "id": "13",
+              "name": "哔哩哔哩 (゜-゜)つロ 干杯~",
+              "type": "url",
+              "url": "https://www.bilibili.com/?spm=333.1007.0.0"
+            }
+          ],
+          "date_added": "13433083200000000",
+          "date_modified": "13441900000000000",
+          "guid": "c0-folder-read",
+          "id": "5",
+          "name": "日常阅读",
+          "type": "folder"
+        },
+        {
+          "date_added": "13441700000000000",
+          "date_last_used": "13442010000000000",
+          "guid": "c0-0005-github-nsh-dup",
+          "id": "20",
+          "name": "longbridge/nsh: Native Shell",
+          "type": "url",
+          "url": "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme"
+        },
+        {
+          "date_added": "13440800000000000",
+          "date_last_used": "13441950000000000",
+          "guid": "c0-0006-notion",
+          "id": "21",
+          "name": "Notion · 个人知识库",
+          "type": "url",
+          "url": "https://www.notion.so/"
+        },
+        {
+          "date_added": "13440200000000000",
+          "date_last_used": "13441990000000000",
+          "guid": "c0-0007-youtube",
+          "id": "22",
+          "name": "YouTube · 订阅频道",
+          "type": "url",
+          "url": "https://www.youtube.com/feed/subscriptions"
+        },
+        {
+          "date_added": "13439800000000000",
+          "date_last_used": "13441400000000000",
+          "guid": "c0-0008-weread",
+          "id": "23",
+          "name": "微信读书网页版",
+          "type": "url",
+          "url": "https://weread.qq.com/"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13441900000000000",
+      "guid": "0bc5d13f-2cba-5d74-951f-3f233fe6c908",
+      "id": "1",
+      "name": "书签栏",
+      "type": "folder"
+    },
+    "other": {
+      "children": [
+        {
+          "date_added": "13440400000000000",
+          "date_last_used": "13441750000000000",
+          "guid": "c0-0009-raycast",
+          "id": "30",
+          "name": "Raycast · macOS 效率启动器",
+          "type": "url",
+          "url": "https://www.raycast.com/"
+        },
+        {
+          "date_added": "13438900000000000",
+          "date_last_used": "13441250000000000",
+          "guid": "c0-0010-douban-book",
+          "id": "31",
+          "name": "豆瓣读书 · 想读清单",
+          "type": "url",
+          "url": "https://book.douban.com/"
+        }
+      ],
+      "date_added": "13430000000000000",
+      "date_modified": "13440400000000000",
+      "guid": "82b081ec-3dd3-529c-8475-ab6c344590dd",
+      "id": "2",
+      "name": "其他书签",
+      "type": "folder"
+    },
+    "synced": {
+      "children": [],
+      "date_added": "13430000000000000",
+      "date_modified": "0",
+      "guid": "4cf2e351-0e85-532b-bb37-df045d8f8d0f",
+      "id": "3",
+      "name": "移动设备书签",
+      "type": "folder"
+    }
+  },
+  "version": 1
+}

@@ -1,0 +1,16 @@
+{
+  "profile": {
+    "info_cache": {
+      "Default": {
+        "name": "个人",
+        "user_name": "zbin.personal@gmail.com",
+        "is_using_default_name": false
+      },
+      "Profile 1": {
+        "name": "工作",
+        "user_name": "zbin@company.dev",
+        "is_using_default_name": false
+      }
+    }
+  }
+}
