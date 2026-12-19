@@ -108,4 +108,47 @@ describe("书签中枢 App E2E", () => {
       true,
     );
   });
+
+  test("reopens main window on macOS reopen after closing it (Issue #4)", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    await app.waitUntil(() => app.windowIds().includes("main"), {
+      timeout: 5000,
+    });
+    expect(app.window("main").state()).not.toBeNull();
+
+    // First close -> app stays alive on macOS, main window closes
+    await app.window("main").pressClose();
+    await app.waitUntil(() => !app.windowIds().includes("main"), {
+      timeout: 5000,
+    });
+    expect(app.quit()).toBe(false);
+
+    // Dock / Finder reopen -> main window immediately reopens and displays UI
+    await app.reopen();
+    await app.waitUntil(() => app.windowIds().includes("main"), {
+      timeout: 5000,
+    });
+    expect(app.window("main").state()).not.toBeNull();
+    await app.waitUntil(
+      () => app.shows("id:nav-organize-page") && app.shows("id:bookmark-list"),
+      { timeout: 5000 },
+    );
+
+    // Second close & reopen cycle confirms controlled signal stays synced
+    await app.window("main").pressClose();
+    await app.waitUntil(() => !app.windowIds().includes("main"), {
+      timeout: 5000,
+    });
+    await app.reopen();
+    await app.waitUntil(() => app.windowIds().includes("main"), {
+      timeout: 5000,
+    });
+    expect(app.window("main").state()).not.toBeNull();
+  });
 });

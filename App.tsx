@@ -4,6 +4,7 @@ import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
   ensureBridgeStarted,
+  mainOpen,
   moveSelection,
   openItem,
   pollInjectedChanges,
@@ -11,8 +12,9 @@ import {
   quickOpen,
   requestSearchFocus,
   selectedItem,
-  setActivePage,
+  setMainOpen,
   setQuickOpen,
+  showMainWindow,
   shutdownBridge,
   syncAll,
   syncIntervalSec,
@@ -25,6 +27,15 @@ function AppRoot() {
     untracked(() => {
       void ensureBridgeStarted();
       void syncAll();
+    });
+
+    // macOS Dock / Finder reopen & Windows/Linux second-instance relaunch:
+    // always reopen or restore+focus the main window so clicking the app icon never shows nothing.
+    const offReopen = Application.on("reopen", () => {
+      showMainWindow();
+    });
+    const offSecondInstance = Application.on("secondInstance", () => {
+      showMainWindow();
     });
 
     // Global shortcut for Quick Search floating panel
@@ -41,17 +52,22 @@ function AppRoot() {
       onClick: () => toggleQuickOpen(),
       menu: [
         {
+          label: "打开书签中枢主窗口",
+          onSelect: () => showMainWindow(),
+        },
+        {
           label: "快速搜索",
           shortcut: "alt+space",
           onSelect: () => setQuickOpen(true),
         },
+        { type: "separator" },
         {
           label: "✦ 一键整理书签",
-          onSelect: () => setActivePage("organize"),
+          onSelect: () => showMainWindow("organize"),
         },
         {
           label: "多账号一键同步",
-          onSelect: () => setActivePage("sources"),
+          onSelect: () => showMainWindow("sources"),
         },
         {
           label: "立即同步",
@@ -94,6 +110,8 @@ function AppRoot() {
     }, 2500);
 
     cleanup(() => {
+      offReopen();
+      offSecondInstance();
       clearInterval(injectPollTimer);
       shutdownBridge();
       unbindSearch();
@@ -123,6 +141,10 @@ function AppRoot() {
         minSize={{ width: 860, height: 520 }}
         titleBar={{ style: "hidden" }}
         backdrop="sidebar"
+        activate
+        restoreBounds
+        open={mainOpen()}
+        onOpenChange={(e) => setMainOpen(e.open)}
       >
         <LibraryPage />
       </Window>

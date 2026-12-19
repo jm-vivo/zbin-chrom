@@ -10,6 +10,10 @@
   },
   "theme": "theme.json",
   "appearance": "system",
+  "singleInstance": true,
+  "application": {
+    "quitMode": "platform"
+  },
   "window": {
     "title": "书签中枢",
     "defaultSize": { "width": 1200, "height": 760 },

@@ -1,6 +1,6 @@
 import fs from "fs/promises";
 import { batch, Clipboard, computed, openUrl, Picker, signal, untracked } from "nsh";
-import { openPath, revealPath } from "nsh/desktop";
+import { openPath, revealPath, Window } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
@@ -86,6 +86,7 @@ const _activeView = signal<ActiveView>("all");
 const _activePage = signal<AppPage>("library");
 const _sortBy = signal<SortField>("dateAdded");
 const _selectedId = signal<string | null>(null);
+const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
 const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
@@ -177,6 +178,10 @@ export function sortBy(): SortField {
 
 export function selectedId(): string | null {
   return _selectedId();
+}
+
+export function mainOpen(): boolean {
+  return _mainOpen();
 }
 
 export function quickOpen(): boolean {
@@ -518,6 +523,30 @@ export function setSelectedId(id: string | null): void {
   _selectedId.set(id);
 }
 
+export function setMainOpen(open: boolean): void {
+  _mainOpen.set(open);
+}
+
+/**
+ * Reopens the main window if closed, or restores & focuses it if minimized/hidden behind other apps.
+ */
+export function showMainWindow(page?: AppPage): void {
+  batch(() => {
+    if (page) _activePage.set(page);
+    _mainOpen.set(true);
+  });
+  try {
+    const win = Window.get("main");
+    if (win) {
+      win.show();
+      win.restore();
+      win.focus();
+    }
+  } catch {
+    // Ignore when window is still mounting or off desktops
+  }
+}
+
 export function setQuickOpen(open: boolean): void {
   batch(() => {
     _quickOpen.set(open);
@@ -530,7 +559,7 @@ export function toggleQuickOpen(): void {
 }
 
 export function requestSearchFocus(): void {
-  _activePage.set("library");
+  showMainWindow("library");
   _searchFocusTick.update((n) => n + 1);
 }
 
