@@ -46,9 +46,11 @@ export function Sidebar() {
     for (const src of sources()) {
       const list = grouped.get(src.browser) ?? [];
       const prefix = src.origin === "extension" ? "✦ " : "";
-      const displayLabel = src.account
-        ? `${prefix}${src.name} (${src.account.split("@")[0]})`
-        : `${prefix}${src.name}`;
+      const accountPrefix = src.account?.split("@")[0]?.trim();
+      const displayLabel =
+        accountPrefix && accountPrefix.toLowerCase() !== src.name.toLowerCase()
+          ? `${prefix}${src.name} (${accountPrefix})`
+          : `${prefix}${src.name}`;
       list.push({
         id: `source:${src.id}`,
         label: displayLabel,
@@ -286,7 +288,7 @@ export function Sidebar() {
                     <View class="min-w-0 flex-1 flex-row items-center gap-2">
                       <SourceDot browser={browserKind} />
                       <Text
-                        class="line-clamp-1 text-sm"
+                        class="min-w-0 flex-1 line-clamp-1 text-sm"
                         classList={{
                           "font-medium text-sidebar-foreground": isBrowser,
                           "text-sidebar-foreground/90":
@@ -300,7 +302,7 @@ export function Sidebar() {
                           : entry.label}
                       </Text>
                     </View>
-                    <Text class="font-mono text-xs text-sidebar-foreground/65">
+                    <Text class="shrink-0 font-mono text-xs text-sidebar-foreground/65">
                       {count()}
                     </Text>
                   </View>

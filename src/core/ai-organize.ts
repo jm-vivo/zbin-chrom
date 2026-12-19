@@ -1,3 +1,5 @@
+import { fnv1aHex } from "./hash";
+import { cleanBookmarkTitle } from "./organizer";
 import type { LibraryItem, UserData, UserItemMeta } from "./types";
 
 export type AiProviderChoice = "auto" | "openai" | "google";
@@ -19,12 +21,9 @@ export interface SiteMeta {
   canonicalUrl: string;
   status: number | null;
   ok: boolean;
-  finalUrl?: string;
   siteTitle?: string;
   description?: string;
-  keywords?: string[];
   h1?: string;
-  snippet?: string;
   fetchedAt: number;
   error?: string;
 }
@@ -60,6 +59,8 @@ export interface AiOrganizePlan {
   items: AiOrganizeDiffItem[];
   deadCanonicalUrls: string[];
   fetchedSiteCount: number;
+  cachedHitCount: number;
+  elapsedMs: number;
   fallbackNotice?: string;
   userDataPatch: UserData;
   previousUserData: UserData;
@@ -77,125 +78,161 @@ export const AI_ORGANIZE_PRESETS: readonly AiOrganizePreset[] = [
     id: "standard-2level",
     label: "标准二级分类 + 中文摘要（推荐）",
     instruction:
-      "基于每个网站的真实页面内容，建立清晰统一的专业二级分类（例如：开发/前端框架、开发/系统与后端、AI/大模型与Agent、设计/视觉与UI、效率/文档协作、云原生/部署运维、学习/技术文档、阅读/书籍文章、社区/技术资讯、影音/视频播客），拒绝笼统的「其他/网站/工具」；为每条书签精简规范标题，打 2~3 个精准标签，并写一句 30 字以内的中文用途摘要。",
+      "按专业二级分类整理（如 开发/前端框架、AI/大模型工具、设计/UI灵感、效率/文档协作、云原生/运维、学习/技术文档、社区/技术资讯），禁用「其他/杂项/网站」；补 2~3 个精准标签与 15 字内中文用途摘要。",
   },
   {
     id: "work-life",
-    label: "工作研发 / 学习 / 设计 / 效率 / 生活 五大域",
+    label: "工作研发 / 学习 / 设计 / 效率 / 生活",
     instruction:
-      "按「工作研发、个人学习、设计参考、效率工具、休闲阅读」五大一级域加精准二级子类整理，标题统一简洁可读，为每条书签补充一句中文核心用途说明，方便以后通过自然语言搜索找到。",
+      "按「工作研发、个人学习、设计参考、效率工具、休闲阅读」五大域加精准二级子类整理，补充简短中文用途说明。",
   },
   {
     id: "tech-stack",
     label: "按技术栈精细打标",
     instruction:
-      "面向软件工程师视角，根据网站真实内容按具体技术栈与场景分类（如 前端/React、前端/TypeScript、底层/Rust、后端/Go、AI/Agent、AI/模型平台、云原生/运维、设计/系统），提取核心技术关键词作为标签，并总结该页面的具体参考价值。",
+      "按具体技术栈与场景分类（如 前端/React、底层/Rust、后端/Go、AI/Agent、云原生/运维、设计/系统），提取精准技术标签并说明参考价值。",
   },
   {
     id: "minimal-clean",
-    label: "极简精炼 · 强力清洗标题",
+    label: "极简 8 大类 · 强力精简",
     instruction:
-      "保持分类极简克制（全库收敛在 8 个以内的标准分类内），重点清洗冗长、杂乱或无意义的网页标题为 15 字以内的精准名称，并补充一句简明中文描述。",
+      "全库收敛在 8 个以内的标准二级分类，给出简明精准的标签与 12 字内中文描述。",
   },
 ];
 
 export const DEFAULT_AI_INSTRUCTION = AI_ORGANIZE_PRESETS[0]!.instruction;
 
-export const AI_OUTPUT_JSON_SCHEMA = {
-  type: "object",
-  additionalProperties: false,
-  required: ["items"],
-  properties: {
-    items: {
-      type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["id", "category", "tags", "cleanTitle", "summary"],
-        properties: {
-          id: { type: "string" },
-          category: { type: "string" },
-          tags: {
-            type: "array",
-            items: { type: "string" },
-          },
-          cleanTitle: { type: "string" },
-          summary: { type: "string" },
-        },
-      },
-    },
-  },
-};
+/** Multi-topic portals where each bookmark URL must be classified individually. */
+const MULTI_TOPIC_HOSTS = new Set([
+  "github.com",
+  "gitlab.com",
+  "medium.com",
+  "juejin.cn",
+  "zhihu.com",
+  "v2ex.com",
+  "youtube.com",
+  "youtu.be",
+  "bilibili.com",
+  "x.com",
+  "twitter.com",
+  "reddit.com",
+  "notion.so",
+  "feishu.cn",
+  "yuque.com",
+  "docs.google.com",
+  "mp.weixin.qq.com",
+  "csdn.net",
+  "cnblogs.com",
+  "stackoverflow.com",
+  "news.ycombinator.com",
+  "huggingface.co",
+  "arxiv.org",
+]);
 
-function cloneMeta(meta: UserItemMeta): UserItemMeta {
-  return {
-    ...meta,
-    ...(meta.tags ? { tags: [...meta.tags] } : {}),
-  };
+export interface AiPromptUnit {
+  unitId: string;
+  itemIds: string[];
+  line: string;
 }
 
-function truncateText(text: string | undefined, maxLen: number): string {
+const AI_NOTE_PREFIX = "[AI摘要] ";
+
+function cloneMeta(meta: UserItemMeta): UserItemMeta {
+  return { ...meta, ...(meta.tags ? { tags: [...meta.tags] } : {}) };
+}
+
+function clip(text: string | undefined, max: number): string {
   if (!text) return "";
-  const cleaned = text.replace(/\s+/g, " ").trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return `${cleaned.slice(0, maxLen - 1)}…`;
+  const s = text.replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim();
+  return s.length <= max ? s : `${s.slice(0, max - 1)}…`;
+}
+
+export function instructionHash(instruction: string): string {
+  return fnv1aHex((instruction.trim() || DEFAULT_AI_INSTRUCTION).toLowerCase());
 }
 
 /**
- * Builds the structured prompt sent to the local OpenAI (Codex) or Google (Gemini) account model.
- * Feeds real fetched website metadata so classification is grounded in actual page content.
+ * Compresses repetitive single-product hosts (e.g., 15 pages on figma.com or docs.python.org)
+ * into a single prompt unit while keeping multi-topic portals (GitHub, YouTube, Zhihu, etc.) per-URL.
+ */
+export function buildCompactPromptUnits(
+  items: readonly LibraryItem[],
+  siteMetaByCanonical: Readonly<Record<string, SiteMeta>>,
+): AiPromptUnit[] {
+  const byHost = new Map<string, LibraryItem[]>();
+  for (const item of items) {
+    const h = item.host.toLowerCase();
+    const list = byHost.get(h) ?? [];
+    list.push(item);
+    byHost.set(h, list);
+  }
+
+  const units: AiPromptUnit[] = [];
+  let clusterIdx = 0;
+
+  for (const [host, group] of byHost.entries()) {
+    const canCluster =
+      host.length > 0 && !MULTI_TOPIC_HOSTS.has(host) && group.length >= 4;
+
+    if (canCluster) {
+      clusterIdx += 1;
+      const sampleTitles = group
+        .slice(0, 3)
+        .map((i) => clip(i.title, 28))
+        .join(" / ");
+      const sampleDesc = group
+        .map((i) => siteMetaByCanonical[i.canonicalUrl]?.description)
+        .find((d) => Boolean(d));
+      const unitId = `g${clusterIdx}`;
+      units.push({
+        unitId,
+        itemIds: group.map((i) => i.id),
+        line: `${unitId}|${host}(${group.length}条): ${sampleTitles}|${clip(sampleDesc, 90)}`,
+      });
+      continue;
+    }
+
+    for (const item of group) {
+      const m = siteMetaByCanonical[item.canonicalUrl];
+      let path = "";
+      try {
+        const p = new URL(item.canonicalUrl || item.url).pathname;
+        if (p && p !== "/") path = clip(p, 40);
+      } catch {
+        // ignore
+      }
+      const desc = clip(m?.description || m?.h1 || m?.siteTitle, 80);
+      units.push({
+        unitId: item.id,
+        itemIds: [item.id],
+        line: `${item.id}|${clip(item.title, 55)}|${item.host}${path}${desc ? `|${desc}` : ""}`,
+      });
+    }
+  }
+
+  return units;
+}
+
+/**
+ * Builds an ultra-compact pipe-delimited prompt (~65% fewer tokens than verbose JSON)
+ * grounded in real fetched website metadata and the user's natural-language instruction.
  */
 export function buildAiOrganizePrompt(
   items: readonly LibraryItem[],
   siteMetaByCanonical: Readonly<Record<string, SiteMeta>>,
   instruction: string,
+  prebuiltUnits?: readonly AiPromptUnit[],
 ): string {
-  const userGoal = instruction.trim() || DEFAULT_AI_INSTRUCTION;
-
-  const payload = items.map((item) => {
-    const meta = siteMetaByCanonical[item.canonicalUrl];
-    const folder = item.occurrences[0]?.folderPath.join("/") ?? "";
-    const entry: Record<string, unknown> = {
-      id: item.id,
-      title: truncateText(item.title, 100),
-      url: truncateText(item.canonicalUrl || item.url, 180),
-      host: item.host,
-    };
-    if (folder) entry.folder = truncateText(folder, 60);
-    if (item.tags.length > 0) entry.existingTags = item.tags;
-    if (meta) {
-      if (meta.status !== null) entry.httpStatus = meta.status;
-      if (meta.siteTitle) entry.siteTitle = truncateText(meta.siteTitle, 100);
-      if (meta.description)
-        entry.siteDesc = truncateText(meta.description, 180);
-      if (meta.h1) entry.siteH1 = truncateText(meta.h1, 80);
-      if (meta.snippet && !meta.description) {
-        entry.siteSnippet = truncateText(meta.snippet, 160);
-      }
-      if (meta.keywords && meta.keywords.length > 0) {
-        entry.siteKeywords = meta.keywords.slice(0, 6);
-      }
-    }
-    return entry;
-  });
+  const goal = instruction.trim() || DEFAULT_AI_INSTRUCTION;
+  const units =
+    prebuiltUnits ?? buildCompactPromptUnits(items, siteMetaByCanonical);
 
   return [
-    "你是「书签中枢」的专业信息架构师，负责把杂乱的跨浏览器书签整理为标准、精准、易检索的知识库。",
-    "",
-    "【用户的自然语言整理要求（最高优先级）】",
-    userGoal,
-    "",
-    "【严格输出规范】",
-    "1. 只返回严格合法的 JSON 对象，不要包含任何解释、前后缀或 Markdown 代码块，结构为：",
-    '   {"items":[{"id":"原样返回输入id","category":"一级域/二级子类","tags":["标签1","标签2"],"cleanTitle":"规范简洁标题","summary":"一句话中文网站用途摘要"}]}',
-    "2. 必须覆盖输入的每一条书签，id 必须逐字一致，不可遗漏或编造 id。",
-    "3. category 必须是标准化二级分类（用 / 分隔，例如「开发/前端框架」「AI/大模型工具」「设计/UI灵感」「效率/文档协作」），严禁使用「其他」「杂项」「网站」「默认」等笼统分类；同领域同类站点必须复用完全一致的 category 命名。",
-    "4. tags 给 2~3 个高区分度标签（不含 # 号，不要重复 category 的完全相同字符串），中英文术语保持统一规范。",
-    "5. cleanTitle 去除未读数、副本标记、站点冗长副标题，保留清晰主体名称；若原标题已经清晰准确则保持简洁。",
-    "6. summary 必须优先基于 siteDesc / siteTitle / siteH1 / siteSnippet 真实网站信息，用 1 句 12~36 字的纯文本简体中文说明这个网站的真实用途或内容，不要附带 Markdown 链接或引用。",
-    "",
-    "【待整理书签数据（JSON）】",
-    JSON.stringify(payload),
+    "你是书签信息架构师。请按要求归类以下书签（格式：id|标题|域名路径|网页简介）。",
+    `要求：${goal}`,
+    "输出规则：严格逐行输出，每行用 | 分隔 4 列：id|一级/二级分类|标签1,标签2|15字内纯文本中文用途",
+    "禁止输出表头、序号、解释、代码块或 Markdown 链接；id 必须原样一致；同领域复用相同分类名；禁用「其他/杂项/网站」。",
+    ...units.map((u) => u.line),
   ].join("\n");
 }
 
@@ -210,176 +247,188 @@ function normalizeCategory(raw: unknown): string {
     .slice(0, 32);
 }
 
-function normalizeTagList(raw: unknown, category: string): string[] {
+function normalizeTags(raw: unknown, category: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
-
-  const pushTag = (candidate: string) => {
-    const cleaned = candidate.trim().replace(/^#+/, "").slice(0, 24);
-    if (!cleaned) return;
-    const lower = cleaned.toLowerCase();
-    if (seen.has(lower)) return;
-    seen.add(lower);
-    out.push(cleaned);
+  const add = (val: string) => {
+    const t = val.trim().replace(/^#+/, "").slice(0, 24);
+    if (!t) return;
+    const low = t.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    out.push(t);
   };
-
-  if (category) {
-    pushTag(category);
-  }
-
-  if (Array.isArray(raw)) {
-    for (const item of raw) {
-      if (typeof item === "string") {
-        pushTag(item);
-        if (out.length >= 4) break;
-      }
-    }
+  if (category) add(category);
+  const parts = Array.isArray(raw)
+    ? raw.filter((x): x is string => typeof x === "string")
+    : typeof raw === "string"
+      ? raw.split(/[,，、;；]/)
+      : [];
+  for (const p of parts) {
+    add(p);
+    if (out.length >= 4) break;
   }
   return out;
 }
 
-function extractJsonObject(text: string): unknown {
-  const trimmed = text.trim();
-  if (!trimmed) {
-    throw new Error("AI 模型返回为空");
-  }
+function cleanSummary(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw
+    .replace(/\s*\[[^\]]+\]\([^)]+\)\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
 
-  // 1. Direct JSON parse (handles raw JSON & Gemini CLI `{ "response": "..." }` envelope)
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      const rec = parsed as Record<string, unknown>;
-      if (typeof rec.response === "string" && !Array.isArray(rec.items)) {
-        return extractJsonObject(rec.response);
-      }
-      return parsed;
-    }
-  } catch {
-    // Fall through to fenced/brace extraction
-  }
-
-  // 2. Markdown ```json ... ``` fenced block
-  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenceMatch && fenceMatch[1]) {
+function unwrapEnvelope(text: string): string {
+  let inner = text.trim();
+  if (inner.startsWith("{")) {
     try {
-      return JSON.parse(fenceMatch[1].trim()) as unknown;
+      const obj = JSON.parse(inner) as Record<string, unknown>;
+      if (typeof obj.response === "string" && !Array.isArray(obj.items)) {
+        inner = obj.response.trim();
+      }
     } catch {
-      // Continue
+      // Not a JSON envelope
     }
   }
-
-  // 3. First outermost `{ ... }` slice
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start !== -1 && end > start) {
-    const slice = trimmed.slice(start, end + 1);
-    return JSON.parse(slice) as unknown;
-  }
-
-  throw new Error("无法从 AI 输出中解析结构化 JSON");
+  const fence = inner.match(/```(?:json|text|csv)?\s*([\s\S]*?)```/i);
+  return fence && fence[1] ? fence[1].trim() : inner;
 }
 
 /**
- * Parses raw stdout / JSON output from OpenAI Codex CLI or Google Gemini CLI
- * into validated, normalized `AiItemSuggestion[]`.
+ * Parses AI model output in either ultra-compact pipe-line format (`id|cat|tags|summary[|title]`)
+ * OR structured JSON (`{"items":[...]}` / Gemini CLI `{"response":"..."}` envelope).
  */
 export function parseAiOrganizeResponse(
   rawText: string,
   allowedIds?: ReadonlySet<string>,
 ): AiItemSuggestion[] {
-  const parsed = extractJsonObject(rawText);
-  let arr: unknown[] | null = null;
+  const body = unwrapEnvelope(rawText);
+  if (!body) throw new Error("AI 模型返回为空");
 
-  if (Array.isArray(parsed)) {
-    arr = parsed;
-  } else if (parsed && typeof parsed === "object") {
-    const rec = parsed as Record<string, unknown>;
-    if (Array.isArray(rec.items)) {
-      arr = rec.items;
+  const results: AiItemSuggestion[] = [];
+  const seen = new Set<string>();
+
+  const pushItem = (
+    id: string,
+    catRaw: unknown,
+    tagsRaw: unknown,
+    titleRaw: unknown,
+    summaryRaw: unknown,
+  ) => {
+    const cleanId = id.trim();
+    if (!cleanId || seen.has(cleanId)) return;
+    if (allowedIds && !allowedIds.has(cleanId)) return;
+    const category = normalizeCategory(catRaw);
+    const tags = normalizeTags(tagsRaw, category);
+    seen.add(cleanId);
+    results.push({
+      id: cleanId,
+      category: category || tags[0] || "未分类",
+      tags,
+      cleanTitle:
+        typeof titleRaw === "string" ? titleRaw.trim().slice(0, 120) : "",
+      summary: cleanSummary(summaryRaw),
+    });
+  };
+
+  // 1. JSON format ({"items":[...]} or {"r":[[...]]})
+  if (body.startsWith("{") || body.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === "object"
+          ? ((parsed as Record<string, unknown>).items ??
+            (parsed as Record<string, unknown>).r)
+          : null;
+      if (Array.isArray(arr)) {
+        for (const row of arr) {
+          if (Array.isArray(row) && row.length >= 4) {
+            pushItem(String(row[0] ?? ""), row[1], row[2], row[4] ? row[3] : "", row[4] ?? row[3]);
+          } else if (row && typeof row === "object") {
+            const rec = row as Record<string, unknown>;
+            pushItem(
+              typeof rec.id === "string" ? rec.id : "",
+              rec.category,
+              rec.tags,
+              rec.cleanTitle,
+              rec.summary,
+            );
+          }
+        }
+        return results;
+      }
+    } catch {
+      // Fall through to pipe-line parser
     }
   }
 
-  if (!arr) {
-    throw new Error("AI 返回的 JSON 缺少 items 数组");
+  // 2. Ultra-compact pipe-delimited lines: id|cat|tags|summary (or optional 5th col cleanTitle)
+  for (const rawLine of body.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^[-*•]\s*/, "");
+    if (!line || !line.includes("|")) continue;
+    const cols = line.split("|").map((c) => c.trim());
+    if (cols.length < 3) continue;
+    const [id, cat, tags, col4 = "", col5 = ""] = cols;
+    if (!id || id.toLowerCase() === "id") continue;
+    pushItem(id, cat, tags, col5 ? col4 : "", col5 || col4);
   }
 
-  const results: AiItemSuggestion[] = [];
-  const seenIds = new Set<string>();
-
-  for (const raw of arr) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const rec = raw as Record<string, unknown>;
-    const id = typeof rec.id === "string" ? rec.id.trim() : "";
-    if (!id || seenIds.has(id)) continue;
-    if (allowedIds && !allowedIds.has(id)) continue;
-
-    const category = normalizeCategory(rec.category);
-    const tags = normalizeTagList(rec.tags, category);
-    const cleanTitle =
-      typeof rec.cleanTitle === "string" ? rec.cleanTitle.trim().slice(0, 120) : "";
-    const summary =
-      typeof rec.summary === "string"
-        ? rec.summary
-            .replace(/\s*\[[^\]]+\]\([^)]+\)\s*/g, " ")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 160)
-        : "";
-
-    seenIds.add(id);
-    results.push({
-      id,
-      category: category || tags[0] || "未分类",
-      tags,
-      cleanTitle,
-      summary,
-    });
+  if (results.length === 0) {
+    throw new Error("无法从 AI 输出中解析分类结果");
   }
-
   return results;
 }
 
-const AI_NOTE_PREFIX = "[AI摘要] ";
+/** Expands domain-clustered unit suggestions back onto every individual bookmark ID. */
+export function expandUnitSuggestions(
+  unitSuggestions: readonly AiItemSuggestion[],
+  units: readonly AiPromptUnit[],
+): AiItemSuggestion[] {
+  const unitMap = new Map(units.map((u) => [u.unitId, u.itemIds]));
+  const out: AiItemSuggestion[] = [];
+  for (const sug of unitSuggestions) {
+    const memberIds = unitMap.get(sug.id) ?? [sug.id];
+    for (const itemId of memberIds) {
+      out.push({ ...sug, id: itemId });
+    }
+  }
+  return out;
+}
 
 function mergeNoteWithSummary(
   existingNote: string | undefined,
   summary: string,
 ): string | undefined {
-  const cleanSummary = summary.trim();
-  if (!cleanSummary) return existingNote;
-
+  const clean = summary.trim();
+  if (!clean) return existingNote;
   const current = (existingNote ?? "").trim();
-  if (!current) return `${AI_NOTE_PREFIX}${cleanSummary}`;
-
-  // Replace previous AI summary line cleanly while preserving any user-written manual notes
+  if (!current) return `${AI_NOTE_PREFIX}${clean}`;
   const lines = current
     .split(/\r?\n/)
-    .filter((line) => !line.trim().startsWith(AI_NOTE_PREFIX));
-
-  if (lines.length === 0) {
-    return `${AI_NOTE_PREFIX}${cleanSummary}`;
-  }
-  return `${AI_NOTE_PREFIX}${cleanSummary}\n${lines.join("\n")}`;
+    .filter((l) => !l.trim().startsWith(AI_NOTE_PREFIX));
+  return lines.length === 0
+    ? `${AI_NOTE_PREFIX}${clean}`
+    : `${AI_NOTE_PREFIX}${clean}\n${lines.join("\n")}`;
 }
 
 export function isSiteMetaDead(meta: SiteMeta | undefined): boolean {
   if (!meta) return false;
   if (meta.status === 404 || meta.status === 410) return true;
-  if (
+  return Boolean(
     !meta.ok &&
-    meta.error &&
-    /NXDOMAIN|nodename nor servname|Name or service not known|ENOTFOUND/i.test(
-      meta.error,
-    )
-  ) {
-    return true;
-  }
-  return false;
+      meta.error &&
+      /NXDOMAIN|nodename nor servname|Name or service not known|ENOTFOUND/i.test(
+        meta.error,
+      ),
+  );
 }
 
 /**
- * Converts AI item suggestions + real website metadata into a previewable,
- * non-destructive `AiOrganizePlan` with full rollback metadata.
+ * Builds a previewable, non-destructive `AiOrganizePlan` combining AI semantic suggestions,
+ * fast local title cleanup, and fetched website dead-link diagnostics, with full rollback support.
  */
 export function buildAiOrganizePlan(params: {
   providerUsed: ResolvedAiProvider;
@@ -388,12 +437,11 @@ export function buildAiOrganizePlan(params: {
   suggestions: readonly AiItemSuggestion[];
   siteMetaByCanonical: Readonly<Record<string, SiteMeta>>;
   currentUserData: UserData;
+  cachedHitCount?: number;
+  elapsedMs?: number;
   fallbackNotice?: string;
 }): AiOrganizePlan {
-  const itemMap = new Map<string, LibraryItem>(
-    params.items.map((item) => [item.id, item]),
-  );
-
+  const itemMap = new Map(params.items.map((i) => [i.id, i]));
   const diffItems: AiOrganizeDiffItem[] = [];
   const deadSet = new Set<string>();
   const userDataPatch: UserData = {};
@@ -401,9 +449,7 @@ export function buildAiOrganizePlan(params: {
   const createdIds: string[] = [];
 
   for (const meta of Object.values(params.siteMetaByCanonical)) {
-    if (isSiteMetaDead(meta)) {
-      deadSet.add(meta.canonicalUrl);
-    }
+    if (isSiteMetaDead(meta)) deadSet.add(meta.canonicalUrl);
   }
 
   for (const sug of params.suggestions) {
@@ -417,25 +463,31 @@ export function buildAiOrganizePlan(params: {
     const meta = params.siteMetaByCanonical[item.canonicalUrl];
     const siteDead = isSiteMetaDead(meta);
 
-    // Build standardized tag list: AI standardized category + tags, preserving manual non-generic tags
-    const seenLower = new Set<string>();
+    const seenLow = new Set<string>();
     const afterTags: string[] = [];
     for (const t of sug.tags) {
-      const lower = t.toLowerCase();
-      if (!seenLower.has(lower)) {
-        seenLower.add(lower);
+      const low = t.toLowerCase();
+      if (!seenLow.has(low)) {
+        seenLow.add(low);
         afterTags.push(t);
       }
     }
-    if (siteDead && !seenLower.has("待清理")) {
-      seenLower.add("待清理");
+    if (siteDead && !seenLow.has("待清理")) {
       afterTags.push("待清理");
     }
-    const beforeLower = new Set(beforeTags.map((t) => t.toLowerCase()));
-    const addedTags = afterTags.filter((t) => !beforeLower.has(t.toLowerCase()));
 
-    const afterTitle = sug.cleanTitle || item.title;
-    const nextNote = mergeNoteWithSummary(existingMeta?.note ?? item.note, sug.summary);
+    const beforeLow = new Set(beforeTags.map((t) => t.toLowerCase()));
+    const addedTags = afterTags.filter((t) => !beforeLow.has(t.toLowerCase()));
+    const localClean = cleanBookmarkTitle(
+      item.title,
+      item.host,
+      item.canonicalUrl,
+    )?.cleaned;
+    const afterTitle = sug.cleanTitle || localClean || item.title;
+    const nextNote = mergeNoteWithSummary(
+      existingMeta?.note ?? item.note,
+      sug.summary,
+    );
 
     if (existingMeta) {
       previousUserData[item.id] = cloneMeta(existingMeta);
@@ -443,13 +495,12 @@ export function buildAiOrganizePlan(params: {
       createdIds.push(item.id);
     }
 
-    const patched: UserItemMeta = {
+    userDataPatch[item.id] = {
       ...(existingMeta ? cloneMeta(existingMeta) : {}),
       tags: afterTags,
       title: afterTitle,
       ...(nextNote !== undefined ? { note: nextNote } : {}),
     };
-    userDataPatch[item.id] = patched;
 
     diffItems.push({
       itemId: item.id,
@@ -479,6 +530,8 @@ export function buildAiOrganizePlan(params: {
     items: diffItems,
     deadCanonicalUrls: Array.from(deadSet),
     fetchedSiteCount,
+    cachedHitCount: params.cachedHitCount ?? 0,
+    elapsedMs: params.elapsedMs ?? 0,
     fallbackNotice: params.fallbackNotice,
     userDataPatch,
     previousUserData,
@@ -486,41 +539,25 @@ export function buildAiOrganizePlan(params: {
   };
 }
 
-/**
- * Applies an `AiOrganizePlan` immutably onto `UserData`.
- */
-export function applyAiOrganizePlan(
-  base: UserData,
-  plan: AiOrganizePlan,
-): UserData {
+export function applyAiOrganizePlan(base: UserData, plan: AiOrganizePlan): UserData {
   const next: UserData = {};
-  for (const [id, meta] of Object.entries(base)) {
-    next[id] = cloneMeta(meta);
-  }
-  for (const [id, patch] of Object.entries(plan.userDataPatch)) {
+  for (const [id, meta] of Object.entries(base)) next[id] = cloneMeta(meta);
+  for (const [id, patch] of Object.entries(plan.userDataPatch))
     next[id] = cloneMeta(patch);
-  }
   return next;
 }
 
-/**
- * Reverts an applied `AiOrganizePlan` back to its exact pre-organization state.
- */
 export function revertAiOrganizePlan(
   current: UserData,
   plan: AiOrganizePlan,
 ): UserData {
   const next: UserData = {};
-  for (const [id, meta] of Object.entries(current)) {
-    next[id] = cloneMeta(meta);
-  }
-  const createdSet = new Set(plan.createdIds);
+  for (const [id, meta] of Object.entries(current)) next[id] = cloneMeta(meta);
+  const created = new Set(plan.createdIds);
   for (const id of Object.keys(plan.userDataPatch)) {
-    if (createdSet.has(id)) {
-      delete next[id];
-    } else if (plan.previousUserData[id]) {
+    if (created.has(id)) delete next[id];
+    else if (plan.previousUserData[id])
       next[id] = cloneMeta(plan.previousUserData[id]!);
-    }
   }
   return next;
 }

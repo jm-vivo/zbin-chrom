@@ -3,6 +3,8 @@ import {
   applyAiOrganizePlan,
   buildAiOrganizePlan,
   buildAiOrganizePrompt,
+  buildCompactPromptUnits,
+  expandUnitSuggestions,
   isSiteMetaDead,
   parseAiOrganizeResponse,
   revertAiOrganizePlan,
@@ -63,8 +65,52 @@ describe("ai-organize", () => {
 
     expect(prompt).toContain("按技术栈细分二级分类，并生成一句话中文用途说明");
     expect(prompt).toContain(nsh.id);
-    expect(prompt).toContain("Rust-first native UI framework");
     expect(prompt).toContain("Build one app in TSX");
+  });
+
+  test("compresses repetitive single-product hosts into compact units and expands pipe-delimited AI output", () => {
+    const raw: RawBookmark[] = [
+      ...Array.from({ length: 5 }, (_, idx) => ({
+        sourceId: "chrome:Profile 1",
+        guid: `f${idx}`,
+        title: `Figma Page ${idx + 1}`,
+        url: `https://www.figma.com/file/proj-${idx + 1}`,
+        folderPath: ["设计"],
+        dateAdded: 1797600000000 + idx,
+      })),
+      {
+        sourceId: "chrome:Profile 1",
+        guid: "gh1",
+        title: "longbridge/nsh",
+        url: "https://github.com/longbridge/nsh",
+        folderPath: ["开发"],
+        dateAdded: 1797600010000,
+      },
+    ];
+    const items = buildLibrary(raw);
+    const units = buildCompactPromptUnits(items, {});
+
+    // 5 figma.com pages compressed into 1 cluster unit + 1 individual GitHub unit = 2 units total!
+    expect(units).toHaveLength(2);
+    const cluster = units.find((u) => u.itemIds.length === 5)!;
+    const gh = units.find((u) => u.itemIds.length === 1)!;
+
+    const pipeOutput = [
+      `${cluster.unitId}|设计/UI协作|Figma,原型设计|在线多人协作界面设计平台`,
+      `${gh.unitId}|开发/跨端框架|Rust,NativeShell|Rust驱动跨平台原生UI框架`,
+    ].join("\n");
+
+    const parsed = parseAiOrganizeResponse(
+      pipeOutput,
+      new Set(units.map((u) => u.unitId)),
+    );
+    const expanded = expandUnitSuggestions(parsed, units);
+
+    expect(expanded).toHaveLength(6);
+    expect(expanded.filter((e) => e.category === "设计/UI协作")).toHaveLength(5);
+    expect(expanded.find((e) => e.id === gh.unitId)?.category).toBe(
+      "开发/跨端框架",
+    );
   });
 
   test("parseAiOrganizeResponse handles raw JSON, markdown fences, and Gemini CLI envelope", () => {

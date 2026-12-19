@@ -1409,6 +1409,7 @@ export async function startAiOrganize(): Promise<void> {
     providerChoice: untracked(() => _aiProviderChoice()),
     fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
     onProgress: (p) => _aiProgress.set(p),
+    onPartialPlan: (partial) => _aiPendingPlan.set(partial),
   });
   _activeAiHandle = handle;
 
@@ -1423,8 +1424,10 @@ export async function startAiOrganize(): Promise<void> {
       plan.providerUsed === "google"
         ? "Google (Gemini)"
         : "OpenAI (Codex)";
+    const secStr =
+      plan.elapsedMs > 0 ? ` · ${(plan.elapsedMs / 1000).toFixed(1)}s` : "";
     showToast(
-      `✦ ${provName} 已完成 ${plan.items.length} 条书签的精准分类与摘要，请确认后一键应用！`,
+      `✦ ${provName} 已完成 ${plan.items.length} 条精准归类${secStr}，请确认后一键应用！`,
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

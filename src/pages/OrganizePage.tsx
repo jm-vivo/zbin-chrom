@@ -423,10 +423,17 @@ export function OrganizePage() {
                       {pending().providerUsed === "google"
                         ? "Google Gemini"
                         : "OpenAI Codex"}{" "}
-                      生成）
+                      生成
+                      {aiRunning() ? " · 实时流式更新中…" : ""}）
                     </Text>
                     <Text class="text-xs italic text-muted-foreground">
                       已读取 {pending().fetchedSiteCount} 个网站内容
+                      {pending().elapsedMs > 0
+                        ? ` · 耗时 ${(pending().elapsedMs / 1000).toFixed(1)}s`
+                        : ""}
+                      {pending().cachedHitCount > 0
+                        ? ` · 缓存秒读 ${pending().cachedHitCount} 条`
+                        : ""}
                       {pending().deadCanonicalUrls.length > 0
                         ? ` · 检测到 ${pending().deadCanonicalUrls.length} 条真实失效死链`
                         : ""}
