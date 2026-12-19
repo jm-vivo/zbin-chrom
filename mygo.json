@@ -1,0 +1,15 @@
+{
+  "name": "书签中枢",
+  "slug": "bookmark-hub",
+  "identifier": "dev.zbin.chrom",
+  "version": "0.2.0",
+  "icon": "resources/icon.png",
+  "out": "build",
+  "macos": {
+    "minimumSystemVersion": "14.0"
+  },
+  "linux": {
+    "webview": false,
+    "comment": "跨浏览器统一书签管理与多账号一键同步"
+  }
+}
