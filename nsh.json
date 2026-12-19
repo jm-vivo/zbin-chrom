@@ -3,6 +3,7 @@
   "id": "dev.zbin.chrom",
   "version": "0.1.0",
   "build": 1,
+  "icon": "assets/icon.png",
   "nsh": ">=0.10",
   "localizedNames": {
     "zh-Hans": "书签中枢"
