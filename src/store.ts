@@ -14,6 +14,21 @@ import {
   startLocalBridge,
   stopLocalBridge,
 } from "./core/account-bridge";
+import {
+  applyAiOrganizePlan,
+  DEFAULT_AI_INSTRUCTION,
+  revertAiOrganizePlan,
+  type AiOrganizePlan,
+  type AiOrganizeScope,
+  type AiProviderChoice,
+  type AiProviderProbe,
+} from "./core/ai-organize";
+import {
+  probeLocalAiProviders,
+  startAiBookmarkOrganize,
+  type AiRunHandle,
+  type AiRunProgress,
+} from "./core/ai-runner";
 import { exportBackupJson, mergeUserData } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
@@ -72,6 +87,8 @@ export interface OrganizeReport {
   summary: OrganizeSummary;
   appliedAt: number;
   backupPath?: string | null;
+  mode?: "rule" | "ai";
+  providerLabel?: string;
 }
 
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -108,13 +125,26 @@ const _organizeOptions = signal<OrganizeOptions>({
 });
 const _duplicateChoices = signal<Record<string, string>>({});
 const _lastOrganizePlan = signal<OrganizePlan | null>(null);
+const _lastAiPlan = signal<AiOrganizePlan | null>(null);
+const _lastUndoKind = signal<"rule" | "ai" | null>(null);
 const _lastOrganizeReport = signal<OrganizeReport | null>(null);
+const _aiProviders = signal<AiProviderProbe[]>([]);
+const _aiProbing = signal<boolean>(false);
+const _aiProviderChoice = signal<AiProviderChoice>("auto");
+const _aiInstruction = signal<string>(DEFAULT_AI_INSTRUCTION);
+const _aiFetchSiteInfo = signal<boolean>(true);
+const _aiScope = signal<AiOrganizeScope>("all");
+const _aiRunning = signal<boolean>(false);
+const _aiProgress = signal<AiRunProgress | null>(null);
+const _aiError = signal<string | null>(null);
+const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 
 let _initializedUserData = false;
 let _persistTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
+let _activeAiHandle: AiRunHandle | null = null;
 
 export function sources(): Source[] {
   return _sources();
@@ -153,7 +183,63 @@ export function lastOrganizeReport(): OrganizeReport | null {
 }
 
 export function canUndoOrganize(): boolean {
-  return _lastOrganizePlan() !== null;
+  return _lastUndoKind() !== null;
+}
+
+export function aiProviders(): AiProviderProbe[] {
+  return _aiProviders();
+}
+
+export function aiProbing(): boolean {
+  return _aiProbing();
+}
+
+export function aiProviderChoice(): AiProviderChoice {
+  return _aiProviderChoice();
+}
+
+export function setAiProviderChoice(choice: AiProviderChoice): void {
+  _aiProviderChoice.set(choice);
+}
+
+export function aiInstruction(): string {
+  return _aiInstruction();
+}
+
+export function setAiInstruction(text: string): void {
+  _aiInstruction.set(text);
+}
+
+export function aiFetchSiteInfo(): boolean {
+  return _aiFetchSiteInfo();
+}
+
+export function setAiFetchSiteInfo(enabled: boolean): void {
+  _aiFetchSiteInfo.set(enabled);
+}
+
+export function aiScope(): AiOrganizeScope {
+  return _aiScope();
+}
+
+export function setAiScope(scope: AiOrganizeScope): void {
+  _aiScope.set(scope);
+}
+
+export function aiRunning(): boolean {
+  return _aiRunning();
+}
+
+export function aiProgress(): AiRunProgress | null {
+  return _aiProgress();
+}
+
+export function aiError(): string | null {
+  return _aiError();
+}
+
+export function aiPendingPlan(): AiOrganizePlan | null {
+  return _aiPendingPlan();
 }
 
 export function query(): string {
@@ -259,6 +345,21 @@ const _organizePlan = computed<OrganizePlan>(() =>
 
 export function organizePlan(): OrganizePlan {
   return _organizePlan();
+}
+
+const _aiTargetItems = computed<LibraryItem[]>(() => {
+  const scope = _aiScope();
+  if (scope === "inbox") {
+    return _items().filter((i) => i.tags.length === 0);
+  }
+  if (scope === "filtered") {
+    return _results().map((h) => h.item);
+  }
+  return _items();
+});
+
+export function aiTargetCount(): number {
+  return _aiTargetItems().length;
 }
 
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
@@ -1235,10 +1336,13 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
   batch(() => {
     _userData.set(nextData);
     _lastOrganizePlan.set(plan);
+    _lastAiPlan.set(null);
+    _lastUndoKind.set("rule");
     _lastOrganizeReport.set({
       summary,
       appliedAt: Date.now(),
       backupPath,
+      mode: "rule",
     });
     _duplicateChoices.set({});
   });
@@ -1259,9 +1363,197 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
 }
 
 /**
- * Reverts the most recent one-click automated organization back to its exact prior state.
+ * Probes locally installed OpenAI (Codex CLI) and Google (Gemini CLI) local-account models.
+ */
+export async function refreshAiProviders(): Promise<AiProviderProbe[]> {
+  if (untracked(() => _aiProbing())) return untracked(() => _aiProviders());
+  _aiProbing.set(true);
+  try {
+    const list = await probeLocalAiProviders();
+    _aiProviders.set(list);
+    return list;
+  } finally {
+    _aiProbing.set(false);
+  }
+}
+
+/**
+ * Starts the local AI natural-language organization workflow:
+ * fetches real website info (optional, cached) and runs OpenAI (Codex) / Google (Gemini) locally.
+ */
+export async function startAiOrganize(): Promise<void> {
+  if (untracked(() => _aiRunning())) return;
+
+  const targetItems = untracked(() => _aiTargetItems());
+  if (targetItems.length === 0) {
+    showToast("当前所选范围没有可整理的书签，可切换为「全部书签」");
+    return;
+  }
+
+  batch(() => {
+    _aiRunning.set(true);
+    _aiError.set(null);
+    _aiPendingPlan.set(null);
+    _aiProgress.set({
+      phase: untracked(() => _aiFetchSiteInfo()) ? "fetching" : "analyzing",
+      message: "正在准备本地 AI 整理任务…",
+      done: 0,
+      total: targetItems.length,
+    });
+  });
+
+  const handle = startAiBookmarkOrganize({
+    items: targetItems,
+    currentUserData: untracked(() => _userData()),
+    instruction: untracked(() => _aiInstruction()),
+    providerChoice: untracked(() => _aiProviderChoice()),
+    fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
+    onProgress: (p) => _aiProgress.set(p),
+  });
+  _activeAiHandle = handle;
+
+  try {
+    const plan = await handle.promise;
+    batch(() => {
+      _aiPendingPlan.set(plan);
+      _aiRunning.set(false);
+      _aiError.set(null);
+    });
+    const provName =
+      plan.providerUsed === "google"
+        ? "Google (Gemini)"
+        : "OpenAI (Codex)";
+    showToast(
+      `✦ ${provName} 已完成 ${plan.items.length} 条书签的精准分类与摘要，请确认后一键应用！`,
+    );
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    batch(() => {
+      _aiRunning.set(false);
+      _aiProgress.set(null);
+      if (!msg.includes("已取消")) {
+        _aiError.set(msg);
+      }
+    });
+    showToast(msg);
+  } finally {
+    if (_activeAiHandle === handle) {
+      _activeAiHandle = null;
+    }
+  }
+}
+
+export function cancelAiOrganize(): void {
+  if (_activeAiHandle) {
+    _activeAiHandle.cancel();
+    _activeAiHandle = null;
+  }
+  batch(() => {
+    _aiRunning.set(false);
+    _aiProgress.set(null);
+  });
+}
+
+export function discardPendingAiPlan(): void {
+  _aiPendingPlan.set(null);
+  _aiProgress.set(null);
+}
+
+/**
+ * Applies the generated AI organization preview plan with automatic safety JSON backup & full undo support.
+ */
+export async function applyPendingAiPlan(): Promise<boolean> {
+  const plan = untracked(() => _aiPendingPlan());
+  if (!plan || plan.items.length === 0) return false;
+
+  let backupPath: string | null = null;
+  try {
+    const backupJson = exportBackupJson({
+      sources: untracked(() => _sources()),
+      userData: untracked(() => _userData()),
+      rules: [...DEFAULT_AUTO_TAG_RULES],
+    });
+    backupPath = await writeBackupFile(backupJson);
+  } catch {
+    // Non-fatal
+  }
+
+  const nextData = applyAiOrganizePlan(untracked(() => _userData()), plan);
+  const tagsAddedCount = plan.items.reduce(
+    (acc, item) => acc + item.addedTags.length,
+    0,
+  );
+  const titleCleanCount = plan.items.filter(
+    (item) => item.afterTitle !== item.beforeTitle,
+  ).length;
+  const provLabel =
+    plan.providerUsed === "google"
+      ? "Google 本地账号 (Gemini)"
+      : "OpenAI 本地账号 (Codex)";
+
+  batch(() => {
+    _userData.set(nextData);
+    if (plan.deadCanonicalUrls.length > 0) {
+      _healthMap.update((prev) => {
+        const next = { ...prev };
+        for (const canon of plan.deadCanonicalUrls) {
+          next[canon] = "dead";
+        }
+        return next;
+      });
+    }
+    _lastAiPlan.set(plan);
+    _lastOrganizePlan.set(null);
+    _lastUndoKind.set("ai");
+    _aiPendingPlan.set(null);
+    _aiProgress.set(null);
+    _lastOrganizeReport.set({
+      summary: {
+        totalAffectedItems: plan.items.length,
+        autoTagCount: plan.items.length,
+        tagsAddedCount,
+        duplicateMergeCount: 0,
+        titleCleanCount,
+        staleCount: plan.deadCanonicalUrls.length,
+        healthBefore: 0,
+        healthAfter: 100,
+      },
+      appliedAt: Date.now(),
+      backupPath,
+      mode: "ai",
+      providerLabel: provLabel,
+    });
+  });
+  schedulePersist();
+
+  showToast(
+    `✦ 已应用 ${provLabel} 整理方案：${plan.items.length} 条书签已更新标准分类与中文摘要`,
+  );
+  return true;
+}
+
+/**
+ * Reverts the most recent one-click organization (either rule-based or AI-generated) back to its exact prior state.
  */
 export function undoLastOrganize(): boolean {
+  const kind = untracked(() => _lastUndoKind());
+  if (!kind) return false;
+
+  if (kind === "ai") {
+    const plan = untracked(() => _lastAiPlan());
+    if (!plan) return false;
+    const restored = revertAiOrganizePlan(untracked(() => _userData()), plan);
+    batch(() => {
+      _userData.set(restored);
+      _lastAiPlan.set(null);
+      _lastUndoKind.set(null);
+      _lastOrganizeReport.set(null);
+    });
+    schedulePersist();
+    showToast("↩ 已撤销上次 AI 智能整理，书签库已原样恢复");
+    return true;
+  }
+
   const plan = untracked(() => _lastOrganizePlan());
   if (!plan) return false;
 
@@ -1269,6 +1561,7 @@ export function undoLastOrganize(): boolean {
   batch(() => {
     _userData.set(restored);
     _lastOrganizePlan.set(null);
+    _lastUndoKind.set(null);
     _lastOrganizeReport.set(null);
   });
   schedulePersist();

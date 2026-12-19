@@ -59,9 +59,12 @@ describe("书签中枢 App E2E", () => {
       { timeout: 5000 },
     );
 
-    // Test One-Click Automated Organize & Undo flow
+    // Test One-Click Automated Organize & Undo flow (+ AI NL workspace rendered)
     await app.press("id:nav-organize-page");
     await app.waitUntil(() => app.shows("id:organize-page"), { timeout: 5000 });
+    expect(app.shows("id:ai-organize-section")).toBe(true);
+    expect(app.shows("id:ai-instruction-input")).toBe(true);
+    expect(app.shows("id:start-ai-organize-btn")).toBe(true);
     expect(app.texts().some((t) => t.includes("一键自动化整理书签"))).toBe(
       true,
     );

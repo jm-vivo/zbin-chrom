@@ -3,6 +3,7 @@ import { Application, GlobalShortcut, Tray, Window } from "nsh/desktop";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
+  cancelAiOrganize,
   ensureBridgeStarted,
   mainOpen,
   moveSelection,
@@ -110,6 +111,7 @@ function AppRoot() {
     }, 2500);
 
     cleanup(() => {
+      cancelAiOrganize();
       offReopen();
       offSecondInstance();
       clearInterval(injectPollTimer);

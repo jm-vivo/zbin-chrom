@@ -34,7 +34,20 @@
     "homeDir": true,
     "picker": true,
     "process": {
-      "execute": ["open", "python3"]
+      "execute": ["open", "python3"],
+      "env": [
+        "CODEX_HOME",
+        "GEMINI_API_KEY",
+        "GOOGLE_GENAI_USE_GCA",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy"
+      ]
     },
     "openUrl": {
       "schemes": ["http", "https", "x-apple.systempreferences"]

@@ -1,0 +1,203 @@
+import { describe, expect, test } from "nsh/test";
+import {
+  applyAiOrganizePlan,
+  buildAiOrganizePlan,
+  buildAiOrganizePrompt,
+  isSiteMetaDead,
+  parseAiOrganizeResponse,
+  revertAiOrganizePlan,
+  type SiteMeta,
+} from "./ai-organize";
+import { buildLibrary } from "./library";
+import type { RawBookmark, UserData } from "./types";
+
+const RAW_BOOKMARKS: RawBookmark[] = [
+  {
+    sourceId: "chrome:Profile 1",
+    guid: "b1",
+    title: "(5) nsh - GitHub",
+    url: "https://github.com/longbridge/nsh",
+    folderPath: ["书签栏", "开发"],
+    dateAdded: 1797600000000,
+  },
+  {
+    sourceId: "chrome:Profile 1",
+    guid: "b2",
+    title: "Figma",
+    url: "https://www.figma.com/",
+    folderPath: ["书签栏"],
+    dateAdded: 1797601000000,
+  },
+  {
+    sourceId: "edge:Default",
+    guid: "b3",
+    title: "旧接口文档",
+    url: "https://dead-api.example.com/v1",
+    folderPath: ["其他书签"],
+    dateAdded: 1797500000000,
+  },
+];
+
+describe("ai-organize", () => {
+  test("buildAiOrganizePrompt embeds user NL instruction and real fetched website metadata", () => {
+    const items = buildLibrary(RAW_BOOKMARKS);
+    const nsh = items.find((i) => i.url.includes("longbridge/nsh"))!;
+    const siteMeta: Record<string, SiteMeta> = {
+      [nsh.canonicalUrl]: {
+        url: nsh.url,
+        canonicalUrl: nsh.canonicalUrl,
+        status: 200,
+        ok: true,
+        siteTitle: "longbridge/nsh: Rust-first native UI framework",
+        description: "Build one app in TSX for macOS, iOS, Android, Windows and Linux.",
+        h1: "Native Shell",
+        fetchedAt: 1797673200000,
+      },
+    };
+
+    const prompt = buildAiOrganizePrompt(
+      [nsh],
+      siteMeta,
+      "按技术栈细分二级分类，并生成一句话中文用途说明",
+    );
+
+    expect(prompt).toContain("按技术栈细分二级分类，并生成一句话中文用途说明");
+    expect(prompt).toContain(nsh.id);
+    expect(prompt).toContain("Rust-first native UI framework");
+    expect(prompt).toContain("Build one app in TSX");
+  });
+
+  test("parseAiOrganizeResponse handles raw JSON, markdown fences, and Gemini CLI envelope", () => {
+    const allowed = new Set(["id1", "id2"]);
+
+    // 1. Raw JSON with category separator normalization + unknown id filtering
+    const raw = JSON.stringify({
+      items: [
+        {
+          id: "id1",
+          category: "开发 > 跨端框架",
+          tags: ["#Rust", "开发/跨端框架", "TSX"],
+          cleanTitle: "Native Shell 跨端原生框架",
+          summary: "基于 Rust 的跨平台原生 UI 框架，支持用 TSX 编写桌面与移动应用。",
+        },
+        {
+          id: "hallucinated-id",
+          category: "其他",
+          tags: [],
+          cleanTitle: "Fake",
+          summary: "Should be ignored",
+        },
+      ],
+    });
+    const parsed1 = parseAiOrganizeResponse(raw, allowed);
+    expect(parsed1).toHaveLength(1);
+    expect(parsed1[0]).toEqual({
+      id: "id1",
+      category: "开发/跨端框架",
+      tags: ["开发/跨端框架", "Rust", "TSX"],
+      cleanTitle: "Native Shell 跨端原生框架",
+      summary: "基于 Rust 的跨平台原生 UI 框架，支持用 TSX 编写桌面与移动应用。",
+    });
+
+    // 2. Gemini CLI JSON envelope wrapping a fenced markdown JSON response
+    const geminiEnvelope = JSON.stringify({
+      session_id: "s-123",
+      response:
+        '```json\n{"items":[{"id":"id2","category":"设计/UI协作","tags":["原型设计","设计系统"],"cleanTitle":"Figma 在线界面设计","summary":"主流多人实时协作 UI 与原型设计平台。"}]}\n```',
+    });
+    const parsed2 = parseAiOrganizeResponse(geminiEnvelope, allowed);
+    expect(parsed2).toHaveLength(1);
+    expect(parsed2[0]?.category).toBe("设计/UI协作");
+    expect(parsed2[0]?.tags).toEqual(["设计/UI协作", "原型设计", "设计系统"]);
+  });
+
+  test("buildAiOrganizePlan, applyAiOrganizePlan, and revertAiOrganizePlan preserve manual notes, detect 404 dead links, and revert cleanly", () => {
+    const items0 = buildLibrary(RAW_BOOKMARKS);
+    const nsh = items0.find((i) => i.url.includes("longbridge/nsh"))!;
+    const figma = items0.find((i) => i.host === "figma.com")!;
+    const dead = items0.find((i) => i.host === "dead-api.example.com")!;
+
+    const initialUserData: UserData = {
+      [nsh.id]: {
+        starred: true,
+        tags: ["dev"],
+        note: "团队选型重点关注",
+      },
+    };
+    const items = buildLibrary(RAW_BOOKMARKS, initialUserData);
+
+    const siteMeta: Record<string, SiteMeta> = {
+      [nsh.canonicalUrl]: {
+        url: nsh.url,
+        canonicalUrl: nsh.canonicalUrl,
+        status: 200,
+        ok: true,
+        siteTitle: "Native Shell",
+        fetchedAt: 1000,
+      },
+      [dead.canonicalUrl]: {
+        url: dead.url,
+        canonicalUrl: dead.canonicalUrl,
+        status: 404,
+        ok: false,
+        error: "HTTP 404",
+        fetchedAt: 1000,
+      },
+    };
+
+    expect(isSiteMetaDead(siteMeta[nsh.canonicalUrl])).toBe(false);
+    expect(isSiteMetaDead(siteMeta[dead.canonicalUrl])).toBe(true);
+
+    const plan = buildAiOrganizePlan({
+      providerUsed: "openai",
+      instruction: "标准化二级分类",
+      items,
+      suggestions: [
+        {
+          id: nsh.id,
+          category: "开发/跨端框架",
+          tags: ["开发/跨端框架", "Rust", "TSX"],
+          cleanTitle: "Native Shell (NSH)",
+          summary: "Rust 驱动的跨平台原生 UI 开发框架。",
+        },
+        {
+          id: figma.id,
+          category: "设计/UI协作",
+          tags: ["设计/UI协作", "原型"],
+          cleanTitle: "Figma 协作设计平台",
+          summary: "在线界面设计、原型制作与设计系统协作工具。",
+        },
+        {
+          id: dead.id,
+          category: "开发/接口文档",
+          tags: ["开发/接口文档"],
+          cleanTitle: "旧版 API 文档",
+          summary: "历史接口参考文档（页面已返回 404）。",
+        },
+      ],
+      siteMetaByCanonical: siteMeta,
+      currentUserData: initialUserData,
+    });
+
+    expect(plan.items).toHaveLength(3);
+    expect(plan.deadCanonicalUrls).toEqual([dead.canonicalUrl]);
+    expect(plan.fetchedSiteCount).toBe(2);
+
+    const applied = applyAiOrganizePlan(initialUserData, plan);
+
+    // Existing star & manual note preserved alongside [AI摘要]
+    expect(applied[nsh.id]?.starred).toBe(true);
+    expect(applied[nsh.id]?.title).toBe("Native Shell (NSH)");
+    expect(applied[nsh.id]?.tags).toEqual(["开发/跨端框架", "Rust", "TSX"]);
+    expect(applied[nsh.id]?.note).toBe(
+      "[AI摘要] Rust 驱动的跨平台原生 UI 开发框架。\n团队选型重点关注",
+    );
+
+    // 404 dead bookmark automatically gets #待清理 tag
+    expect(applied[dead.id]?.tags).toContain("待清理");
+
+    // Clean lossless revert back to exact initial UserData
+    const reverted = revertAiOrganizePlan(applied, plan);
+    expect(reverted).toEqual(initialUserData);
+  });
+});
