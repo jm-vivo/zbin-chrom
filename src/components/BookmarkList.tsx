@@ -10,6 +10,7 @@ import {
   searchFocusTick,
   selectedItem,
   setQuery,
+  setQuickOpen,
   setSortBy,
   sortBy,
   sources,
@@ -48,13 +49,15 @@ export function BookmarkList() {
 
   return (
     <View class="flex-1 bg-background">
-      {/* Search + toolbar header */}
-      <View class="gap-2 border-b border-border bg-card px-3.5 py-2.5">
+      {/* Search + archival filter bar */}
+      <View class="gap-2.5 border-b border-border bg-card px-4 py-3">
         <SearchField
           testID="main-search-input"
           value={query()}
           placeholder={t("search.placeholder")}
           shortcutHint="⌘K"
+          actionLabel="快搜 →"
+          onAction={() => setQuickOpen(true)}
           focusTick={searchFocusTick()}
           onChange={setQuery}
           onSubmit={() => {
@@ -73,17 +76,17 @@ export function BookmarkList() {
                   <View
                     role="button"
                     onPress={() => appendChip(chip().snippet)}
-                    class="rounded-md border px-2 py-0.5 transition-colors"
+                    class="rounded-(--radius) border px-2 py-0.5 transition-colors"
                     classList={{
-                      "border-primary/40 bg-accent": active(),
-                      "border-border bg-secondary hover:bg-muted": !active(),
+                      "border-primary bg-primary": active(),
+                      "border-border bg-secondary hover:bg-accent": !active(),
                     }}
                   >
                     <Text
                       class="text-xs"
                       classList={{
-                        "font-medium text-accent-foreground": active(),
-                        "text-muted-foreground": !active(),
+                        "font-medium text-primary-foreground": active(),
+                        "text-secondary-foreground": !active(),
                       }}
                     >
                       {chip().label}
@@ -94,30 +97,35 @@ export function BookmarkList() {
             </Each>
           </View>
 
-          {/* Sort switcher */}
+          {/* Sort switcher with vertical pipe rhythm */}
           <View class="flex-row items-center gap-1">
             <Each of={SORT_OPTIONS}>
-              {(opt) => {
+              {(opt, idx) => {
                 const active = () => sortBy() === opt().field;
                 return (
-                  <View
-                    role="button"
-                    onPress={() => setSortBy(opt().field)}
-                    class="rounded px-1.5 py-0.5 transition-colors"
-                    classList={{
-                      "bg-accent": active(),
-                      "hover:bg-muted": !active(),
-                    }}
-                  >
-                    <Text
-                      class="text-xs"
+                  <View class="flex-row items-center gap-1">
+                    <If when={idx() > 0}>
+                      <Text class="text-xs text-muted-foreground/40">|</Text>
+                    </If>
+                    <View
+                      role="button"
+                      onPress={() => setSortBy(opt().field)}
+                      class="rounded-(--radius) px-1.5 py-0.5 transition-colors"
                       classList={{
-                        "font-medium text-accent-foreground": active(),
-                        "text-muted-foreground": !active(),
+                        "bg-accent": active(),
+                        "hover:bg-muted": !active(),
                       }}
                     >
-                      {opt().label}
-                    </Text>
+                      <Text
+                        class="text-xs"
+                        classList={{
+                          "font-semibold text-accent-foreground": active(),
+                          "text-muted-foreground": !active(),
+                        }}
+                      >
+                        {opt().label}
+                      </Text>
+                    </View>
                   </View>
                 );
               }}
@@ -135,11 +143,12 @@ export function BookmarkList() {
         testID="bookmark-list"
         class="flex-1"
         each={results()}
-        estimatedItemSize={76}
+        estimatedItemSize={82}
         keyExtractor={(hit) => hit.item.id}
         empty={
-          <View class="flex-1 items-center justify-center gap-3 p-8">
-            <Text class="text-sm font-medium text-foreground">
+          <View class="flex-1 items-center justify-center gap-3 p-10">
+            <Text class="text-lg text-primary/60">✦</Text>
+            <Text class="font-(family-name:--font-serif) text-sm italic text-muted-foreground">
               {t("search.empty")}
             </Text>
             <If when={sources().length === 0}>

@@ -18,10 +18,10 @@ export function LibraryPage() {
             <ResizablePanelGroup
               axis="horizontal"
               class="flex-1"
-              handleClass="group w-1 bg-transparent hover:bg-primary/20"
+              handleClass="group w-1 bg-transparent hover:bg-primary/25"
               handleThumbClass="h-8 w-0.5 rounded-full bg-border opacity-0 group-hover:opacity-100"
             >
-              <ResizablePanel size={220} minSize={180} maxSize={300}>
+              <ResizablePanel size={226} minSize={185} maxSize={300}>
                 <Sidebar />
               </ResizablePanel>
               <ResizablePanel minSize={480}>
@@ -38,16 +38,16 @@ export function LibraryPage() {
           <ResizablePanelGroup
             axis="horizontal"
             class="flex-1"
-            handleClass="group w-1 bg-transparent hover:bg-primary/20"
+            handleClass="group w-1 bg-transparent hover:bg-primary/25"
             handleThumbClass="h-8 w-0.5 rounded-full bg-border opacity-0 group-hover:opacity-100"
           >
-            <ResizablePanel size={220} minSize={180} maxSize={300}>
+            <ResizablePanel size={226} minSize={185} maxSize={300}>
               <Sidebar />
             </ResizablePanel>
             <ResizablePanel minSize={340}>
               <BookmarkList />
             </ResizablePanel>
-            <ResizablePanel size={320} minSize={260} maxSize={440}>
+            <ResizablePanel size={330} minSize={260} maxSize={440}>
               <Inspector />
             </ResizablePanel>
           </ResizablePanelGroup>
@@ -56,13 +56,14 @@ export function LibraryPage() {
 
       <StatusBar />
 
-      {/* Lightweight toast overlay */}
+      {/* Prussian blue archival toast */}
       <If when={toastMessage()}>
         {(msg) => (
           <View
             testID="toast-banner"
-            class="absolute right-4 bottom-12 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
+            class="absolute right-4 bottom-12 flex-row items-center gap-2 rounded-(--radius) border border-popover-foreground/35 bg-popover px-3.5 py-2 shadow-lg"
           >
+            <Text class="text-xs text-popover-foreground">✦</Text>
             <Text class="text-xs font-medium text-popover-foreground">
               {msg()}
             </Text>

@@ -3,7 +3,10 @@ import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import {
   appLocale,
+  exportBackup,
+  exportHtml,
   normalizeOptions,
+  runAutoTagRules,
   setActivePage,
   setAppLocale,
   setNormalizeOption,
@@ -25,26 +28,27 @@ export function SettingsPage() {
     <View class="flex-row items-center justify-between gap-4 border-b border-border py-3">
       <View class="flex-1 gap-0.5">
         <Text class="text-sm font-medium text-foreground">{title}</Text>
-        <Text class="text-xs text-muted-foreground">{desc}</Text>
+        <Text class="text-xs italic text-muted-foreground">{desc}</Text>
       </View>
       <Switch
         checked={checked()}
         onChange={(e) => onChange(e.checked)}
-        trackClass="h-5 w-9 rounded-full bg-muted p-0.5 checked:bg-primary"
-        thumbClass="h-4 w-4 rounded-full bg-card transition-transform checked:translate-x-4"
+        trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+        thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
       />
     </View>
   );
 
   return (
     <View testID="settings-page" class="flex-1 bg-background">
-      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-3.5">
-        <View class="gap-0.5">
-          <Text class="text-base font-semibold text-foreground">
+      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-4">
+        <View class="gap-1">
+          <Text class="font-(family-name:--font-serif) text-lg font-semibold text-foreground">
             {t("nav.settings")}
           </Text>
-          <Text class="text-xs text-muted-foreground">
-            同步频率、URL 规范化聚合规则、快捷键与界面语言
+          <View class="h-px w-6 bg-primary/50" />
+          <Text class="text-xs italic text-muted-foreground">
+            同步频率、URL 规范化聚合规则、快捷键与蓝晒藏书馆语言偏好
           </Text>
         </View>
         <Button
@@ -58,8 +62,13 @@ export function SettingsPage() {
       <Scroll class="flex-1" contentClass="gap-5 p-5">
         {/* Sync interval */}
         <View class="gap-2.5 rounded-(--radius) border border-border bg-card p-4">
-          <Text class="text-sm font-semibold text-foreground">增量同步间隔</Text>
-          <Text class="text-xs text-muted-foreground">
+          <View class="gap-1">
+            <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
+              增量同步间隔
+            </Text>
+            <View class="h-px w-5 bg-primary/45" />
+          </View>
+          <Text class="text-xs italic text-muted-foreground">
             定时检查各浏览器 Bookmarks 文件修改时间（mtime），有变动时自动增量刷新
           </Text>
           <View class="flex-row gap-2 pt-1">
@@ -77,10 +86,13 @@ export function SettingsPage() {
         </View>
 
         {/* URL normalization */}
-        <View class="rounded-(--radius) border border-border bg-card px-4 py-2">
-          <Text class="py-2 text-sm font-semibold text-foreground">
-            URL 规范化与去重规则
-          </Text>
+        <View class="rounded-(--radius) border border-border bg-card px-4 py-3">
+          <View class="gap-1 pb-2">
+            <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
+              URL 规范化与去重规则
+            </Text>
+            <View class="h-px w-5 bg-primary/45" />
+          </View>
           {switchRow(
             "去除追踪参数（utm_*、fbclid、gclid、spm 等）",
             "将带不同渠道追踪参数的相同链接合并为一条统一书签",
@@ -112,7 +124,12 @@ export function SettingsPage() {
 
         {/* Shortcuts & Language */}
         <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-          <Text class="text-sm font-semibold text-foreground">快捷键与语言</Text>
+          <View class="gap-1">
+            <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
+              快捷键与语言
+            </Text>
+            <View class="h-px w-5 bg-primary/45" />
+          </View>
           <View class="flex-row items-center justify-between">
             <Text class="text-xs text-muted-foreground">全局快速搜索面板</Text>
             <Kbd>⌥Space</Kbd>
@@ -137,6 +154,45 @@ export function SettingsPage() {
                 onPress={() => setAppLocale("en")}
               />
             </View>
+          </View>
+        </View>
+
+        {/* Automation & Backup */}
+        <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+          <View class="gap-1">
+            <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
+              自动整理与数据备份
+            </Text>
+            <View class="h-px w-5 bg-primary/45" />
+          </View>
+          <Text class="text-xs italic text-muted-foreground">
+            根据域名与路径规则（如 github.com → #dev、figma.com → #design）批量补充标签，或导出可跨浏览器恢复的备份文件
+          </Text>
+          <View class="flex-row flex-wrap gap-2 pt-1">
+            <Button
+              size="sm"
+              variant="primary"
+              label="✦ 一键应用自动标签规则"
+              onPress={() => {
+                runAutoTagRules();
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              label="导出 JSON 备份"
+              onPress={() => {
+                void exportBackup();
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              label="导出 Netscape HTML"
+              onPress={() => {
+                void exportHtml();
+              }}
+            />
           </View>
         </View>
       </Scroll>

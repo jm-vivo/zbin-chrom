@@ -22,14 +22,15 @@ export function StatusBar() {
   };
 
   return (
-    <View class="flex-row items-center justify-between border-t border-border bg-card px-3 py-1.5">
+    <View class="flex-row items-center justify-between border-t border-border bg-card px-3.5 py-1.5">
       <View class="flex-row items-center gap-2">
-        <Text class="text-xs font-medium text-foreground">
+        <Text class="font-mono text-xs font-semibold text-foreground">
           {t("status.total", { count: results().length })}
         </Text>
-        <Text class="text-xs text-muted-foreground">·</Text>
-        <Text class="text-xs text-muted-foreground">{syncLabel()}</Text>
+        <Text class="text-xs text-muted-foreground/45">|</Text>
+        <Text class="text-xs italic text-muted-foreground">{syncLabel()}</Text>
         <If when={isDemoMode()}>
+          <Text class="text-xs text-muted-foreground/45">|</Text>
           <Badge label={t("status.demoMode")} variant="accent" />
         </If>
       </View>
@@ -41,8 +42,8 @@ export function StatusBar() {
           onPress={() => setQuickOpen(true)}
           class="flex-row items-center gap-1.5 rounded-(--radius) border border-border bg-secondary px-2 py-1 hover:bg-accent"
         >
-          <Text class="text-xs text-secondary-foreground">
-            {t("actions.quickSearch")}
+          <Text class="text-xs font-medium text-secondary-foreground">
+            ✦ {t("actions.quickSearch")}
           </Text>
           <Kbd>⌥Space</Kbd>
         </View>

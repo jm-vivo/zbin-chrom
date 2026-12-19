@@ -7,19 +7,20 @@ export function PermissionNotice() {
   return (
     <View
       testID="permission-notice"
-      class="m-4 gap-3 rounded-(--radius) border border-warning/35 bg-warning/10 p-4"
+      class="m-4 gap-3 rounded-(--radius) border border-warning/50 bg-card p-4"
     >
-      <View class="gap-1">
-        <Text class="text-sm font-semibold text-foreground">
-          {t("permission.title")}
+      <View class="gap-1.5">
+        <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
+          ⚠ {t("permission.title")}
         </Text>
+        <View class="h-px w-5 bg-warning/60" />
         <Text class="text-xs leading-5 text-muted-foreground">
           {t("permission.desc")}
         </Text>
       </View>
 
       <If when={discoveryErrors().length > 0}>
-        <View class="gap-1 rounded-md border border-border bg-card p-2.5">
+        <View class="gap-1 rounded-(--radius) border border-border bg-background p-2.5">
           <Each of={discoveryErrors().slice(0, 3)}>
             {(err) => (
               <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
@@ -35,7 +36,7 @@ export function PermissionNotice() {
           testID="load-demo-btn"
           variant="primary"
           size="sm"
-          label={t("actions.useDemo")}
+          label={`${t("actions.useDemo")} →`}
           onPress={() => loadDemo()}
         />
         <Button

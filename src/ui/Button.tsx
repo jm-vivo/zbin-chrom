@@ -25,12 +25,13 @@ export function Button(props: ButtonProps) {
       classList={{
         "px-2.5 py-1": size() === "sm",
         "px-3.5 py-1.5": size() === "md",
-        "border-primary bg-primary active:bg-primary/90": variant() === "primary",
+        "border-primary bg-primary active:bg-primary/90":
+          variant() === "primary",
         "border-border bg-secondary hover:bg-accent active:bg-accent/80":
           variant() === "secondary",
         "border-transparent bg-transparent hover:bg-muted active:bg-muted/80":
           variant() === "ghost",
-        "border-destructive/30 bg-destructive/10 hover:bg-destructive/15 active:bg-destructive/20":
+        "border-destructive/40 bg-destructive/10 hover:bg-destructive/15 active:bg-destructive/20":
           variant() === "destructive",
       }}
     >
