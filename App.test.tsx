@@ -59,6 +59,22 @@ describe("书签中枢 App E2E", () => {
       { timeout: 5000 },
     );
 
+    // Test One-Click Automated Organize & Undo flow
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:organize-page"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes("一键自动化整理书签"))).toBe(
+      true,
+    );
+    await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:organize-report-banner"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:undo-auto-organize-btn")).toBe(true);
+    await app.press("id:undo-auto-organize-btn");
+    await app.waitUntil(() => !app.shows("id:organize-report-banner"), {
+      timeout: 5000,
+    });
+
     await app.press("id:nav-sources-page");
     await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
     expect(app.shows("id:account-connect-wizard")).toBe(true);

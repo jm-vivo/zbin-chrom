@@ -5,6 +5,7 @@ import {
   exportHtml,
   isDemoMode,
   lastSyncedAt,
+  organizePlan,
   results,
   setActivePage,
   setQuickOpen,
@@ -59,6 +60,17 @@ export function StatusBar() {
           </Text>
           <Kbd>⌥Space</Kbd>
         </View>
+        <Button
+          testID="statusbar-organize-btn"
+          size="sm"
+          variant="ghost"
+          label={
+            organizePlan().summary.totalAffectedItems > 0
+              ? `✦ 一键整理 (${organizePlan().summary.totalAffectedItems})`
+              : "✦ 智能整理"
+          }
+          onPress={() => setActivePage("organize")}
+        />
         <Button
           size="sm"
           variant="ghost"

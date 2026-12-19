@@ -12,6 +12,7 @@ nav:
   sources: "Sources"
   tags: "Tags"
   manageSources: "Sources"
+  organize: "Auto Organize"
   settings: "Settings"
 search:
   placeholder: "Search bookmarks… site: tag: in: folder: is:dup -exclude"

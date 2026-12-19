@@ -7,6 +7,7 @@ import type { BrowserKind, SmartView } from "../core/types";
 import {
   activePage,
   activeView,
+  organizePlan,
   setActivePage,
   setActiveView,
   sources,
@@ -165,6 +166,55 @@ export function Sidebar() {
               );
             }}
           </Each>
+
+          {/* One-click automated organizer entry */}
+          <View
+            testID="nav-organize-page"
+            role="button"
+            onPress={() => setActivePage("organize")}
+            class="mt-1.5 flex-row items-center justify-between rounded-(--radius) border px-2 py-1.5 transition-colors"
+            classList={{
+              "border-sidebar-primary bg-sidebar-primary":
+                activePage() === "organize",
+              "border-sidebar-foreground/30 bg-sidebar-accent/45 hover:bg-sidebar-accent":
+                activePage() !== "organize",
+            }}
+          >
+            <View class="flex-row items-center gap-2">
+              <Text
+                class="w-4 text-center text-xs"
+                classList={{
+                  "text-sidebar-primary-foreground":
+                    activePage() === "organize",
+                  "text-sidebar-primary": activePage() !== "organize",
+                }}
+              >
+                ✦
+              </Text>
+              <Text
+                class="text-sm font-semibold"
+                classList={{
+                  "text-sidebar-primary-foreground":
+                    activePage() === "organize",
+                  "text-sidebar-foreground": activePage() !== "organize",
+                }}
+              >
+                {t("nav.organize")}
+              </Text>
+            </View>
+            <If when={organizePlan().summary.totalAffectedItems > 0}>
+              <Text
+                class="font-mono text-xs font-semibold"
+                classList={{
+                  "text-sidebar-primary-foreground":
+                    activePage() === "organize",
+                  "text-sidebar-primary": activePage() !== "organize",
+                }}
+              >
+                {organizePlan().summary.totalAffectedItems}
+              </Text>
+            </If>
+          </View>
         </View>
 
         {/* Sources tree */}

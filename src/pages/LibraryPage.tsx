@@ -11,6 +11,7 @@ import {
   setDragOver,
   toastMessage,
 } from "../store";
+import { OrganizePage } from "./OrganizePage";
 import { SettingsPage } from "./SettingsPage";
 import { SourcesPage } from "./SourcesPage";
 
@@ -39,10 +40,17 @@ export function LibraryPage() {
               </ResizablePanel>
               <ResizablePanel minSize={480}>
                 <If
-                  when={activePage() === "sources"}
-                  else={<SettingsPage />}
+                  when={activePage() === "organize"}
+                  else={
+                    <If
+                      when={activePage() === "sources"}
+                      else={<SettingsPage />}
+                    >
+                      <SourcesPage />
+                    </If>
+                  }
                 >
-                  <SourcesPage />
+                  <OrganizePage />
                 </If>
               </ResizablePanel>
             </ResizablePanelGroup>

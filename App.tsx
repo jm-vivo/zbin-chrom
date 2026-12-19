@@ -46,6 +46,10 @@ function AppRoot() {
           onSelect: () => setQuickOpen(true),
         },
         {
+          label: "✦ 一键整理书签",
+          onSelect: () => setActivePage("organize"),
+        },
+        {
           label: "多账号一键同步",
           onSelect: () => setActivePage("sources"),
         },

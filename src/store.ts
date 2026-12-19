@@ -37,6 +37,15 @@ import {
   writeBackupFile,
   writeExportFile,
 } from "./core/persistence";
+import {
+  analyzeOrganizePlan,
+  applyOrganizePlan,
+  DEFAULT_ORGANIZE_OPTIONS,
+  revertOrganizePlan,
+  type OrganizeOptions,
+  type OrganizePlan,
+  type OrganizeSummary,
+} from "./core/organizer";
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { loadDemoDataset } from "./core/sample-data";
@@ -56,8 +65,14 @@ import type {
   UserItemMeta,
 } from "./core/types";
 
-export type AppPage = "library" | "sources" | "settings";
+export type AppPage = "library" | "organize" | "sources" | "settings";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
+
+export interface OrganizeReport {
+  summary: OrganizeSummary;
+  appliedAt: number;
+  backupPath?: string | null;
+}
 
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -87,6 +102,12 @@ const _locale = signal<"zh-CN" | "en">("zh-CN");
 const _bridgeStatus = signal<"stopped" | "running">("stopped");
 const _extensionDir = signal<string | null>(null);
 const _isDragOver = signal<boolean>(false);
+const _organizeOptions = signal<OrganizeOptions>({
+  ...DEFAULT_ORGANIZE_OPTIONS,
+});
+const _duplicateChoices = signal<Record<string, string>>({});
+const _lastOrganizePlan = signal<OrganizePlan | null>(null);
+const _lastOrganizeReport = signal<OrganizeReport | null>(null);
 
 let _initializedUserData = false;
 let _persistTimer: number | undefined;
@@ -116,6 +137,22 @@ export function isDragOver(): boolean {
 
 export function setDragOver(over: boolean): void {
   _isDragOver.set(over);
+}
+
+export function organizeOptions(): OrganizeOptions {
+  return _organizeOptions();
+}
+
+export function duplicateChoices(): Record<string, string> {
+  return _duplicateChoices();
+}
+
+export function lastOrganizeReport(): OrganizeReport | null {
+  return _lastOrganizeReport();
+}
+
+export function canUndoOrganize(): boolean {
+  return _lastOrganizePlan() !== null;
 }
 
 export function query(): string {
@@ -207,6 +244,16 @@ const _duplicateGroups = computed<DuplicateGroup[]>(() =>
 
 export function duplicateGroups(): DuplicateGroup[] {
   return _duplicateGroups();
+}
+
+const _organizePlan = computed<OrganizePlan>(() =>
+  analyzeOrganizePlan(_items(), _sources(), _userData(), _organizeOptions(), {
+    duplicateChoices: _duplicateChoices(),
+  }),
+);
+
+export function organizePlan(): OrganizePlan {
+  return _organizePlan();
 }
 
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
@@ -1115,6 +1162,89 @@ export function mergeDuplicateTitles(
     showToast(`已规范合并 ${plan.mergedCount} 组重复书签标题`);
   }
   return plan.mergedCount;
+}
+
+export function setOrganizeOption<K extends keyof OrganizeOptions>(
+  key: K,
+  value: OrganizeOptions[K],
+): void {
+  _organizeOptions.update((prev) => ({ ...prev, [key]: value }));
+}
+
+export function setDuplicateTitleChoice(itemId: string, title: string): void {
+  _duplicateChoices.update((prev) => ({ ...prev, [itemId]: title }));
+}
+
+/**
+ * Executes the current one-click automated organization plan:
+ * automatically writes a safety JSON backup snapshot first, applies all enabled
+ * optimizations (auto-tagging, duplicate title merging, title cleanup, stale triage),
+ * and stores a complete rollback plan for one-click undo.
+ */
+export async function runAutoOrganize(): Promise<OrganizeSummary> {
+  const plan = untracked(() => _organizePlan());
+  const summary = plan.summary;
+
+  if (summary.totalAffectedItems === 0) {
+    showToast("书签库已经很整洁，暂无待自动整理项");
+    return summary;
+  }
+
+  let backupPath: string | null = null;
+  try {
+    const backupJson = exportBackupJson({
+      sources: untracked(() => _sources()),
+      userData: untracked(() => _userData()),
+      rules: [...DEFAULT_AUTO_TAG_RULES],
+    });
+    backupPath = await writeBackupFile(backupJson);
+  } catch {
+    // Non-fatal in headless tests or restricted environments
+  }
+
+  const nextData = applyOrganizePlan(untracked(() => _userData()), plan);
+  batch(() => {
+    _userData.set(nextData);
+    _lastOrganizePlan.set(plan);
+    _lastOrganizeReport.set({
+      summary,
+      appliedAt: Date.now(),
+      backupPath,
+    });
+    _duplicateChoices.set({});
+  });
+  schedulePersist();
+
+  const parts: string[] = [];
+  if (summary.tagsAddedCount > 0) parts.push(`+${summary.tagsAddedCount} 标签`);
+  if (summary.duplicateMergeCount > 0)
+    parts.push(`合并 ${summary.duplicateMergeCount} 组重复`);
+  if (summary.titleCleanCount > 0)
+    parts.push(`清洗 ${summary.titleCleanCount} 个标题`);
+  if (summary.staleCount > 0) parts.push(`归档 ${summary.staleCount} 条临时/失效`);
+
+  showToast(
+    `✦ 一键整理完成：共优化 ${summary.totalAffectedItems} 条书签（${parts.join(" · ")}）`,
+  );
+  return summary;
+}
+
+/**
+ * Reverts the most recent one-click automated organization back to its exact prior state.
+ */
+export function undoLastOrganize(): boolean {
+  const plan = untracked(() => _lastOrganizePlan());
+  if (!plan) return false;
+
+  const restored = revertOrganizePlan(untracked(() => _userData()), plan);
+  batch(() => {
+    _userData.set(restored);
+    _lastOrganizePlan.set(null);
+    _lastOrganizeReport.set(null);
+  });
+  schedulePersist();
+  showToast("↩ 已撤销上次自动整理，书签库已原样恢复");
+  return true;
 }
 
 export function importNetscapeHtml(

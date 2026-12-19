@@ -12,6 +12,7 @@ nav:
   sources: "来源"
   tags: "标签"
   manageSources: "来源管理"
+  organize: "一键整理"
   settings: "设置"
 search:
   placeholder: "搜索书签… 支持 site: tag: in: folder: is:dup -排除"
