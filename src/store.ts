@@ -2,19 +2,30 @@ import fs from "fs/promises";
 import { batch, Clipboard, computed, signal, untracked } from "nsh";
 import { revealPath } from "nsh/desktop";
 import { setLocale } from "nsh/i18n";
+import { exportBackupJson } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
+import {
+  analyzeDuplicates,
+  applyMergePlan,
+  buildMergePlan,
+  type DuplicateGroup,
+} from "./core/dedupe";
 import { discoverSources } from "./core/discovery";
 import { toNetscapeHtml } from "./core/exporter";
+import { fnv1aHex } from "./core/hash";
+import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
 import { buildLibrary, findDuplicates } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadUserData,
   saveUserData,
+  writeBackupFile,
   writeExportFile,
 } from "./core/persistence";
 import { parseQuery } from "./core/query";
+import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { loadDemoDataset } from "./core/sample-data";
 import { createIndex, search } from "./core/search";
 import type {
@@ -149,6 +160,14 @@ const _items = computed<LibraryItem[]>(() => {
 
 export function items(): LibraryItem[] {
   return _items();
+}
+
+const _duplicateGroups = computed<DuplicateGroup[]>(() =>
+  analyzeDuplicates(_items()),
+);
+
+export function duplicateGroups(): DuplicateGroup[] {
+  return _duplicateGroups();
 }
 
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
@@ -671,4 +690,111 @@ export async function exportHtml(): Promise<void> {
   } catch {
     showToast("导出 HTML 失败");
   }
+}
+
+export async function exportBackup(): Promise<void> {
+  try {
+    const json = exportBackupJson({
+      sources: untracked(() => _sources()),
+      userData: untracked(() => _userData()),
+      rules: [...DEFAULT_AUTO_TAG_RULES],
+    });
+    const outPath = await writeBackupFile(json);
+    if (outPath) {
+      showToast("已导出 JSON 备份文件");
+      try {
+        await revealPath(outPath);
+      } catch {
+        // Ignore if revealPath is unavailable headless
+      }
+    } else {
+      showToast("无法写入备份目录");
+    }
+  } catch {
+    showToast("导出 JSON 备份失败");
+  }
+}
+
+export function runAutoTagRules(): number {
+  const res = applyRulesToLibrary(
+    untracked(() => _items()),
+    DEFAULT_AUTO_TAG_RULES,
+    untracked(() => _userData()),
+    untracked(() => _sources()),
+  );
+  if (res.tagsAdded > 0) {
+    _userData.set(res.userData);
+    schedulePersist();
+    showToast(`已为 ${res.taggedCount} 条书签自动补充 ${res.tagsAdded} 个标签`);
+  } else {
+    showToast("所有书签均已符合自动标签规则");
+  }
+  return res.tagsAdded;
+}
+
+export function mergeDuplicateTitles(
+  choices?: Record<string, string>,
+): number {
+  const groups = untracked(() => _duplicateGroups());
+  if (groups.length === 0) return 0;
+  const current = untracked(() => _userData());
+  const plan = buildMergePlan(groups, choices, current);
+  if (plan.mergedCount > 0) {
+    _userData.set(applyMergePlan(current, plan));
+    schedulePersist();
+    showToast(`已规范合并 ${plan.mergedCount} 组重复书签标题`);
+  }
+  return plan.mergedCount;
+}
+
+export function importNetscapeHtml(
+  html: string,
+  sourceName: string = "导入书签",
+): number {
+  const sourceId = `chrome:import-${fnv1aHex(sourceName + html.slice(0, 64))}`;
+  const parsed = parseNetscapeHtml(
+    html,
+    sourceId,
+    untracked(() => _normalizeOptions()),
+  );
+  if (parsed.bookmarks.length === 0) {
+    showToast("未在 HTML 文件中解析到有效书签");
+    return 0;
+  }
+
+  const now = Date.now();
+  const newSource: Source = {
+    id: sourceId,
+    browser: "chrome",
+    profileDir: sourceId,
+    name: sourceName,
+    bookmarksPath: `imported://${sourceName}`,
+    enabled: true,
+    lastSyncedAt: now,
+  };
+
+  batch(() => {
+    _sources.update((prev) => [
+      ...prev.filter((s) => s.id !== sourceId),
+      newSource,
+    ]);
+    _rawBookmarks.update((prev) => [...prev, ...parsed.bookmarks]);
+    if (Object.keys(parsed.tagsByCanonicalUrl).length > 0) {
+      _userData.update((prev) => {
+        const next: UserData = { ...prev };
+        for (const [canon, tags] of Object.entries(parsed.tagsByCanonicalUrl)) {
+          const id = fnv1aHex(canon);
+          const existing = next[id] ?? {};
+          next[id] = {
+            ...existing,
+            tags: Array.from(new Set([...(existing.tags ?? []), ...tags])),
+          };
+        }
+        return next;
+      });
+    }
+  });
+  schedulePersist();
+  showToast(`已导入 ${parsed.bookmarks.length} 条书签（${sourceName}）`);
+  return parsed.bookmarks.length;
 }

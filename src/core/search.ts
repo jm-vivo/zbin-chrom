@@ -1,4 +1,5 @@
 import { getBrowserMeta } from "./browsers";
+import { toPinyinInitials } from "./pinyin";
 import { parseQuery } from "./query";
 import type {
   HighlightRange,
@@ -20,11 +21,13 @@ interface IndexedEntry {
   item: LibraryItem;
   titleLower: string;
   titleTokens: string[];
+  titlePinyin: string;
   hostLower: string;
   urlLower: string;
   urlPathLower: string;
   tagsLower: string[];
   foldersLower: string[];
+  foldersPinyin: string[];
   noteLower: string;
   sourceLabelsLower: string[];
   allSearchText: string;
@@ -192,6 +195,8 @@ export function createIndex(
     }
 
     const foldersLower = Array.from(foldersSet);
+    const foldersPinyin = foldersLower.map((f) => toPinyinInitials(f));
+    const titlePinyin = toPinyinInitials(item.title);
     const sourceLabelsLower = Array.from(sourceLabelsSet);
     const noteLower = (item.note ?? "").toLowerCase();
 
@@ -199,15 +204,18 @@ export function createIndex(
       item,
       titleLower,
       titleTokens: splitWords(titleLower),
+      titlePinyin,
       hostLower,
       urlLower,
       urlPathLower,
       tagsLower,
       foldersLower,
+      foldersPinyin,
       noteLower,
       sourceLabelsLower,
       allSearchText: [
         titleLower,
+        titlePinyin,
         hostLower,
         urlLower,
         tagsLower.join(" "),
@@ -318,9 +326,16 @@ export function search(
     if (hasTerms) {
       let matchedAll = true;
       for (const term of q.terms) {
-        const sTitle =
+        let sTitle =
           scoreTermInText(term, entry.titleLower, entry.titleTokens) *
           WEIGHT_TITLE;
+        if (sTitle === 0 && /^[a-z]{2,}$/.test(term) && entry.titlePinyin) {
+          if (entry.titlePinyin.startsWith(term)) {
+            sTitle = 2.6 * WEIGHT_TITLE;
+          } else if (entry.titlePinyin.includes(term)) {
+            sTitle = 1.8 * WEIGHT_TITLE;
+          }
+        }
         let sTag = 0;
         for (const t of entry.tagsLower) {
           const st = scoreTermInText(term, t) * WEIGHT_TAGS;
@@ -331,6 +346,14 @@ export function search(
         for (const f of entry.foldersLower) {
           const sf = scoreTermInText(term, f) * WEIGHT_FOLDER;
           if (sf > sFolder) sFolder = sf;
+        }
+        if (sFolder === 0 && /^[a-z]{2,}$/.test(term)) {
+          for (const fp of entry.foldersPinyin) {
+            if (fp.startsWith(term) || fp.includes(term)) {
+              sFolder = 1.5 * WEIGHT_FOLDER;
+              break;
+            }
+          }
         }
         const sUrlNote =
           Math.max(

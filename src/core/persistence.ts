@@ -86,3 +86,25 @@ export async function writeExportFile(
   await fs.writeFile(filePath, html);
   return filePath;
 }
+
+/**
+ * Writes a versioned JSON backup into `${dataDir}/exports/backup-YYYY-MM-DD.json`.
+ */
+export async function writeBackupFile(
+  json: string,
+  now: Date = new Date(),
+  dataDirOverride?: string | null,
+): Promise<string | null> {
+  const dir = resolveDataDir(dataDirOverride);
+  if (!dir) return null;
+
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  const exportDir = join(dir, "exports");
+  const filePath = join(exportDir, `backup-${y}-${m}-${d}.json`);
+
+  await fs.mkdir(exportDir, { recursive: true });
+  await fs.writeFile(filePath, json);
+  return filePath;
+}

@@ -67,4 +67,12 @@ describe("search engine", () => {
       );
     }
   });
+
+  test("matches Chinese bookmark titles via pinyin initials", () => {
+    const feishu = search(index, "fs");
+    expect(feishu.some((h) => h.item.title.includes("飞书"))).toBe(true);
+
+    const weread = search(index, "wxds");
+    expect(weread.some((h) => h.item.title.includes("微信读书"))).toBe(true);
+  });
 });
