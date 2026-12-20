@@ -1,4 +1,5 @@
-import { Text, View } from "nsh";
+import { t } from "nsh/i18n";
+import { Text, token, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BookmarkList } from "../components/BookmarkList";
 import { Inspector } from "../components/Inspector";
@@ -20,70 +21,44 @@ export function LibraryPage() {
   return (
     <View
       class="relative flex-1 bg-background"
+      style={{
+        backgroundImage: `linear-gradient(148deg, ${token("background")}, ${token("mist")} 52%, ${token("sky")})`,
+      }}
       onFileDragEnter={() => setDragOver(true)}
       onFileDragLeave={() => setDragOver(false)}
       onFileDrop={(e) => {
         void importDroppedFiles({ uris: e.uris, files: e.files });
       }}
     >
-      <View class="min-h-0 flex-1">
+      <StatusBar />
+      <View class="min-h-0 flex-1 flex-row gap-3 px-3 pb-3">
+        <Sidebar />
         <If
           when={activePage() === "library"}
           else={
-            <ResizablePanelGroup
-              axis="horizontal"
-              class="flex-1"
-              handleClass="group w-1 bg-transparent hover:bg-primary/25"
-              handleThumbClass="h-8 w-0.5 rounded-full bg-border opacity-0 group-hover:opacity-100"
-            >
-              <ResizablePanel size={226} minSize={185} maxSize={300}>
-                <Sidebar />
-              </ResizablePanel>
-              <ResizablePanel minSize={480}>
-                <If
-                  when={activePage() === "tags"}
-                  else={
-                    <If
-                      when={activePage() === "organize"}
-                      else={
-                        <If
-                          when={activePage() === "sources"}
-                          else={<SettingsPage />}
-                        >
-                          <SourcesPage />
-                        </If>
-                      }
-                    >
-                      <OrganizePage />
-                    </If>
-                  }
-                >
-                  <TagsPage />
-                </If>
-              </ResizablePanel>
-            </ResizablePanelGroup>
+            <View class="min-w-0 flex-1 overflow-hidden rounded-2xl border border-card bg-card/90">
+              <If when={activePage() === "tags"}><TagsPage /></If>
+              <If when={activePage() === "organize"}><OrganizePage /></If>
+              <If when={activePage() === "sources"}><SourcesPage /></If>
+              <If when={activePage() === "settings"}><SettingsPage /></If>
+            </View>
           }
         >
           <ResizablePanelGroup
             axis="horizontal"
-            class="flex-1"
-            handleClass="group w-1 bg-transparent hover:bg-primary/25"
-            handleThumbClass="h-8 w-0.5 rounded-full bg-border opacity-0 group-hover:opacity-100"
+            class="min-w-0 flex-1"
+            handleClass="group bg-transparent"
+            handleThumbClass="h-9 w-1 rounded-full bg-primary/30 opacity-0 group-hover:opacity-100"
           >
-            <ResizablePanel size={226} minSize={185} maxSize={300}>
-              <Sidebar />
+            <ResizablePanel minSize={420}>
+              <View class="flex-1 pr-1.5"><BookmarkList /></View>
             </ResizablePanel>
-            <ResizablePanel minSize={340}>
-              <BookmarkList />
-            </ResizablePanel>
-            <ResizablePanel size={330} minSize={260} maxSize={440}>
-              <Inspector />
+            <ResizablePanel size={338} minSize={282} maxSize={446}>
+              <View class="flex-1 pl-1.5"><Inspector /></View>
             </ResizablePanel>
           </ResizablePanelGroup>
         </If>
       </View>
-
-      <StatusBar />
 
       {/* Drag-and-drop file import overlay */}
       <If when={isDragOver()}>
@@ -93,25 +68,25 @@ export function LibraryPage() {
         >
           <View class="items-center gap-2.5 rounded-(--radius) border-2 border-popover-foreground/60 bg-popover px-10 py-8">
             <Text class="text-2xl text-popover-foreground">✦</Text>
-            <Text class="font-(family-name:--font-serif) text-base font-semibold text-popover-foreground">
-              松开鼠标即可一键导入书签
+            <Text class="text-base font-semibold text-popover-foreground">
+              {t("drop.title")}
             </Text>
-            <Text class="text-xs italic text-popover-foreground/80">
-              自动识别 Chrome Bookmarks、浏览器导出的 .html 书签或 JSON 备份文件
+            <Text class="text-xs text-popover-foreground/80">
+              {t("drop.hint")}
             </Text>
           </View>
         </View>
       </If>
 
-      {/* Prussian blue archival toast */}
       <If when={toastMessage()}>
         {(msg) => (
           <View
             testID="toast-banner"
-            class="absolute right-4 bottom-12 flex-row items-center gap-2 rounded-(--radius) border border-popover-foreground/35 bg-popover px-3.5 py-2 shadow-lg"
+            style={{ pointerEvents: "none", maxWidth: "65%" }}
+            class="absolute right-4 bottom-20 flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
           >
             <Text class="text-xs text-popover-foreground">✦</Text>
-            <Text class="text-xs font-medium text-popover-foreground">
+            <Text class="shrink text-xs font-medium text-popover-foreground">
               {msg()}
             </Text>
           </View>

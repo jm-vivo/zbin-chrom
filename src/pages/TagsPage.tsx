@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import { toPinyinInitials } from "../core/pinyin";
@@ -420,13 +421,13 @@ export function TagsPage() {
               class="gap-2 rounded-(--radius) border border-primary/35 bg-background p-2.5"
             >
               <Text class="text-xs font-medium text-foreground">
-                重命名或归入一级/二级目录（同名标签将自动合并）
+                {t("tags.edit")}
               </Text>
               <View class="flex-row items-center gap-1.5">
                 <Input
                   testID={`tag-rename-input-${child().fullTag}`}
                   value={renameDraft()}
-                  placeholder="例如：AI/智能体 或 开发/前端"
+                  placeholder={t("tags.example")}
                   onChange={(e) => renameDraft.set(e.value)}
                   onSubmit={() => commitRenameTag(child().fullTag)}
                   class="flex-1 rounded-(--radius) border border-border bg-card px-2 py-1 text-xs text-foreground"
@@ -435,19 +436,19 @@ export function TagsPage() {
                   testID={`tag-rename-save-${child().fullTag}`}
                   size="sm"
                   variant="primary"
-                  label="保存"
+                  label={t("tags.save")}
                   onPress={() => commitRenameTag(child().fullTag)}
                 />
                 <Button
                   size="sm"
                   variant="ghost"
-                  label="取消"
+                  label={t("tags.cancel")}
                   onPress={() => editingTag.set(null)}
                 />
               </View>
               <If when={existingCategoryNames().length > 0}>
                 <View class="flex-row flex-wrap items-center gap-1">
-                  <Text class="text-xs text-muted-foreground">快捷归入：</Text>
+                  <Text class="text-xs text-muted-foreground">{t("tags.move")}</Text>
                   <Each of={existingCategoryNames()}>
                     {(catName) => (
                       <View
@@ -473,7 +474,7 @@ export function TagsPage() {
             <Button
               size="sm"
               variant="secondary"
-              label={`查看 ${child().count} 条 →`}
+              label={t("tags.view", { count: child().count })}
               onPress={() => setActiveView(`tag:${child().fullTag}`)}
             />
             <View class="flex-row items-center gap-1">
@@ -481,13 +482,13 @@ export function TagsPage() {
                 testID={`tag-edit-btn-${child().fullTag}`}
                 size="sm"
                 variant="ghost"
-                label="重命名/归类"
+                label={t("tags.rename")}
                 onPress={() => startRenameTag(child().fullTag)}
               />
               <Button
                 size="sm"
                 variant="ghost"
-                label="移除"
+                label={t("actions.remove")}
                 onPress={() => {
                   deleteTagGlobal(child().fullTag);
                   if (
@@ -506,35 +507,34 @@ export function TagsPage() {
   };
 
   return (
-    <View testID="tags-page" class="flex-1 bg-background">
+    <View testID="tags-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-4">
+      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
         <View class="gap-1">
           <View class="flex-row items-center gap-2.5">
-            <Text class="font-(family-name:--font-serif) text-lg font-semibold text-foreground">
-              ✦ 标签目录与分类管理
+            <Text class="text-lg font-semibold text-foreground">
+              {t("tags.heading")}
             </Text>
             <Badge
-              label={`${tagTree().allGroups.length} 个一级目录 · ${tagTree().totalTags} 个标签 · ${items().length} 条书签`}
+              label={t("tags.counts", { categories: tagTree().allGroups.length, tags: tagTree().totalTags, bookmarks: items().length })}
               variant="accent"
             />
           </View>
-          <View class="h-px w-6 bg-primary/50" />
-          <Text class="text-xs italic text-muted-foreground">
-            按一级分类目录与二级子标签有序呈现，点击目录即可聚合筛选书签，或直接重命名、归类与合并标签
+          <Text class="text-xs text-muted-foreground">
+            {t("tags.hint")}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
           <Button
             size="sm"
             variant="primary"
-            label="✦ AI 细化分类 →"
+            label={t("tags.organize")}
             onPress={() => setActivePage("organize")}
           />
           <Button
             size="sm"
             variant="ghost"
-            label="返回书签"
+            label={t("actions.back")}
             onPress={() => setActivePage("library")}
           />
         </View>
@@ -547,7 +547,7 @@ export function TagsPage() {
           <Input
             testID="tags-search-input"
             value={searchDraft()}
-            placeholder="搜索一级目录、二级子分类或标签名称（支持拼音首字母，如 AI、kf、设计）…"
+            placeholder={t("tags.search")}
             onChange={(e) => searchDraft.set(e.value)}
             class="flex-1 px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
           />
@@ -566,8 +566,8 @@ export function TagsPage() {
         <View class="flex-row items-center gap-1 rounded-(--radius) border border-border bg-background p-0.5">
           {(
             [
-              { mode: "count" as TagTreeSortMode, label: "按书签数" },
-              { mode: "name" as TagTreeSortMode, label: "按名称" },
+              { mode: "count" as TagTreeSortMode, label: t("tags.byCount") },
+              { mode: "name" as TagTreeSortMode, label: t("tags.byName") },
             ] as const
           ).map((opt) => {
             const active = () => tagTreeSort() === opt.mode;
@@ -601,13 +601,13 @@ export function TagsPage() {
           <Button
             size="sm"
             variant="ghost"
-            label="全部展开"
+            label={t("tags.expand")}
             onPress={expandAllTree}
           />
           <Button
             size="sm"
             variant="ghost"
-            label="全部收起"
+            label={t("tags.collapse")}
             onPress={collapseAllTree}
           />
         </View>
@@ -620,16 +620,16 @@ export function TagsPage() {
           <View class="flex-1 items-center justify-center p-8">
             <View class="items-center justify-center gap-2.5 rounded-(--radius) border border-border bg-card p-10">
               <Text class="text-lg text-primary/60">✦</Text>
-              <Text class="font-(family-name:--font-serif) text-sm font-medium text-foreground">
-                暂无匹配的标签目录
+              <Text class="text-sm font-medium text-foreground">
+                {t("tags.empty")}
               </Text>
-              <Text class="text-xs italic text-muted-foreground">
-                前往「✦ 一键整理」可自动按网站内容生成标准一级/二级分类目录与彩色标签
+              <Text class="text-xs text-muted-foreground">
+                {t("tags.emptyHint")}
               </Text>
               <Button
                 size="sm"
                 variant="primary"
-                label="前往一键整理 →"
+                label={t("tags.go")}
                 onPress={() => setActivePage("organize")}
               />
             </View>
@@ -672,7 +672,7 @@ export function TagsPage() {
                       selectedGroupId() !== null || selectedTag() !== null,
                   }}
                 >
-                  全部目录
+                  {t("tags.all")}
                 </Text>
               </View>
               <Text class="font-mono text-xs text-muted-foreground">
@@ -684,8 +684,8 @@ export function TagsPage() {
             <If when={filteredGroups().categories.length > 0}>
               <View class="gap-1.5">
                 <View class="gap-1 px-1.5">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-wider text-muted-foreground">
-                    一级分类目录 ({filteredGroups().categories.length})
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("tags.categories", { count: filteredGroups().categories.length })}
                   </Text>
                   <View class="h-px w-5 bg-border" />
                 </View>
@@ -701,8 +701,8 @@ export function TagsPage() {
             <If when={filteredGroups().domainGroups.length > 0}>
               <View class="gap-1.5">
                 <View class="gap-1 px-1.5">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-wider text-muted-foreground">
-                    独立标签 · 按领域 ({filteredGroups().domainGroups.length})
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("tags.topics", { count: filteredGroups().domainGroups.length })}
                   </Text>
                   <View class="h-px w-5 bg-border" />
                 </View>
@@ -765,20 +765,19 @@ export function TagsPage() {
                                     class="h-4 w-1.5 shrink-0 rounded-full"
                                     classList={toneBgClasses(group().tone)}
                                   />
-                                  <Text class="font-(family-name:--font-serif) text-base font-semibold text-foreground">
+                                  <Text class="text-base font-semibold text-foreground">
                                     {group().label}
                                   </Text>
                                   <Badge
                                     label={
                                       group().kind === "category"
-                                        ? "一级目录"
-                                        : "领域标签"
+                                        ? t("tags.category")
+                                        : t("tags.topic")
                                     }
                                     variant="default"
                                   />
                                   <Text class="text-xs text-muted-foreground">
-                                    {group().tagCount} 个子标签 ·{" "}
-                                    {group().bookmarkCount} 条书签
+                                    {t("tags.summary", { tags: group().tagCount, bookmarks: group().bookmarkCount })}
                                   </Text>
                                 </View>
                                 <View class="flex-row items-center gap-1.5">
@@ -786,14 +785,14 @@ export function TagsPage() {
                                     testID={`overview-open-dir-${group().id}`}
                                     size="sm"
                                     variant="ghost"
-                                    label="仅看此目录"
+                                    label={t("tags.only")}
                                     onPress={() => selectGroup(group())}
                                   />
                                   <Button
                                     testID={`overview-view-group-${group().id}`}
                                     size="sm"
                                     variant="secondary"
-                                    label={`查看全部 ${group().bookmarkCount} 条书签 →`}
+                                    label={t("tags.viewAll", { count: group().bookmarkCount })}
                                     onPress={() => openGroupBookmarks(group())}
                                   />
                                 </View>
@@ -811,7 +810,7 @@ export function TagsPage() {
                                   <Button
                                     size="sm"
                                     variant="ghost"
-                                    label={`展开「${group().label}」其余 ${hiddenCount()} 个子标签 →`}
+                                    label={t("tags.more", { name: group().label, count: hiddenCount() })}
                                     onPress={() =>
                                       overviewExpandedGroups.update((prev) => ({
                                         ...prev,
@@ -849,27 +848,26 @@ export function TagsPage() {
                                   class="rounded-(--radius) px-1.5 py-0.5 hover:bg-muted"
                                 >
                                   <Text class="text-xs text-muted-foreground">
-                                    全部目录
+                                    {t("tags.all")}
                                   </Text>
                                 </View>
                                 <Text class="text-xs text-muted-foreground">
                                   /
                                 </Text>
-                                <Text class="font-(family-name:--font-serif) text-base font-semibold text-foreground">
+                                <Text class="text-base font-semibold text-foreground">
                                   {group().label}
                                 </Text>
                                 <Badge
                                   label={
                                     group().kind === "category"
-                                      ? "一级分类目录"
-                                      : "领域独立标签"
+                                      ? t("tags.categoryLong")
+                                      : t("tags.standalone")
                                   }
                                   variant="accent"
                                 />
                               </View>
                               <Text class="text-xs text-muted-foreground">
-                                共 {group().tagCount} 个二级子标签，聚合覆盖{" "}
-                                {group().bookmarkCount} 条去重书签
+                                {t("tags.coverage", { tags: group().tagCount, bookmarks: group().bookmarkCount })}
                               </Text>
                             </View>
 
@@ -879,7 +877,7 @@ export function TagsPage() {
                                   testID={`rename-group-btn-${group().id}`}
                                   size="sm"
                                   variant="ghost"
-                                  label="重命名目录"
+                                  label={t("tags.renameGroup")}
                                   onPress={() => startRenameGroup(group())}
                                 />
                               </If>
@@ -887,7 +885,7 @@ export function TagsPage() {
                                 testID={`view-group-bookmarks-${group().id}`}
                                 size="sm"
                                 variant="primary"
-                                label={`查看全部 ${group().bookmarkCount} 条书签 →`}
+                                label={t("tags.viewAll", { count: group().bookmarkCount })}
                                 onPress={() => openGroupBookmarks(group())}
                               />
                             </View>
@@ -897,12 +895,12 @@ export function TagsPage() {
                           <If when={editingGroupKey() === group().filterKey}>
                             <View class="flex-row items-center gap-2 rounded-(--radius) border border-primary/35 bg-background p-2.5">
                               <Text class="text-xs font-medium text-foreground">
-                                一级目录新名称：
+                                {t("tags.newName")}
                               </Text>
                               <Input
                                 testID="rename-group-input"
                                 value={renameGroupDraft()}
-                                placeholder="输入新的一级目录名…"
+                                placeholder={t("tags.nameHint")}
                                 onChange={(e) => renameGroupDraft.set(e.value)}
                                 onSubmit={() =>
                                   commitRenameGroup(group().filterKey)
@@ -913,7 +911,7 @@ export function TagsPage() {
                                 testID="rename-group-save"
                                 size="sm"
                                 variant="primary"
-                                label="保存"
+                                label={t("tags.save")}
                                 onPress={() =>
                                   commitRenameGroup(group().filterKey)
                                 }
@@ -921,7 +919,7 @@ export function TagsPage() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                label="取消"
+                                label={t("tags.cancel")}
                                 onPress={() => editingGroupKey.set(null)}
                               />
                             </View>
@@ -954,7 +952,7 @@ export function TagsPage() {
                         class="rounded-(--radius) px-1.5 py-0.5 hover:bg-muted"
                       >
                         <Text class="text-xs text-muted-foreground">
-                          全部目录
+                          {t("tags.all")}
                         </Text>
                       </View>
                       <Text class="text-xs text-muted-foreground">/</Text>
@@ -978,7 +976,7 @@ export function TagsPage() {
                     <Button
                       size="sm"
                       variant="primary"
-                      label={`在书签库中查看 ${entry().child.count} 条 →`}
+                      label={t("tags.library", { count: entry().child.count })}
                       onPress={() =>
                         setActiveView(`tag:${entry().child.fullTag}`)
                       }
@@ -992,9 +990,8 @@ export function TagsPage() {
 
                   {/* Full preview list of bookmarks under this 2nd-level tag */}
                   <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
-                    <Text class="font-(family-name:--font-serif) text-xs font-semibold tracking-wider text-muted-foreground">
-                      该标签下的书签（显示前 {focusedChildBookmarks().length}{" "}
-                      / {entry().child.count} 条）
+                    <Text class="text-xs font-semibold text-muted-foreground">
+                      {t("tags.preview", { shown: focusedChildBookmarks().length, total: entry().child.count })}
                     </Text>
                     <View class="gap-1">
                       <Each of={focusedChildBookmarks()}>

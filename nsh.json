@@ -6,10 +6,11 @@
   "icon": "assets/icon.png",
   "nsh": ">=0.10",
   "localizedNames": {
+    "en": "Bookmark Hub",
     "zh-Hans": "书签中枢"
   },
   "theme": "theme.json",
-  "appearance": "system",
+  "appearance": "light",
   "singleInstance": true,
   "application": {
     "quitMode": "platform"
@@ -43,6 +44,11 @@
         "GEMINI_API_KEY",
         "GEMINI_CLI_HOME",
         "GOOGLE_GENAI_USE_GCA",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_PROJECT_ID",
+        "GOOGLE_CLOUD_LOCATION",
+        "GEMINI_FORCE_ENCRYPTED_FILE_STORAGE",
         "HTTP_PROXY",
         "HTTPS_PROXY",
         "ALL_PROXY",

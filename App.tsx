@@ -1,8 +1,10 @@
+import { t } from "nsh/i18n";
 import { cleanup, effect, keymap, mount, untracked } from "nsh";
 import { Application, GlobalShortcut, Tray, Window } from "nsh/desktop";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
+  activePage,
   cancelAiOrganize,
   ensureBridgeStarted,
   mainOpen,
@@ -47,57 +49,22 @@ function AppRoot() {
       shortcutRegistered = ok;
     });
 
-    // Tray menu
-    Tray.set({
-      tooltip: "书签中枢",
-      onClick: () => toggleQuickOpen(),
-      menu: [
-        {
-          label: "打开书签中枢主窗口",
-          onSelect: () => showMainWindow(),
-        },
-        {
-          label: "快速搜索",
-          shortcut: "alt+space",
-          onSelect: () => setQuickOpen(true),
-        },
-        { type: "separator" },
-        {
-          label: "✦ 一键整理书签",
-          onSelect: () => showMainWindow("organize"),
-        },
-        {
-          label: "多账号一键同步",
-          onSelect: () => showMainWindow("sources"),
-        },
-        {
-          label: "立即同步",
-          onSelect: () => {
-            void syncAll();
-          },
-        },
-        { type: "separator" },
-        {
-          label: "退出书签中枢",
-          role: "quit",
-          onSelect: () => Application.quit(),
-        },
-      ],
-    });
-
     // In-app keyboard bindings
     const unbindSearch = keymap.bind("mod+k", () => {
       requestSearchFocus();
     });
+    const inLibrary = () => mainOpen() && !quickOpen() && activePage() === "library";
     const unbindNav = keymap.bind(
       {
-        down: () => moveSelection(1),
-        up: () => moveSelection(-1),
+        down: () => { if (inLibrary()) moveSelection(1); },
+        up: () => { if (inLibrary()) moveSelection(-1); },
         enter: () => {
+          if (!inLibrary()) return;
           const cur = selectedItem();
           if (cur) void openItem(cur.id);
         },
         "mod+d": () => {
+          if (!inLibrary()) return;
           const cur = selectedItem();
           if (cur) toggleStar(cur.id);
         },
@@ -121,8 +88,48 @@ function AppRoot() {
       if (shortcutRegistered) {
         GlobalShortcut.unregister("alt+space");
       }
-      Tray.set(null);
     });
+  });
+
+  // Only the tray depends on language. Keep shortcuts and sync subscriptions mounted.
+  effect(() => {
+    Tray.set({
+      tooltip: t("app.name"),
+      onClick: () => toggleQuickOpen(),
+      menu: [
+        {
+          label: t("tray.open"),
+          onSelect: () => showMainWindow(),
+        },
+        {
+          label: t("actions.quickSearch"),
+          shortcut: "alt+space",
+          onSelect: () => setQuickOpen(true),
+        },
+        { type: "separator" },
+        {
+          label: t("tray.organize"),
+          onSelect: () => showMainWindow("organize"),
+        },
+        {
+          label: t("tray.sources"),
+          onSelect: () => showMainWindow("sources"),
+        },
+        {
+          label: t("actions.syncNow"),
+          onSelect: () => {
+            void syncAll();
+          },
+        },
+        { type: "separator" },
+        {
+          label: t("tray.quit"),
+          role: "quit",
+          onSelect: () => Application.quit(),
+        },
+      ],
+    });
+    cleanup(() => Tray.set(null));
   });
 
   // Periodic mtime polling (default 60s)
@@ -138,7 +145,7 @@ function AppRoot() {
     <>
       <Window
         id="main"
-        title="书签中枢"
+        title={t("app.name")}
         defaultSize={{ width: 1200, height: 760 }}
         minSize={{ width: 860, height: 520 }}
         titleBar={{ style: "hidden" }}
@@ -154,7 +161,7 @@ function AppRoot() {
       <Window
         id="quick"
         kind="panel"
-        title="快速搜索"
+        title={t("actions.quickSearch")}
         level="floating"
         closeOnBlur
         closeOnEscape

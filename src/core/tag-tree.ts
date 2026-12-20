@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { toPinyinInitials } from "./pinyin";
 import {
   resolveTagTone,
@@ -314,7 +315,7 @@ export function buildTagTree(
       const isDirect = !entry.parsed.isHierarchical;
       group.children.push({
         fullTag: entry.fullTag,
-        label: isDirect ? `${group.label}（直接标签）` : entry.parsed.secondary!,
+        label: isDirect ? t("tags.direct", { name: group.label }) : entry.parsed.secondary!,
         isDirect,
         count,
         pct,

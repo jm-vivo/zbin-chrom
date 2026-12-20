@@ -1,3 +1,4 @@
+import { t, type TranslationKey } from "nsh/i18n";
 import { effect, Scroll, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
 import { formatRelativeTime } from "../components/format";
@@ -49,10 +50,10 @@ import { TagPill } from "../ui/TagPill";
 const MAX_PREVIEW = 8;
 const MAX_AI_PREVIEW = 16;
 
-const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: string }[] = [
-  { id: "all", label: "全部书签" },
-  { id: "inbox", label: "仅未分类" },
-  { id: "filtered", label: "当前列表" },
+const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: TranslationKey }[] = [
+  { id: "all", label: "nav.all" },
+  { id: "inbox", label: "organize.inbox" },
+  { id: "filtered", label: "organize.filtered" },
 ];
 
 export function OrganizePage() {
@@ -69,30 +70,28 @@ export function OrganizePage() {
   const opts = () => organizeOptions();
   const hasChanges = () => summary().totalAffectedItems > 0;
   const enabledProviders = () => aiProviderInstances().filter((p) => p.enabled);
-  const anyAiReady = () =>
-    enabledProviders().some((p) => aiProviderStatuses()[p.id]?.ready);
+  const selectedGoogle = () => enabledProviders().find((p) => p.id === aiProviderChoice() && p.kind === "google");
 
   return (
-    <View testID="organize-page" class="flex-1 bg-background">
+    <View testID="organize-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-4">
-        <View class="gap-1">
-          <View class="flex-row items-center gap-2.5">
-            <Text class="font-(family-name:--font-serif) text-lg font-semibold text-foreground">
-              ✦ 一键自动化整理书签
+      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
+        <View class="max-w-full gap-1">
+          <View class="flex-row flex-wrap items-center gap-2.5">
+            <Text class="text-lg font-semibold text-foreground">
+              {t("organize.heading")}
             </Text>
             <Badge
               label={
                 hasChanges()
-                  ? `${summary().totalAffectedItems} 项可规则优化`
-                  : "基础规则已整洁"
+                  ? t("organize.eligible", { count: summary().totalAffectedItems })
+                  : t("organize.clean")
               }
               variant={hasChanges() ? "accent" : "default"}
             />
           </View>
-          <View class="h-px w-6 bg-primary/50" />
-          <Text class="text-xs italic text-muted-foreground">
-            直连本机 OpenAI / Google 本地账号模型读取网页内容并按自然语言精准归类总结 · 同步支持离线极速规则整理（均可一键撤销）
+          <Text class="text-xs text-muted-foreground">
+            {t("organize.hint")}
           </Text>
         </View>
 
@@ -102,7 +101,7 @@ export function OrganizePage() {
               testID="undo-auto-organize-btn"
               size="sm"
               variant="secondary"
-              label="↩ 撤销上次整理"
+              label={t("organize.undo")}
               onPress={() => {
                 undoLastOrganize();
               }}
@@ -115,8 +114,8 @@ export function OrganizePage() {
             disabled={!hasChanges()}
             label={
               hasChanges()
-                ? `极速规则整理（${summary().totalAffectedItems} 条）`
-                : "规则整理已完成"
+                ? t("organize.runRules", { count: summary().totalAffectedItems })
+                : t("organize.done")
             }
             onPress={() => {
               void runAutoOrganize();
@@ -125,7 +124,7 @@ export function OrganizePage() {
           <Button
             size="sm"
             variant="ghost"
-            label="返回书签"
+            label={t("actions.back")}
             onPress={() => setActivePage("library")}
           />
         </View>
@@ -140,23 +139,24 @@ export function OrganizePage() {
               class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-primary/45 bg-accent px-4 py-3"
             >
               <View class="flex-1 gap-0.5">
-                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-accent-foreground">
+                <Text class="text-sm font-semibold text-accent-foreground">
                   ✦{" "}
                   {report().mode === "ai"
-                    ? `AI 已精准整理 ${report().summary.totalAffectedItems} 条书签（${report().providerLabel ?? "本地模型"} · ${formatRelativeTime(report().appliedAt)}）`
-                    : `已自动整理 ${report().summary.totalAffectedItems} 条书签（${formatRelativeTime(report().appliedAt)}）`}
+                    ? t("organize.aiResult", { count: report().summary.totalAffectedItems, provider: report().providerLabel ?? t("organize.local"), time: formatRelativeTime(report().appliedAt) })
+                    : t("organize.result", { count: report().summary.totalAffectedItems, time: formatRelativeTime(report().appliedAt) })}
                 </Text>
                 <Text class="text-xs text-muted-foreground">
                   {report().mode === "ai"
-                    ? `已更新标准化二级分类与中文网站摘要 · 清洗 ${report().summary.titleCleanCount} 个标题${report().summary.staleCount > 0 ? ` · 识别 ${report().summary.staleCount} 条失效链接` : ""}`
-                    : `补充 ${report().summary.tagsAddedCount} 个标签 · 合并 ${report().summary.duplicateMergeCount} 组重复 · 清洗 ${report().summary.titleCleanCount} 个标题 · 归档 ${report().summary.staleCount} 条临时/失效链接`}
-                  {report().backupPath ? " · 已自动生成安全备份" : ""}
+                    ? t("organize.aiDetails", { titles: report().summary.titleCleanCount }) +
+                      (report().summary.staleCount ? t("organize.dead", { count: report().summary.staleCount }) : "")
+                    : t("organize.stats", { tags: report().summary.tagsAddedCount, groups: report().summary.duplicateMergeCount, titles: report().summary.titleCleanCount, archived: report().summary.staleCount })}
+                  {report().backupPath ? t("organize.backup") : ""}
                 </Text>
               </View>
               <Button
                 size="sm"
                 variant="secondary"
-                label="↩ 撤销本次整理"
+                label={t("organize.undoThis")}
                 onPress={() => {
                   undoLastOrganize();
                 }}
@@ -172,12 +172,12 @@ export function OrganizePage() {
         >
           <View class="flex-row items-start justify-between gap-3">
             <View class="flex-1 gap-1">
-              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                LOCAL AI ARCHIVIST · 免登录接入本机 OpenAI + Google 本地账号模型
+              <Text class="text-xs font-semibold text-primary">
+                {t("organize.aiHeading")}
               </Text>
               <View class="h-px w-6 bg-primary/55" />
               <Text class="text-xs leading-5 text-muted-foreground">
-                直接复用本机已登录的 OpenAI（Codex CLI）与 Google（Gemini CLI）账号，无需填写 API Key。自动抓取每个网站的真实标题与内容简介，按你的自然语言要求生成标准二级分类、精准标签与中文摘要备注。
+                {t("organize.aiHint")}
               </Text>
             </View>
             <View class="flex-row items-center gap-1.5">
@@ -185,14 +185,14 @@ export function OrganizePage() {
                 testID="organize-manage-providers-btn"
                 size="sm"
                 variant="secondary"
-                label="⚙ 管理模型提供方 →"
+                label={t("organize.manage")}
                 onPress={() => openProviderSettings()}
               />
               <Button
                 size="sm"
                 variant="ghost"
                 disabled={aiProbing()}
-                label={aiProbing() ? "检测中…" : "⟳ 重新检测"}
+                label={aiProbing() ? t("settings.checking") : t("organize.recheck")}
                 onPress={() => {
                   void refreshAiProviders();
                 }}
@@ -206,12 +206,12 @@ export function OrganizePage() {
             else={
               <View class="flex-row items-center justify-between rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
                 <Text class="text-xs text-warning">
-                  当前未启用任何模型提供方，请在「设置 → 模型提供方」中开启至少一个实例
+                  {t("organize.noProvider")}
                 </Text>
                 <Button
                   size="sm"
                   variant="primary"
-                  label="前往启用 →"
+                  label={t("organize.enable")}
                   onPress={() => openProviderSettings()}
                 />
               </View>
@@ -224,16 +224,19 @@ export function OrganizePage() {
                   return (
                     <View
                       role="button"
-                      onPress={() => openProviderSettings()}
+                      testID={`provider-status-${inst().id}`}
+                      onPress={() => openProviderSettings(inst().id)}
                       class="flex-row items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5 hover:bg-muted/60"
                     >
                       <Badge
                         label={
                           st()?.ready
-                            ? "● 已就绪"
-                            : st()?.installed
-                              ? "⚠ 需授权"
-                              : "○ 未就绪"
+                            ? t("organize.ready")
+                            : st()?.authStatus === "check_failed"
+                              ? t("organize.failed")
+                              : st()?.authStatus === "configured"
+                                ? t("organize.pending")
+                                : st()?.installed ? t("organize.auth") : t("organize.unavailable")
                         }
                         variant={
                           st()?.ready
@@ -267,13 +270,13 @@ export function OrganizePage() {
           <View class="flex-row flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
             <View class="flex-row flex-wrap items-center gap-1.5">
               <Text class="text-xs font-medium text-muted-foreground">
-                模型引擎：
+                {t("organize.engine")}
               </Text>
               <Button
                 testID="organize-provider-btn-auto"
                 size="sm"
                 variant={aiProviderChoice() === "auto" ? "primary" : "secondary"}
-                label="自动协同（推荐）"
+                label={t("organize.auto")}
                 onPress={() => setAiProviderChoice("auto")}
               />
               <Each of={enabledProviders()}>
@@ -293,14 +296,14 @@ export function OrganizePage() {
 
             <View class="flex-row flex-wrap items-center gap-1.5">
               <Text class="text-xs font-medium text-muted-foreground">
-                整理范围：
+                {t("organize.scope")}
               </Text>
               <Each of={SCOPE_CHOICES}>
                 {(sc) => (
                   <Button
                     size="sm"
                     variant={aiScope() === sc().id ? "primary" : "secondary"}
-                    label={sc().label}
+                    label={t(sc().label)}
                     onPress={() => setAiScope(sc().id)}
                   />
                 )}
@@ -312,10 +315,10 @@ export function OrganizePage() {
           <View class="gap-2">
             <View class="flex-row items-center justify-between">
               <Text class="text-xs font-medium text-foreground">
-                自然语言整理指令（可直接修改或点下方模板）
+                {t("organize.instruction")}
               </Text>
               <Text class="font-mono text-xs text-muted-foreground">
-                待处理：{aiTargetCount()} 条书签
+                {t("organize.target", { count: aiTargetCount() })}
               </Text>
             </View>
 
@@ -323,7 +326,7 @@ export function OrganizePage() {
               testID="ai-instruction-input"
               multiline
               value={aiInstruction()}
-              placeholder="例如：帮我读取网站内容，按「开发/前端」「AI/Agent」「设计/灵感」等二级分类归类，并为每条书签生成一句中文用途摘要…"
+              placeholder={t("organize.example")}
               onChange={(e) => setAiInstruction(e.value)}
               class="min-h-20 rounded-(--radius) border border-primary/45 bg-background p-2.5 text-xs leading-5 text-foreground placeholder:text-muted-foreground"
             />
@@ -336,7 +339,7 @@ export function OrganizePage() {
                   return (
                     <View
                       role="button"
-                      onPress={() => setAiInstruction(preset().instruction)}
+                      onPress={() => setAiInstruction(preset())}
                       class="rounded-(--radius) border px-2 py-1 transition-colors"
                       classList={{
                         "border-primary bg-primary": active(),
@@ -370,10 +373,10 @@ export function OrganizePage() {
               />
               <View class="gap-0.5">
                 <Text class="text-xs font-medium text-foreground">
-                  读取网站真实标题与简介（推荐）
+                  {t("organize.fetch")}
                 </Text>
-                <Text class="text-xs italic text-muted-foreground">
-                  并发抓取网页元信息并本地缓存 7 天，大幅提升分类准确度并顺带检测 404 死链
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.fetchHint")}
                 </Text>
               </View>
             </View>
@@ -383,7 +386,7 @@ export function OrganizePage() {
                 <Button
                   size="sm"
                   variant="destructive"
-                  label="停止"
+                  label={t("organize.stop")}
                   onPress={() => cancelAiOrganize()}
                 />
               </If>
@@ -394,8 +397,8 @@ export function OrganizePage() {
                 disabled={aiRunning() || aiTargetCount() === 0}
                 label={
                   aiRunning()
-                    ? "AI 正在读取网页与归类…"
-                    : `✦ AI 读取网页并整理（${aiTargetCount()} 条） →`
+                    ? t("organize.running")
+                    : t("organize.run", { count: aiTargetCount() })
                 }
                 onPress={() => {
                   void startAiOrganize();
@@ -427,16 +430,13 @@ export function OrganizePage() {
                 <Text class="text-xs font-medium text-destructive">
                   ⚠ {errMsg()}
                 </Text>
-                <If when={aiProviderChoice() === "google" && anyAiReady()}>
-                  <View class="flex-row gap-2">
+                <If when={selectedGoogle()}>
+                  <View class="flex-row">
                     <Button
                       size="sm"
-                      variant="primary"
-                      label="改用 OpenAI (Codex) 本地账号立即整理 →"
-                      onPress={() => {
-                        setAiProviderChoice("openai");
-                        void startAiOrganize();
-                      }}
+                      variant="secondary"
+                      label={t("organize.google")}
+                      onPress={() => openProviderSettings(selectedGoogle()?.id)}
                     />
                   </View>
                 </If>
@@ -453,30 +453,25 @@ export function OrganizePage() {
               >
                 <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
                   <View class="gap-0.5">
-                    <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                      ✦ AI 整理方案预览（{pending().items.length} 条 · 由{" "}
-                      {pending().providerDisplayName ||
-                        (pending().providerUsed === "google"
-                          ? "Google Gemini"
-                          : pending().providerUsed === "claude"
-                            ? "Claude"
-                            : "Codex (OpenAI)")}{" "}
-                      生成
-                      {aiRunning() ? " · 实时流式更新中…" : ""}）
+                    <Text class="text-sm font-semibold text-foreground">
+                      {t("organize.preview", { count: pending().items.length,
+                        provider: pending().providerDisplayName || (pending().providerUsed === "google"
+                          ? "Google Gemini" : pending().providerUsed === "claude" ? "Claude" : "Codex (OpenAI)"),
+                        status: aiRunning() ? t("organize.streaming") : "" })}
                     </Text>
-                    <Text class="text-xs italic text-muted-foreground">
-                      已读取 {pending().fetchedSiteCount} 个网站内容
+                    <Text class="text-xs text-muted-foreground">
+                      {t("organize.fetched", { count: pending().fetchedSiteCount })}
                       {pending().elapsedMs > 0
-                        ? ` · 耗时 ${(pending().elapsedMs / 1000).toFixed(1)}s`
+                        ? t("organize.elapsed", { seconds: (pending().elapsedMs / 1000).toFixed(1) })
                         : ""}
                       {pending().cachedHitCount > 0
-                        ? ` · 缓存秒读 ${pending().cachedHitCount} 条`
+                        ? t("organize.cached", { count: pending().cachedHitCount })
                         : ""}
                       {pending().deadCanonicalUrls.length > 0
-                        ? ` · 检测到 ${pending().deadCanonicalUrls.length} 条真实失效死链`
+                        ? t("organize.dead", { count: pending().deadCanonicalUrls.length })
                         : ""}
                       {pending().fallbackNotice
-                        ? ` · ${pending().fallbackNotice}`
+                        ? ` · ${pending().fallbackNotice?.()}`
                         : ""}
                     </Text>
                   </View>
@@ -484,14 +479,14 @@ export function OrganizePage() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      label="放弃"
+                      label={t("organize.discard")}
                       onPress={() => discardPendingAiPlan()}
                     />
                     <Button
                       testID="apply-ai-plan-btn"
                       size="sm"
                       variant="primary"
-                      label={`✦ 一键应用 AI 方案（${pending().items.length} 条） →`}
+                      label={t("organize.apply", { count: pending().items.length })}
                       onPress={() => {
                         void applyPendingAiPlan();
                       }}
@@ -510,7 +505,7 @@ export function OrganizePage() {
                             </Text>
                             <If when={row().beforeTitle !== row().afterTitle}>
                               <Text class="line-clamp-1 text-xs text-muted-foreground line-through">
-                                原标题：{row().beforeTitle}
+                                {t("inspector.original", { title: row().beforeTitle })}
                               </Text>
                             </If>
                           </View>
@@ -522,7 +517,7 @@ export function OrganizePage() {
                             />
                             <If when={row().siteDead}>
                               <Badge
-                                label={`HTTP ${row().siteStatus ?? "失效"}`}
+                                label={row().siteStatus ? `HTTP ${row().siteStatus}` : t("row.dead")}
                                 variant="destructive"
                               />
                             </If>
@@ -530,7 +525,7 @@ export function OrganizePage() {
                         </View>
 
                         <If when={row().summary}>
-                          <Text class="text-xs italic text-muted-foreground">
+                          <Text class="text-xs text-muted-foreground">
                             「{row().summary}」
                           </Text>
                         </If>
@@ -549,8 +544,8 @@ export function OrganizePage() {
                   </Each>
 
                   <If when={pending().items.length > MAX_AI_PREVIEW}>
-                    <Text class="text-xs italic text-muted-foreground">
-                      另有 {pending().items.length - MAX_AI_PREVIEW} 条精准分类与摘要将在点击「一键应用」时同步写入…
+                    <Text class="text-xs text-muted-foreground">
+                      {t("organize.more", { count: pending().items.length - MAX_AI_PREVIEW })}
                     </Text>
                   </If>
                 </View>
@@ -563,23 +558,21 @@ export function OrganizePage() {
         <View class="gap-4 rounded-(--radius) border border-border bg-card p-4">
           <View class="flex-row items-center justify-between gap-4">
             <View class="gap-1">
-              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                OFFLINE FAST CLEANUP · 本地极速规则体检（共 {items().length} 条 · 零网络等待）
+              <Text class="text-xs font-semibold text-primary">
+                {t("organize.offline", { count: items().length })}
               </Text>
-              <View class="h-px w-6 bg-primary/50" />
               <View class="flex-row items-baseline gap-2 pt-1">
                 <Text class="font-mono text-2xl font-semibold text-foreground">
                   {summary().healthBefore}
                 </Text>
                 <If when={summary().healthAfter > summary().healthBefore}>
                   <Text class="font-mono text-sm text-primary">
-                    → {summary().healthAfter} 分（预估提升 +
-                    {summary().healthAfter - summary().healthBefore}）
+                    {t("organize.gain", { score: summary().healthAfter, gain: summary().healthAfter - summary().healthBefore })}
                   </Text>
                 </If>
                 <If when={summary().healthAfter <= summary().healthBefore}>
                   <Text class="font-mono text-sm text-muted-foreground">
-                    / 100 分
+                    {t("organize.score")}
                   </Text>
                 </If>
               </View>
@@ -592,8 +585,8 @@ export function OrganizePage() {
               disabled={!hasChanges()}
               label={
                 hasChanges()
-                  ? `执行本地极速整理 →`
-                  : "✓ 基础规则已整洁"
+                  ? t("organize.cleanup")
+                  : t("organize.complete")
               }
               onPress={() => {
                 void runAutoOrganize();
@@ -604,44 +597,44 @@ export function OrganizePage() {
           {/* 4 Metric Tiles */}
           <View class="flex-row flex-wrap gap-2.5">
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">规则自动打标签</Text>
+              <Text class="text-xs text-muted-foreground">{t("organize.autoTags")}</Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {summary().autoTagCount} 条
+                {t("organize.items", { count: summary().autoTagCount })}
               </Text>
-              <Text class="text-xs italic text-muted-foreground">
-                预计补充 +{summary().tagsAddedCount} 个标签
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.added", { count: summary().tagsAddedCount })}
               </Text>
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">重复项规范合并</Text>
+              <Text class="text-xs text-muted-foreground">{t("organize.duplicates")}</Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {summary().duplicateMergeCount} 组
+                {t("organize.groups", { count: summary().duplicateMergeCount })}
               </Text>
-              <Text class="text-xs italic text-muted-foreground">
-                统一跨账号与 utm 重复标题
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.mergeHint")}
               </Text>
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">噪声标题清洗</Text>
+              <Text class="text-xs text-muted-foreground">{t("organize.titles")}</Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {summary().titleCleanCount} 条
+                {t("organize.items", { count: summary().titleCleanCount })}
               </Text>
-              <Text class="text-xs italic text-muted-foreground">
-                去除未读数、副本与裸 URL
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.titlesHint")}
               </Text>
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">临时与失效链接</Text>
+              <Text class="text-xs text-muted-foreground">{t("organize.stale")}</Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {summary().staleCount} 条
+                {t("organize.items", { count: summary().staleCount })}
               </Text>
-              <Text class="text-xs italic text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {opts().staleAction === "hide"
-                  ? "安全隐藏（可撤销）"
-                  : "标记 #待清理 标签"}
+                  ? t("organize.hide")
+                  : t("organize.mark")}
               </Text>
             </View>
           </View>
@@ -652,16 +645,16 @@ export function OrganizePage() {
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-1">
               <View class="flex-row items-center gap-2">
-                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                  01 · 本地规则分类与打标签
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("organize.tagSection")}
                 </Text>
                 <Badge
-                  label={`${plan().autoTags.length} 条待补充`}
+                  label={t("organize.missing", { count: plan().autoTags.length })}
                   variant={plan().autoTags.length > 0 ? "accent" : "default"}
                 />
               </View>
-              <Text class="text-xs italic text-muted-foreground">
-                内置 50+ 常见站点规则 + URL 路径特征 + 原浏览器文件夹语义归类（更精细的语义二级分类请使用上方 AI 整理）
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.rulesHint")}
               </Text>
             </View>
             <Switch
@@ -674,8 +667,8 @@ export function OrganizePage() {
 
           <If when={opts().autoTag}>
             <View class="flex-row items-center justify-between border-t border-border pt-2.5">
-              <Text class="text-xs text-muted-foreground">
-                同时从原浏览器文件夹路径自动推导语义标签（忽略「书签栏 / 其他书签」等通用目录）
+              <Text class="flex-1 text-xs text-muted-foreground">
+                {t("organize.folders")}
               </Text>
               <Switch
                 checked={opts().inferFolderTags}
@@ -690,8 +683,8 @@ export function OrganizePage() {
             <If
               when={plan().autoTags.length > 0}
               else={
-                <Text class="text-xs italic text-muted-foreground">
-                  ✓ 所有可识别书签均已完成基础规则打标
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.tagged")}
                 </Text>
               }
             >
@@ -718,8 +711,8 @@ export function OrganizePage() {
                   )}
                 </Each>
                 <If when={plan().autoTags.length > MAX_PREVIEW}>
-                  <Text class="text-xs italic text-muted-foreground">
-                    另有 {plan().autoTags.length - MAX_PREVIEW} 条将在一键整理时自动打标…
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.moreTags", { count: plan().autoTags.length - MAX_PREVIEW })}
                   </Text>
                 </If>
               </View>
@@ -732,18 +725,18 @@ export function OrganizePage() {
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-1">
               <View class="flex-row items-center gap-2">
-                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                  02 · 重复书签智能合并
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("organize.mergeSection")}
                 </Text>
                 <Badge
-                  label={`${plan().duplicateMerges.length} 组重复`}
+                  label={t("organize.duplicateCount", { count: plan().duplicateMerges.length })}
                   variant={
                     plan().duplicateMerges.length > 0 ? "warning" : "default"
                   }
                 />
               </View>
-              <Text class="text-xs italic text-muted-foreground">
-                跨浏览器/跨账号或带 utm 追踪参数的重复链接，自动挑选最干净的标题统一保留（点击下方候选可切换保留标题）
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.duplicatesHint")}
               </Text>
             </View>
             <Switch
@@ -758,8 +751,8 @@ export function OrganizePage() {
             <If
               when={plan().duplicateMerges.length > 0}
               else={
-                <Text class="text-xs italic text-muted-foreground">
-                  ✓ 暂无待规范合并的重复书签组
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.noDuplicates")}
                 </Text>
               }
             >
@@ -772,7 +765,7 @@ export function OrganizePage() {
                           {merge().group.canonicalUrl}
                         </Text>
                         <Badge
-                          label={`${merge().group.variants.length} 处出现`}
+                          label={t("organize.occurrences", { count: merge().group.variants.length })}
                           variant="default"
                         />
                       </View>
@@ -835,18 +828,18 @@ export function OrganizePage() {
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-1">
               <View class="flex-row items-center gap-2">
-                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                  03 · 噪声标题自动清洗
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("organize.cleanSection")}
                 </Text>
                 <Badge
-                  label={`${plan().titleCleanups.length} 条可清洗`}
+                  label={t("organize.toClean", { count: plan().titleCleanups.length })}
                   variant={
                     plan().titleCleanups.length > 0 ? "accent" : "default"
                   }
                 />
               </View>
-              <Text class="text-xs italic text-muted-foreground">
-                自动剥离未读消息计数（如 (12)）、浏览器后缀（- Google Chrome）、副本标记，并将裸 URL 转为可读标题
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.cleanHint")}
               </Text>
             </View>
             <Switch
@@ -861,8 +854,8 @@ export function OrganizePage() {
             <If
               when={plan().titleCleanups.length > 0}
               else={
-                <Text class="text-xs italic text-muted-foreground">
-                  ✓ 所有书签标题均干净规范
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.cleaned")}
                 </Text>
               }
             >
@@ -892,18 +885,18 @@ export function OrganizePage() {
           <View class="flex-row items-center justify-between gap-3">
             <View class="flex-1 gap-1">
               <View class="flex-row items-center gap-2">
-                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                  04 · 临时与失效链接归档
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("organize.staleSection")}
                 </Text>
                 <Badge
-                  label={`${plan().staleItems.length} 条待处理`}
+                  label={t("organize.toProcess", { count: plan().staleItems.length })}
                   variant={
                     plan().staleItems.length > 0 ? "destructive" : "default"
                   }
                 />
               </View>
-              <Text class="text-xs italic text-muted-foreground">
-                识别 localhost 临时开发地址、搜索引擎结果页与已标记失效链接，默认仅打上 #待清理 标签，绝不破坏原浏览器文件
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.staleHint")}
               </Text>
             </View>
             <Switch
@@ -916,18 +909,18 @@ export function OrganizePage() {
 
           <If when={opts().handleStale}>
             <View class="flex-row items-center justify-between border-t border-border pt-2.5">
-              <Text class="text-xs text-muted-foreground">处理策略</Text>
+              <Text class="text-xs text-muted-foreground">{t("organize.policy")}</Text>
               <View class="flex-row gap-2">
                 <Button
                   size="sm"
                   variant={opts().staleAction === "tag" ? "primary" : "secondary"}
-                  label="标记 #待清理（推荐）"
+                  label={t("organize.markChoice")}
                   onPress={() => setOrganizeOption("staleAction", "tag")}
                 />
                 <Button
                   size="sm"
                   variant={opts().staleAction === "hide" ? "primary" : "secondary"}
-                  label="从书签库隐藏（可撤销）"
+                  label={t("organize.hideChoice")}
                   onPress={() => setOrganizeOption("staleAction", "hide")}
                 />
               </View>
@@ -936,8 +929,8 @@ export function OrganizePage() {
             <If
               when={plan().staleItems.length > 0}
               else={
-                <Text class="text-xs italic text-muted-foreground">
-                  ✓ 未发现临时开发链接或待归档失效书签
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.noStale")}
                 </Text>
               }
             >

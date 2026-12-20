@@ -1,3 +1,52 @@
+import { t, type TranslationKey } from "nsh/i18n";
+import os from "os";
+import { normalize } from "path";
+
+// Translate worker codes at render time. Preserve external errors and product names.
+const WORKER_MESSAGES = [
+  "worker.network",
+  "worker.project",
+  "worker.quota",
+  "worker.expired",
+  "worker.failed",
+  "worker.keyCheck",
+  "worker.vertexCheck",
+  "worker.credentials",
+  "worker.chooseAuth",
+  "worker.confirmAuth",
+  "worker.notConfirmed",
+  "worker.account",
+  "worker.checkTimeout",
+  "worker.config",
+  "worker.api",
+  "worker.needsModel",
+  "worker.codexLogin",
+  "worker.noCodex",
+  "worker.claudeLogin",
+  "worker.noClaude",
+  "worker.noGemini",
+  "worker.geminiStart",
+  "worker.cached",
+  "worker.geminiMissing",
+  "worker.timeout",
+  "worker.launch",
+  "worker.missingApi",
+  "worker.empty",
+  "worker.batchTimeout",
+  "worker.noResult",
+  "worker.codexConfig",
+  "worker.claudeAccount",
+  "worker.claudeOAuth",
+  "worker.cancelled",
+  "worker.noSuggestions",
+  "worker.signIn",
+] as const satisfies readonly TranslationKey[];
+
+export function providerText(value: string): string {
+  const key = WORKER_MESSAGES.find((key) => key === value);
+  return key ? t(key) : value;
+}
+
 export type AiProviderKind =
   | "codex"
   | "claude"
@@ -8,6 +57,7 @@ export type AiProviderAuthStatus =
   | "authenticated"
   | "unauthenticated"
   | "disabled"
+  | "check_failed"
   | "not_installed"
   | "configured";
 
@@ -76,9 +126,9 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
       shortGlyph: "◎",
       defaultName: "Codex",
       configEnvVar: "CODEX_HOME",
-      configDirPlaceholder: "留空使用 ~/.codex，多账号可填如 ~/.codex-work",
-      modelPlaceholder: "留空使用默认，如 gpt-5.4-mini",
-      description: "复用本机 Codex CLI 的 ChatGPT / OpenAI 登录态，免填 API Key",
+      get configDirPlaceholder() { return t("providers.codexConfig"); },
+      get modelPlaceholder() { return t("providers.codexModel"); },
+      get description() { return t("providers.codexDesc"); },
       defaultLoginCommand: "codex login",
     },
     claude: {
@@ -87,9 +137,9 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
       shortGlyph: "✳",
       defaultName: "Claude",
       configEnvVar: "CLAUDE_CONFIG_DIR",
-      configDirPlaceholder: "留空使用 ~/.claude，多账号可填如 ~/.claude-work",
-      modelPlaceholder: "留空使用默认，如 claude-sonnet-4-5",
-      description: "复用本机 Claude Code CLI 登录态，支持多配置目录隔离",
+      get configDirPlaceholder() { return t("providers.claudeConfig"); },
+      get modelPlaceholder() { return t("providers.claudeModel"); },
+      get description() { return t("providers.claudeDesc"); },
       defaultLoginCommand: "claude auth login",
     },
     google: {
@@ -98,18 +148,18 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
       shortGlyph: "▲",
       defaultName: "Google",
       configEnvVar: "GEMINI_CLI_HOME",
-      configDirPlaceholder: "留空使用 ~/.gemini，多账号可填如 ~/.gemini-two",
-      modelPlaceholder: "留空使用默认，如 gemini-2.5-flash",
-      description: "复用本机 Google 账号 OAuth 认证，支持添加多个 Google 账号实例",
+      get configDirPlaceholder() { return t("providers.googleConfig"); },
+      get modelPlaceholder() { return t("providers.googleModel"); },
+      get description() { return t("providers.googleDesc"); },
       defaultLoginCommand: "gemini",
     },
     "openai-compatible": {
       kind: "openai-compatible",
-      label: "OpenAI 兼容 API",
+      get label() { return t("providers.compatible"); },
       shortGlyph: "⌘",
-      defaultName: "自定义 API",
-      modelPlaceholder: "例如 gpt-4o-mini / deepseek-chat / qwen2.5",
-      description: "接入任意 OpenAI 兼容接口（如 Ollama、DeepSeek、OpenRouter 或自建网关）",
+      get defaultName() { return t("providers.custom"); },
+      get modelPlaceholder() { return t("providers.apiModel"); },
+      get description() { return t("providers.apiDesc"); },
     },
   };
 
@@ -175,7 +225,7 @@ export function createProviderInstance(
     (sameKindCount === 0
       ? meta.defaultName
       : kind === "google"
-        ? `Google 账号 ${seq}`
+        ? t("providers.googleName", { number: seq })
         : `${meta.defaultName} ${seq}`);
 
   const base: AiProviderInstance = {
@@ -186,6 +236,10 @@ export function createProviderInstance(
     builtIn: false,
   };
 
+  if (kind === "google" && sameKindCount > 0) {
+    // Never implicitly reuse another account, even after removing and re-adding a row.
+    base.configDir = `~/.zbin-chrom/accounts/${id}-${Date.now()}`;
+  }
   if (kind === "openai-compatible") {
     base.apiBaseUrl = "http://127.0.0.1:11434/v1";
     base.defaultModel = "qwen2.5:7b";
@@ -290,23 +344,27 @@ export function formatProviderRowSubtitle(
   instance: AiProviderInstance,
   status: AiProviderProbeStatus | undefined,
 ): string {
-  if (!instance.enabled) return "已停用";
-  if (!status) return "待检测…";
+  if (!instance.enabled) return t("providers.disabled");
+  if (!status) return t("providers.pending");
+  if (status.authStatus === "check_failed") return t("providers.failed");
+  if (instance.kind === "google" && status.authStatus === "configured") {
+    return t("providers.configured", { method: providerText(status.authMethodLabel || t("providers.unverified")) });
+  }
   if (status.ready) {
     const method =
       status.authMethodLabel ||
       (instance.kind === "openai-compatible"
-        ? instance.apiBaseUrl || "自定义端点"
-        : "本地账号");
-    return `已认证 · ${method}`;
+        ? instance.apiBaseUrl || t("providers.endpoint")
+        : t("providers.local"));
+    return t("providers.authenticated", { method: providerText(method) });
   }
   if (!status.installed && instance.kind !== "openai-compatible") {
-    return "未检测到 CLI";
+    return t("providers.missing");
   }
   if (instance.kind === "openai-compatible") {
-    return status.hint || "请填写 API 地址与模型名";
+    return status.hint ? providerText(status.hint) : t("providers.api");
   }
-  return "未认证 · 需登录授权";
+  return t("providers.signedOut");
 }
 
 /**
@@ -316,15 +374,15 @@ export function formatCheckedAgo(
   checkedAt: number | null | undefined,
   now: number = Date.now(),
 ): string {
-  if (!checkedAt || checkedAt <= 0) return "尚未检测";
+  if (!checkedAt || checkedAt <= 0) return t("providers.never");
   const diffSec = Math.max(0, Math.floor((now - checkedAt) / 1000));
-  if (diffSec < 60) return "检查于 刚刚";
+  if (diffSec < 60) return t("providers.now");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `检查于 ${diffMin} 分钟前`;
+  if (diffMin < 60) return t("providers.minutes", { count: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `检查于 ${diffHr} 小时前`;
+  if (diffHr < 24) return t("providers.hours", { count: diffHr });
   const diffDay = Math.floor(diffHr / 24);
-  return `检查于 ${diffDay} 天前`;
+  return t("providers.days", { count: diffDay });
 }
 
 /**
@@ -339,6 +397,7 @@ export function resolveExecutionOrder(
   choice: string,
 ): AiProviderInstance[] {
   const enabled = instances.filter((i) => i.enabled);
+  if (choice !== "auto" && instances.some((i) => i.id === choice && !i.enabled)) return [];
   if (enabled.length === 0) return [];
 
   if (choice === "auto" || !choice) {
@@ -363,16 +422,44 @@ export function resolveExecutionOrder(
     if (matching.length > 0) return matching;
   }
 
-  return enabled;
+  return choice.startsWith("google-") || choice === "google" ? [] : enabled;
 }
 
-/**
- * Returns a copyable login command that respects any custom isolated `configDir`.
- */
-export function buildLoginCommand(instance: AiProviderInstance): string | undefined {
+// Single quotes keep user-entered paths literal, except for an explicit ~/ prefix.
+function shellPath(value: string): string {
+  const quote = (part: string) => "'" + part.replace(/'/g, "'\\''") + "'";
+  if (value === "~") return '"$HOME"';
+  if (value.startsWith("~/")) return '"$HOME"/' + quote(value.slice(2));
+  return quote(value);
+}
+
+export function googleConfigIssue(instance: AiProviderInstance, list: readonly AiProviderInstance[]): string | undefined {
+  if (instance.kind !== "google") return;
+  if (!buildLoginCommand(instance)) return t("providers.invalidPath");
+  const home = (i: AiProviderInstance) => {
+    const dir = (i.configDir || "~").replace(/^~(?=\/|$)/, () => os.homedir());
+    return normalize(dir).replace(/\/+$/, "");
+  };
+  if (list.some((other) => other.kind === "google" && other.id !== instance.id &&
+      home(other) === home(instance) && (!instance.builtIn || other.builtIn))) {
+    return t("providers.duplicateDir");
+  }
+}
+
+export function buildLoginCommand(instance: AiProviderInstance, resolvedPath?: string): string | undefined {
   const meta = AI_PROVIDER_KIND_META[instance.kind];
   if (!meta.defaultLoginCommand) return undefined;
   const dir = instance.configDir?.trim();
+  if (instance.kind === "google") {
+    const bin = resolvedPath || instance.binaryPath?.trim() || "gemini";
+    if (dir && !/^(?:~\/|\/|~$)/.test(dir)) return undefined;
+    if (!/^(?:~\/|\/|[a-zA-Z0-9_][a-zA-Z0-9_.-]*$)/.test(bin)) return undefined;
+    if (/[\r\n\0]/.test(bin + (dir || ""))) return undefined;
+    const isolated = dir
+      ? "-u GEMINI_API_KEY -u GOOGLE_API_KEY -u GOOGLE_GENAI_USE_VERTEXAI -u GOOGLE_APPLICATION_CREDENTIALS -u GOOGLE_CLOUD_ACCESS_TOKEN "
+      : "";
+    return `env ${isolated}GEMINI_CLI_HOME=${shellPath(dir || "~")} GEMINI_DEFAULT_AUTH_TYPE=oauth-personal ${shellPath(bin)}`;
+  }
   if (dir && meta.configEnvVar) {
     return `${meta.configEnvVar}="${dir}" ${meta.defaultLoginCommand}`;
   }

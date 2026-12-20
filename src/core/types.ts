@@ -123,7 +123,6 @@ export type SmartView =
 
 export type ActiveView =
   | SmartView
-  | `source:${string}`
   | `tag:${string}`
   | `tag-group:${string}`
   | `tag-tone:${string}`;

@@ -1,138 +1,97 @@
-import { Text, View } from "nsh";
-import type { SearchHit } from "../core/types";
+import { computed, Text, token, View } from "nsh";
+import { t } from "nsh/i18n";
+import type { HighlightRange, SearchHit } from "../core/types";
 import {
-  formatSourceLabel,
-  openItem,
-  selectedItem,
-  setActiveView,
-  setSelectedId,
-  sourceById,
-  toggleStar,
+  formatSourceLabel, openItem, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
 } from "../store";
-import { Badge } from "../ui/Badge";
-import { TagPill } from "../ui/TagPill";
-import { compactUrl, formatRelativeTime } from "./format";
+import { Hint } from "../ui/Hint";
+import { SourceDot } from "../ui/SourceDot";
+import { compactUrl } from "./format";
 import { HighlightedText } from "./HighlightedText";
+
+export const ROW_HEIGHT = 72;
 
 export function BookmarkRow(props: { hit: () => SearchHit }) {
   const item = () => props.hit().item;
   const isSelected = () => selectedItem()?.id === item().id;
-  const monogram = () => {
-    const h = item().host || item().title || "?";
-    return h.charAt(0).toUpperCase();
-  };
-
-  const uniqueSources = () => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const occ of item().occurrences) {
-      if (!seen.has(occ.sourceId)) {
-        seen.add(occ.sourceId);
-        out.push(occ.sourceId);
-      }
-    }
-    return out;
-  };
-
-  const primaryFolder = () => {
-    const fp = item().occurrences[0]?.folderPath ?? [];
-    return fp.length > 0 ? `/${fp.join("/")}` : "";
-  };
+  const sourceIds = computed(() => Array.from(new Set(item().occurrences.map((o) => o.sourceId))));
+  const sourceSummary = () => sourceIds().length > 1
+    ? t("rail.sourceCount", { count: sourceIds().length })
+    : formatSourceLabel(sourceIds()[0] ?? "");
+  const displayUrl = () => compactUrl(item().url);
+  const urlRanges = computed(() => {
+    const offset = item().url.indexOf(displayUrl());
+    return props.hit().urlRanges.map(([start, end]): HighlightRange => [start - offset, end - offset]);
+  });
 
   return (
-    <View
-      testID={`bookmark-row-${item().id}`}
-      role="button"
-      onPress={(e) => {
-        setSelectedId(item().id);
-        if (e.clickCount >= 2) {
-          void openItem(item().id);
-        }
-      }}
-      class="flex-row items-start gap-3 border-b border-l-2 border-b-border px-4 py-3 transition-colors"
-      classList={{
-        "border-l-primary bg-accent": isSelected(),
-        "border-l-transparent bg-background hover:bg-muted/60": !isSelected(),
-      }}
-    >
-      {/* Archival letterpress monogram stamp */}
-      <View class="mt-0.5 h-7 w-7 shrink-0 items-center justify-center rounded-(--radius) border border-primary/30 bg-card">
-        <Text class="font-(family-name:--font-serif) text-xs font-semibold text-primary">
-          {monogram()}
-        </Text>
-      </View>
-
-      {/* Main catalog entry */}
-      <View class="min-w-0 flex-1 gap-1">
-        <View class="flex-row items-center justify-between gap-2">
-          <HighlightedText
-            text={item().title}
-            ranges={props.hit().titleRanges}
-            class="line-clamp-1 flex-1 font-(family-name:--font-serif) text-sm font-semibold text-foreground"
-          />
-          <View class="flex-row items-center gap-2">
-            <If when={item().occurrences.length > 1}>
-              <Badge
-                label={`重复 ×${item().occurrences.length}`}
-                variant="warning"
-              />
-            </If>
-            <If when={item().health === "dead"}>
-              <Badge label="失效" variant="destructive" />
-            </If>
+    <View style={{ height: ROW_HEIGHT }} class="pb-2">
+      <View
+        testID={`bookmark-row-${item().id}`}
+        role="button"
+        accessibilityState={{ selected: isSelected() }}
+        tooltip={<Hint text={item().title} />}
+        onPress={(e) => {
+          setSelectedId(item().id);
+          if (e.clickCount >= 2) void openItem(item().id);
+        }}
+        class="flex-1 flex-row items-center gap-2.5 rounded-xl border pr-3 pl-4 transition-colors"
+        classList={{
+          "border-primary/35 bg-card": isSelected(),
+          "border-card/90 bg-card/65 hover:bg-card/95": !isSelected(),
+        }}
+        style={{ boxShadow: isSelected() ? `0 4px 14px ${token("selection-shadow")}` : undefined }}
+      >
+        <If when={isSelected()}>
+          <View testID="selection-stripe" class="absolute left-1 h-8 rounded-full bg-primary" style={{ width: 3 }} />
+        </If>
+        <View class="min-w-0 flex-1 gap-1">
+          <View class="flex-row items-center gap-1">
             <View
               role="button"
+              accessibilityLabel={t("rail.toggleStar")}
               onPress={() => toggleStar(item().id)}
-              class="rounded-(--radius) px-1 py-0.5 hover:bg-muted"
+              class="rounded-md hover:bg-secondary"
             >
-              <Text
-                class="text-sm"
-                classList={{
-                  "text-star": item().starred,
-                  "text-muted-foreground/45": !item().starred,
-                }}
-              >
-                {item().starred ? "★" : "☆"}
-              </Text>
+              <Text class="text-sm" classList={{
+                "text-star": item().starred,
+                "text-muted-foreground/55": !item().starred,
+              }}>{item().starred ? "★" : "☆"}</Text>
             </View>
+            <HighlightedText
+              text={item().title} ranges={props.hit().titleRanges}
+              class={isSelected()
+                ? "min-w-0 flex-1 line-clamp-1 text-sm font-bold text-foreground"
+                : "min-w-0 flex-1 line-clamp-1 text-sm font-medium text-foreground"}
+            />
+            <If when={item().health === "dead"}>
+              <Text class="text-xs font-medium text-destructive">{t("row.dead")}</Text>
+            </If>
+          </View>
+          <View class="min-w-0 flex-row items-center gap-1.5">
+            <HighlightedText text={displayUrl()} ranges={urlRanges()}
+              class="min-w-0 shrink line-clamp-1 font-mono text-xs text-muted-foreground" />
+            <If when={item().tags.length > 0}>
+              <Text class="text-xs text-muted-foreground/60">·</Text>
+              <Each of={item().tags.slice(0, 2)}>
+                {(tag) => (
+                  <View role="button" tooltip={<Hint text={tag()} />} class="max-w-20" onPress={() => setActiveView(`tag:${tag()}`)}>
+                    <Text class="line-clamp-1 text-xs text-muted-foreground hover:text-primary">#{tag()}</Text>
+                  </View>
+                )}
+              </Each>
+            </If>
           </View>
         </View>
-
-        <HighlightedText
-          text={compactUrl(item().url)}
-          ranges={props.hit().urlRanges}
-          class="line-clamp-1 font-mono text-xs text-muted-foreground"
-        />
-
-        <View class="flex-row items-center justify-between gap-2 pt-0.5">
-          <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
-            <Each of={uniqueSources().slice(0, 3)}>
-              {(sid) => (
-                <Badge
-                  browser={sourceById(sid())?.browser}
-                  label={formatSourceLabel(sid())}
-                />
-              )}
-            </Each>
-            <If when={primaryFolder().length > 0}>
-              <Text class="text-xs text-muted-foreground/45">|</Text>
-              <Text class="line-clamp-1 text-xs italic text-muted-foreground">
-                {primaryFolder()}
-              </Text>
-            </If>
-            <Each of={item().tags.slice(0, 3)}>
-              {(tag) => (
-                <TagPill
-                  tag={tag()}
-                  emphasis={isSelected() ? "solid" : "tinted"}
-                  onPress={() => setActiveView(`tag:${tag()}`)}
-                />
-              )}
-            </Each>
-          </View>
-          <Text class="shrink-0 font-mono text-xs text-muted-foreground">
-            {formatRelativeTime(item().dateAdded)}
-          </Text>
+        <View class="max-w-32 flex-row items-center gap-1"
+          tooltip={<Hint text={sourceIds().map(formatSourceLabel).join(" · ")} />}>
+          <Each of={sourceIds().slice(0, 3)}>
+            {(id) => <If when={sourceById(id())}>{(s) => <SourceDot browser={s().browser} />}</If>}
+          </Each>
+          <Text class="ml-0.5 shrink line-clamp-1 text-xs" classList={{
+            "font-semibold text-primary": isSelected(),
+            "text-muted-foreground": !isSelected(),
+          }}>{sourceSummary()}</Text>
         </View>
       </View>
     </View>

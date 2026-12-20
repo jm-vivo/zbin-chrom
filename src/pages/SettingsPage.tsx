@@ -7,6 +7,8 @@ import {
   buildLoginCommand,
   formatCheckedAgo,
   formatProviderRowSubtitle,
+  providerText,
+  googleConfigIssue,
   type AiProviderInstance,
   type AiProviderKind,
 } from "../core/ai-providers";
@@ -20,6 +22,7 @@ import {
   copyProviderLoginCommand,
   exportBackup,
   exportHtml,
+  loginGoogleProvider,
   normalizeOptions,
   refreshAiProviders,
   removeAiProviderInstance,
@@ -43,11 +46,11 @@ import { Button } from "../ui/Button";
 
 const INTERVALS = [30, 60, 180, 300] as const;
 
-const SECTION_LABELS: Record<SettingsSection, string> = {
-  providers: "模型提供方",
-  sync: "同步与去重",
-  general: "常规与备份",
-};
+const SECTION_LABELS = {
+  providers: "settings.providers",
+  sync: "settings.sync",
+  general: "settings.general",
+} as const;
 
 function providerGlyphBoxClass(kind: AiProviderKind): Record<string, boolean> {
   return {
@@ -99,7 +102,7 @@ export function SettingsPage() {
     <View class="flex-row items-center justify-between gap-4 border-b border-border py-3">
       <View class="flex-1 gap-0.5">
         <Text class="text-sm font-medium text-foreground">{title}</Text>
-        <Text class="text-xs italic text-muted-foreground">{desc}</Text>
+        <Text class="text-xs text-muted-foreground">{desc}</Text>
       </View>
       <Switch
         checked={checked()}
@@ -144,7 +147,7 @@ export function SettingsPage() {
               "font-medium text-foreground": !active(),
             }}
           >
-            {SECTION_LABELS[section]}
+            {t(SECTION_LABELS[section])}
           </Text>
         </View>
         <If when={badgeCount && badgeCount() > 0}>
@@ -157,28 +160,27 @@ export function SettingsPage() {
   };
 
   return (
-    <View testID="settings-page" class="flex-1 bg-background">
+    <View testID="settings-page" class="flex-1 bg-mist">
       {/* Header breadcrumb (matches T3 Code `设置 / 模型提供方`) */}
-      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-4">
+      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
         <View class="gap-1">
           <View class="flex-row items-center gap-2">
-            <Text class="font-(family-name:--font-serif) text-lg font-semibold text-foreground">
+            <Text class="text-lg font-semibold text-foreground">
               {t("nav.settings")}
             </Text>
             <Text class="text-sm text-muted-foreground">/</Text>
-            <Text class="font-(family-name:--font-serif) text-base font-semibold text-primary">
-              {SECTION_LABELS[settingsSection()]}
+            <Text class="text-base font-semibold text-primary">
+              {t(SECTION_LABELS[settingsSection()])}
             </Text>
           </View>
-          <View class="h-px w-6 bg-primary/50" />
-          <Text class="text-xs italic text-muted-foreground">
-            集中管理本地模型提供方与多账号实例、同步去重规则与数据备份偏好
+          <Text class="text-xs text-muted-foreground">
+            {t("settings.description")}
           </Text>
         </View>
         <Button
           size="sm"
           variant="ghost"
-          label="返回书签"
+          label={t("actions.back")}
           onPress={() => setActivePage("library")}
         />
       </View>
@@ -188,14 +190,14 @@ export function SettingsPage() {
         {/* Left Settings Sub-Nav */}
         <View class="w-44 shrink-0 gap-4 border-r border-border bg-card/55 p-3">
           <View class="gap-1">
-            <Text class="px-2 pb-0.5 font-(family-name:--font-serif) text-xs tracking-wider text-muted-foreground">
-              智能体与模型
+            <Text class="px-2 pb-0.5 text-xs font-medium text-muted-foreground">
+              {t("settings.models")}
             </Text>
             {navItem("providers", "✦", () => readyProviderCount())}
           </View>
           <View class="gap-1">
-            <Text class="px-2 pb-0.5 font-(family-name:--font-serif) text-xs tracking-wider text-muted-foreground">
-              书签库
+            <Text class="px-2 pb-0.5 text-xs font-medium text-muted-foreground">
+              {t("settings.library")}
             </Text>
             {navItem("sync", "⟳")}
             {navItem("general", "⚙")}
@@ -210,8 +212,8 @@ export function SettingsPage() {
               {/* Top Section Title + Quick Add + Last Checked Refresh */}
               <View class="flex-row items-center justify-between gap-2">
                 <View class="flex-row items-center gap-2">
-                  <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
-                    模型提供方
+                  <Text class="text-sm font-semibold text-foreground">
+                    {t("settings.providers")}
                   </Text>
                   <View
                     testID="add-provider-top-btn"
@@ -233,7 +235,7 @@ export function SettingsPage() {
                 >
                   <Text class="text-xs text-muted-foreground">
                     {aiProbing()
-                      ? "⟳ 正在检测提供方…"
+                      ? t("settings.checkingProviders")
                       : `⟳ ${formatCheckedAgo(aiProvidersCheckedAt())}`}
                   </Text>
                 </View>
@@ -323,10 +325,10 @@ export function SettingsPage() {
                   class="flex-row items-center justify-between px-4 py-2.5 hover:bg-muted/60"
                 >
                   <Text class="text-xs font-medium text-primary">
-                    ＋ 添加提供方（支持同提供方多账号实例）
+                    {t("settings.addProvider")}
                   </Text>
                   <Text class="text-xs text-muted-foreground">
-                    {showAddPicker() ? "收起 ▴" : "选择类型 ▾"}
+                    {showAddPicker() ? t("settings.collapse") : t("settings.chooseType")}
                   </Text>
                 </View>
 
@@ -337,7 +339,7 @@ export function SettingsPage() {
                     class="gap-2 border-t border-border bg-background/80 p-3.5"
                   >
                     <Text class="text-xs font-medium text-muted-foreground">
-                      选择要新增的模型提供方类型（例如可添加多个 Google / Codex 账号实例）：
+                      {t("settings.chooseProvider")}
                     </Text>
                     <View class="flex-row flex-wrap gap-2">
                       <Each of={AI_PROVIDER_KINDS}>
@@ -381,7 +383,9 @@ export function SettingsPage() {
                 {(prov) => {
                   const status = () => aiProviderStatuses()[prov().id];
                   const meta = () => AI_PROVIDER_KIND_META[prov().kind];
-                  const loginCmd = () => buildLoginCommand(prov());
+                  const configIssue = () => googleConfigIssue(prov(), aiProviderInstances());
+                  const loginCmd = () => configIssue() || status()?.authStatus === "not_installed"
+                    ? undefined : buildLoginCommand(prov(), status()?.path);
 
                   return (
                     <View
@@ -422,7 +426,8 @@ export function SettingsPage() {
                             size="sm"
                             variant="ghost"
                             disabled={aiProbing()}
-                            label="⟳ 检测"
+                            testID="provider-check-btn"
+                            label={aiProbing() ? t("settings.checking") : t("settings.check")}
                             onPress={() => {
                               void refreshAiProviders(prov().id);
                             }}
@@ -430,7 +435,7 @@ export function SettingsPage() {
                           <Button
                             size="sm"
                             variant="ghost"
-                            label="↺ 重置"
+                            label={t("settings.reset")}
                             onPress={() => resetAiProviderInstance(prov().id)}
                           />
                           <If
@@ -443,7 +448,7 @@ export function SettingsPage() {
                               testID="remove-provider-btn"
                               size="sm"
                               variant="ghost"
-                              label="移除"
+                              label={t("actions.remove")}
                               onPress={() =>
                                 removeAiProviderInstance(prov().id)
                               }
@@ -456,13 +461,13 @@ export function SettingsPage() {
                         {/* Status & Auth Identity */}
                         <View class="gap-1.5 border-b border-border pb-3.5">
                           <Text class="text-xs font-semibold text-foreground">
-                            状态
+                            {t("settings.status")}
                           </Text>
                           <If
                             when={prov().enabled}
                             else={
                               <Text class="text-xs text-muted-foreground">
-                                已停用 · 打开上方开关即可在「一键整理」中使用该提供方
+                                {t("settings.disabled")}
                               </Text>
                             }
                           >
@@ -471,19 +476,37 @@ export function SettingsPage() {
                               else={
                                 <View class="gap-2">
                                   <Text class="text-xs text-warning">
-                                    {status()?.hint ||
-                                      "尚未完成本地授权或未检测到 CLI"}
+                                    {configIssue() || providerText(status()?.hint ?? "") ||
+                                      (aiProbing() ? t("settings.checkingLong") : t("settings.checkHint"))}
                                   </Text>
+                                  <If when={prov().kind === "google" && loginCmd()}>
+                                    <View class="gap-2">
+                                      <Text class="text-xs text-muted-foreground">
+                                        {t("settings.loginHelp")}
+                                      </Text>
+                                      <View class="flex-row">
+                                        <Button
+                                          testID="google-login-btn"
+                                          label={t("settings.login")}
+                                          size="sm"
+                                          variant="primary"
+                                          disabled={!status()?.path || aiProbing()}
+                                          onPress={() => { void loginGoogleProvider(prov().id); }}
+                                        />
+                                      </View>
+                                    </View>
+                                  </If>
                                   <If when={loginCmd()}>
                                     {(cmd) => (
                                       <View class="flex-row items-center justify-between gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5">
                                         <Text class="flex-1 font-mono text-xs text-foreground">
-                                          {cmd()}
+                                          {prov().kind === "google" ? t("settings.accountDir", { path: prov().configDir || "~" }) : cmd()}
                                         </Text>
                                         <Button
                                           size="sm"
                                           variant="secondary"
-                                          label="复制登录命令"
+                                          testID="copy-provider-login-btn"
+                                          label={t("settings.copyLogin")}
                                           onPress={() => {
                                             void copyProviderLoginCommand(
                                               cmd(),
@@ -499,7 +522,7 @@ export function SettingsPage() {
                               <View class="gap-1">
                                 <View class="flex-row flex-wrap items-center gap-1.5">
                                   <Text class="text-xs text-muted-foreground">
-                                    已认证身份：
+                                    {t("settings.identity")}
                                   </Text>
                                   <If when={status()?.identity}>
                                     {(ident) => (
@@ -519,13 +542,13 @@ export function SettingsPage() {
                                     </Text>
                                   </If>
                                   <Text class="text-xs font-medium text-success">
-                                    {status()?.authMethodLabel || "已就绪"}
+                                    {providerText(status()?.authMethodLabel ?? "") || t("settings.ready")}
                                   </Text>
                                 </View>
                                 <If when={status()?.path}>
                                   {(p) => (
                                     <Text class="font-mono text-xs text-muted-foreground">
-                                      路径：{p()}
+                                      {t("settings.path", { path: p() })}
                                     </Text>
                                   )}
                                 </If>
@@ -538,10 +561,10 @@ export function SettingsPage() {
                         <View class="flex-row items-center justify-between gap-4 border-b border-border pb-3.5">
                           <View class="w-44 shrink-0 gap-0.5">
                             <Text class="text-xs font-semibold text-foreground">
-                              显示名称
+                              {t("settings.displayName")}
                             </Text>
                             <Text class="text-xs text-muted-foreground">
-                              区分多账号，如 google one-jm
+                              {t("settings.nameHint")}
                             </Text>
                           </View>
                           <Input
@@ -561,10 +584,10 @@ export function SettingsPage() {
                         <View class="flex-row items-center justify-between gap-4 border-b border-border pb-3.5">
                           <View class="w-44 shrink-0 gap-0.5">
                             <Text class="text-xs font-semibold text-foreground">
-                              默认模型
+                              {t("settings.model")}
                             </Text>
                             <Text class="text-xs text-muted-foreground">
-                              可选指定推理模型名称
+                              {t("settings.modelHint")}
                             </Text>
                           </View>
                           <Input
@@ -588,16 +611,16 @@ export function SettingsPage() {
                               <View class="flex-row items-center justify-between gap-4 border-b border-border pb-3.5">
                                 <View class="w-44 shrink-0 gap-0.5">
                                   <Text class="text-xs font-semibold text-foreground">
-                                    API Base URL
+                                    {t("settings.apiBase")}
                                   </Text>
                                   <Text class="text-xs text-muted-foreground">
-                                    OpenAI 兼容接口根地址
+                                    {t("settings.apiHint")}
                                   </Text>
                                 </View>
                                 <Input
                                   testID="provider-api-url-input"
                                   value={prov().apiBaseUrl ?? ""}
-                                  placeholder="例如 http://127.0.0.1:11434/v1"
+                                  placeholder={t("settings.apiExample")}
                                   onChange={(e) =>
                                     updateAiProviderInstance(prov().id, {
                                       apiBaseUrl: e.value.trim() || undefined,
@@ -609,10 +632,10 @@ export function SettingsPage() {
                               <View class="flex-row items-center justify-between gap-4">
                                 <View class="w-44 shrink-0 gap-0.5">
                                   <Text class="text-xs font-semibold text-foreground">
-                                    API Key（可选）
+                                    {t("settings.apiKey")}
                                   </Text>
                                   <Text class="text-xs text-muted-foreground">
-                                    本地 Ollama 等免鉴权端点可留空
+                                    {t("settings.keyHint")}
                                   </Text>
                                 </View>
                                 <Input
@@ -634,10 +657,10 @@ export function SettingsPage() {
                             <View class="flex-row items-center justify-between gap-4 border-b border-border pb-3.5">
                               <View class="w-44 shrink-0 gap-0.5">
                                 <Text class="text-xs font-semibold text-foreground">
-                                  隔离配置目录
+                                  {t("settings.configDir")}
                                 </Text>
                                 <Text class="text-xs text-muted-foreground">
-                                  {meta().configEnvVar} · 多账号隔离登录态
+                                  {prov().kind === "google" ? t("settings.googleDir") : meta().configEnvVar + t("settings.isolated")}
                                 </Text>
                               </View>
                               <Input
@@ -645,7 +668,7 @@ export function SettingsPage() {
                                 value={prov().configDir ?? ""}
                                 placeholder={
                                   meta().configDirPlaceholder ??
-                                  "留空使用默认配置目录"
+                                  t("settings.defaultDir")
                                 }
                                 onChange={(e) =>
                                   updateAiProviderInstance(prov().id, {
@@ -662,10 +685,10 @@ export function SettingsPage() {
                             <View class="flex-row items-center justify-between gap-4">
                               <View class="w-44 shrink-0 gap-0.5">
                                 <Text class="text-xs font-semibold text-foreground">
-                                  自定义 CLI 路径
+                                  {t("settings.cliPath")}
                                 </Text>
                                 <Text class="text-xs text-muted-foreground">
-                                  留空自动从本机 PATH 探测
+                                  {t("settings.cliHint")}
                                 </Text>
                               </View>
                               <Input
@@ -673,8 +696,8 @@ export function SettingsPage() {
                                 value={prov().binaryPath ?? ""}
                                 placeholder={
                                   status()?.path
-                                    ? `自动探测：${status()!.path}`
-                                    : "留空自动探测"
+                                    ? t("settings.detected", { path: status()!.path! })
+                                    : t("settings.detect")
                                 }
                                 onChange={(e) =>
                                   updateAiProviderInstance(prov().id, {
@@ -702,13 +725,13 @@ export function SettingsPage() {
             <View class="gap-5">
               <View class="gap-2.5 rounded-(--radius) border border-border bg-card p-4">
                 <View class="gap-1">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                    增量同步间隔
+                  <Text class="text-xs font-semibold text-primary">
+                    {t("settings.interval")}
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
-                <Text class="text-xs italic text-muted-foreground">
-                  定时检查各浏览器 Bookmarks 文件修改时间（mtime），有变动时自动增量刷新
+                <Text class="text-xs text-muted-foreground">
+                  {t("settings.intervalHint")}
                 </Text>
                 <View class="flex-row gap-2 pt-1">
                   <Each of={INTERVALS}>
@@ -718,7 +741,7 @@ export function SettingsPage() {
                         variant={
                           syncIntervalSec() === sec() ? "primary" : "secondary"
                         }
-                        label={`${sec()} 秒`}
+                        label={t("settings.seconds", { count: sec() })}
                         onPress={() => setSyncIntervalSec(sec())}
                       />
                     )}
@@ -728,26 +751,26 @@ export function SettingsPage() {
 
               <View class="rounded-(--radius) border border-border bg-card px-4 py-3">
                 <View class="gap-1 pb-2">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                    URL 规范化与去重规则
+                  <Text class="text-xs font-semibold text-primary">
+                    {t("settings.rules")}
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
                 {switchRow(
-                  "去除追踪参数（utm_*、fbclid、gclid、spm 等）",
-                  "将带不同渠道追踪参数的相同链接合并为一条统一书签",
+                  t("settings.tracking"),
+                  t("settings.trackingHint"),
                   () => normalizeOptions().stripTrackingParams,
                   (v) => setNormalizeOption("stripTrackingParams", v),
                 )}
                 {switchRow(
-                  "忽略 www. 前缀",
-                  "把 www.github.com 与 github.com 归并为同一链接",
+                  t("settings.www"),
+                  t("settings.wwwHint"),
                   () => normalizeOptions().stripWww,
                   (v) => setNormalizeOption("stripWww", v),
                 )}
                 {switchRow(
-                  "忽略末尾斜杠与 #fragment",
-                  "忽略页面锚点与末尾 / 差异，提升重复识别率",
+                  t("settings.fragment"),
+                  t("settings.fragmentHint"),
                   () => normalizeOptions().stripFragment,
                   (v) => {
                     setNormalizeOption("stripFragment", v);
@@ -755,8 +778,8 @@ export function SettingsPage() {
                   },
                 )}
                 {switchRow(
-                  "查询参数按字母排序",
-                  "不同参数顺序（?b=2&a=1 与 ?a=1&b=2）视为同一链接",
+                  t("settings.query"),
+                  t("settings.queryHint"),
                   () => normalizeOptions().sortQueryParams,
                   (v) => setNormalizeOption("sortQueryParams", v),
                 )}
@@ -769,35 +792,37 @@ export function SettingsPage() {
             <View class="gap-5">
               <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
                 <View class="gap-1">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                    快捷键与语言
+                  <Text class="text-xs font-semibold text-primary">
+                    {t("settings.shortcuts")}
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
                 <View class="flex-row items-center justify-between">
                   <Text class="text-xs text-muted-foreground">
-                    全局快速搜索面板
+                    {t("settings.quick")}
                   </Text>
                   <Kbd>⌥Space</Kbd>
                 </View>
                 <View class="flex-row items-center justify-between">
                   <Text class="text-xs text-muted-foreground">
-                    主窗口聚焦搜索
+                    {t("settings.focus")}
                   </Text>
                   <Kbd>⌘K</Kbd>
                 </View>
-                <View class="flex-row items-center justify-between border-t border-border pt-3">
-                  <Text class="text-xs text-muted-foreground">界面语言</Text>
+                <View class="flex-row flex-wrap items-center justify-between border-t border-border pt-3">
+                  <Text class="text-xs text-muted-foreground">{t("settings.language")}</Text>
                   <View class="flex-row gap-2">
                     <Button
                       size="sm"
                       variant={appLocale() === "zh-CN" ? "primary" : "secondary"}
+                      testID="locale-zh"
                       label="简体中文"
                       onPress={() => setAppLocale("zh-CN")}
                     />
                     <Button
                       size="sm"
                       variant={appLocale() === "en" ? "primary" : "secondary"}
+                      testID="locale-en"
                       label="English"
                       onPress={() => setAppLocale("en")}
                     />
@@ -807,19 +832,19 @@ export function SettingsPage() {
 
               <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
                 <View class="gap-1">
-                  <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                    自动整理与数据备份
+                  <Text class="text-xs font-semibold text-primary">
+                    {t("settings.backup")}
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
-                <Text class="text-xs italic text-muted-foreground">
-                  根据域名与路径规则（如 github.com → #dev、figma.com → #design）批量补充标签，或导出可跨浏览器恢复的备份文件
+                <Text class="text-xs text-muted-foreground">
+                  {t("settings.backupHint")}
                 </Text>
                 <View class="flex-row flex-wrap gap-2 pt-1">
                   <Button
                     size="sm"
                     variant="primary"
-                    label="✦ 一键应用自动标签规则"
+                    label={t("settings.applyTags")}
                     onPress={() => {
                       runAutoTagRules();
                     }}
@@ -827,7 +852,7 @@ export function SettingsPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    label="导出 JSON 备份"
+                    label={t("settings.exportJson")}
                     onPress={() => {
                       void exportBackup();
                     }}
@@ -835,7 +860,7 @@ export function SettingsPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    label="导出 Netscape HTML"
+                    label={t("settings.exportHtml")}
                     onPress={() => {
                       void exportHtml();
                     }}

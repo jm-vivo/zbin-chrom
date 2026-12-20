@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import {
   analyzeDuplicates,
   type DuplicateGroup,
@@ -214,7 +215,7 @@ export function cleanBookmarkTitle(
   if (!original || looksLikeRawUrlTitle(original, host, canonicalUrl)) {
     const humanized = humanizeUrlTitle(canonicalUrl || original, host);
     if (humanized && humanized !== original) {
-      return { cleaned: humanized, reason: "裸链接标题可读化" };
+      return { cleaned: humanized, reason: t("reasons.url") };
     }
     return null;
   }
@@ -224,7 +225,7 @@ export function cleanBookmarkTitle(
 
   if (UNREAD_PREFIX_RE.test(next)) {
     next = next.replace(UNREAD_PREFIX_RE, "").trim();
-    reasons.push("移除未读计数前缀");
+    reasons.push(t("reasons.unread"));
   }
 
   let strippedSuffix = false;
@@ -235,19 +236,19 @@ export function cleanBookmarkTitle(
     }
   }
   if (strippedSuffix) {
-    reasons.push("移除副本/浏览器噪声后缀");
+    reasons.push(t("reasons.suffix"));
   }
 
   const collapsed = next.replace(/\s{2,}/g, " ").trim();
   if (collapsed !== next) {
     next = collapsed;
-    if (reasons.length === 0) reasons.push("规范空白字符");
+    if (reasons.length === 0) reasons.push(t("reasons.spaces"));
   }
 
   if (!next || next === original) return null;
   return {
     cleaned: next,
-    reason: reasons.join("、") || "标题规范化",
+    reason: reasons.join(" · ") || t("reasons.title"),
   };
 }
 
@@ -255,7 +256,7 @@ export function cleanBookmarkTitle(
  * Classifies dead, localhost, internal, or transient search-result bookmarks.
  */
 export function classifyStaleItem(item: LibraryItem): string | null {
-  if (item.health === "dead") return "已标记失效链接";
+  if (item.health === "dead") return t("reasons.dead");
 
   const url = item.url.trim();
   const lower = url.toLowerCase();
@@ -267,7 +268,7 @@ export function classifyStaleItem(item: LibraryItem): string | null {
     lower.startsWith("about:") ||
     lower.startsWith("file://")
   ) {
-    return "浏览器内部或本地文件路径";
+    return t("reasons.path");
   }
 
   const hostLower = item.host.toLowerCase();
@@ -278,11 +279,11 @@ export function classifyStaleItem(item: LibraryItem): string | null {
     hostLower === "::1" ||
     hostLower.endsWith(".local")
   ) {
-    return "本地开发临时地址";
+    return t("reasons.local");
   }
 
   for (const re of SEARCH_RESULT_PATTERNS) {
-    if (re.test(url)) return "搜索结果临时页";
+    if (re.test(url)) return t("reasons.search");
   }
 
   return null;
@@ -536,9 +537,9 @@ export function analyzeOrganizePlan(
       if (pushed) candidateReasons.push(reasonLabel);
     };
 
-    pushTags(ruleTags, "站点规则");
-    pushTags(pathTags, "URL 路径特征");
-    pushTags(folderTags, "原文件夹归类");
+    pushTags(ruleTags, t("reasons.site"));
+    pushTags(pathTags, t("reasons.urlPath"));
+    pushTags(folderTags, t("reasons.folder"));
 
     if (options.autoTag && candidateTags.length > 0) {
       autoTags.push({

@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import { batch, Clipboard, computed, openUrl, Picker, signal, untracked } from "nsh";
 import { openPath, revealPath, Window } from "nsh/desktop";
-import { setLocale } from "nsh/i18n";
+import { setLocale, t } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
   BRIDGE_PORT,
@@ -16,7 +16,8 @@ import {
 } from "./core/account-bridge";
 import {
   applyAiOrganizePlan,
-  DEFAULT_AI_INSTRUCTION,
+  AI_ORGANIZE_PRESETS,
+  type AiOrganizePreset,
   revertAiOrganizePlan,
   type AiOrganizePlan,
   type AiOrganizeScope,
@@ -26,18 +27,22 @@ import {
   AI_PROVIDER_KIND_META,
   createDefaultProviderInstances,
   createProviderInstance,
+  googleConfigIssue,
+  providerText,
   resolveExecutionOrder,
   type AiProviderInstance,
   type AiProviderKind,
   type AiProviderProbeStatus,
 } from "./core/ai-providers";
 import {
+  AiRunError,
+  launchGoogleLogin,
   probeAiProviderInstances,
   startAiBookmarkOrganize,
   type AiRunHandle,
   type AiRunProgress,
 } from "./core/ai-runner";
-import { exportBackupJson, mergeUserData } from "./core/backup";
+import { BackupParseError, exportBackupJson, mergeUserData } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
@@ -121,6 +126,8 @@ const _healthMap = signal<Record<string, HealthState>>({});
 const _query = signal<string>("");
 const _quickQuery = signal<string>("");
 const _activeView = signal<ActiveView>("all");
+// The horizontal account selector narrows any view, including a tag directory.
+const _sourceFilter = signal<string | null>(null);
 const _activePage = signal<AppPage>("library");
 const _sortBy = signal<SortField>("dateAdded");
 const _tagTreeSort = signal<TagTreeSortMode>("count");
@@ -138,7 +145,6 @@ const _normalizeOptions = signal<NormalizeOptions>({
   ...DEFAULT_NORMALIZE_OPTIONS,
 });
 const _searchFocusTick = signal<number>(0);
-const _locale = signal<"zh-CN" | "en">("zh-CN");
 const _bridgeStatus = signal<"stopped" | "running">("stopped");
 const _extensionDir = signal<string | null>(null);
 const _isDragOver = signal<boolean>(false);
@@ -159,12 +165,13 @@ const _selectedProviderId = signal<string>("codex");
 const _settingsSection = signal<SettingsSection>("providers");
 const _aiProbing = signal<boolean>(false);
 const _aiProviderChoice = signal<AiProviderChoice>("auto");
-const _aiInstruction = signal<string>(DEFAULT_AI_INSTRUCTION);
+// Keep a preset reactive across language changes. A free-form draft is user data.
+const _aiInstruction = signal<string | AiOrganizePreset>(AI_ORGANIZE_PRESETS[0]!);
 const _aiFetchSiteInfo = signal<boolean>(true);
 const _aiScope = signal<AiOrganizeScope>("all");
 const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
-const _aiError = signal<string | null>(null);
+const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 
 let _initializedUserData = false;
@@ -244,8 +251,9 @@ export function setSettingsSection(section: SettingsSection): void {
   _settingsSection.set(section);
 }
 
-export function openProviderSettings(): void {
+export function openProviderSettings(id?: string): void {
   batch(() => {
+    if (id) _selectedProviderId.set(id);
     _settingsSection.set("providers");
     _activePage.set("settings");
   });
@@ -264,13 +272,15 @@ export function aiProviderChoice(): AiProviderChoice {
 
 export function setAiProviderChoice(choice: AiProviderChoice): void {
   _aiProviderChoice.set(choice);
+  _aiError.set(null);
 }
 
 export function aiInstruction(): string {
-  return _aiInstruction();
+  const value = _aiInstruction();
+  return typeof value === "string" ? value : value.instruction;
 }
 
-export function setAiInstruction(text: string): void {
+export function setAiInstruction(text: string | AiOrganizePreset): void {
   _aiInstruction.set(text);
 }
 
@@ -299,7 +309,9 @@ export function aiProgress(): AiRunProgress | null {
 }
 
 export function aiError(): string | null {
-  return _aiError();
+  const error = _aiError();
+  if (error instanceof AiRunError) return error.describe();
+  return error ? providerText(error) : null;
 }
 
 export function aiPendingPlan(): AiOrganizePlan | null {
@@ -379,7 +391,8 @@ export function searchFocusTick(): number {
 }
 
 export function appLocale(): "zh-CN" | "en" {
-  return _locale();
+  // Follow the active dictionary, including fallback and in-app overrides.
+  return t("app.locale") === "zh-CN" ? "zh-CN" : "en";
 }
 
 const _enabledSourceIds = computed(
@@ -519,10 +532,6 @@ function matchesActiveView(
   if (view === "inbox") return item.tags.length === 0;
   if (view === "dup") return item.occurrences.length >= 2;
   if (view === "dead") return item.health === "dead";
-  if (view.startsWith("source:")) {
-    const sourceId = view.slice("source:".length);
-    return item.occurrences.some((o) => o.sourceId === sourceId);
-  }
   if (view.startsWith("tag:")) {
     const tag = view.slice("tag:".length).toLowerCase();
     return item.tags.some((t) => t.toLowerCase() === tag);
@@ -547,7 +556,9 @@ const _results = computed<SearchHit[]>(() => {
   const view = _activeView();
   const cutoff = (_lastSyncedAt() ?? Date.now()) - RECENT_DAYS_MS;
   const explicitPrimaryKeys = _tagTree().explicitPrimaryKeys;
+  const sourceId = sourceFilter();
   const filtered = rawHits.filter((h) =>
+    (!sourceId || h.item.occurrences.some((o) => o.sourceId === sourceId)) &&
     matchesActiveView(h.item, view, cutoff, explicitPrimaryKeys),
   );
 
@@ -697,6 +708,15 @@ export function setQuickQuery(value: string): void {
   _quickQuery.set(value);
 }
 
+export function sourceFilter(): string | null {
+  const id = _sourceFilter();
+  return id && _enabledSourceIds().has(id) ? id : null;
+}
+
+export function setSourceFilter(id: string | null): void {
+  _sourceFilter.set(id);
+}
+
 export function setActiveView(view: ActiveView): void {
   batch(() => {
     _activeView.set(view);
@@ -769,16 +789,19 @@ export function moveSelection(delta: number): void {
 }
 
 export function toggleSource(sourceId: string): void {
-  _sources.update((list) =>
-    list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
-  );
+  batch(() => {
+    if (_sourceFilter() === sourceId) setSourceFilter(null);
+    _sources.update((list) =>
+      list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
+    );
+  });
 }
 
 export function toggleStar(id: string): void {
   const item = _items().find((i) => i.id === id);
   const next = !(item?.starred ?? false);
   updateItemMeta(id, (prev) => ({ ...prev, starred: next }));
-  showToast(next ? "已加入星标收藏" : "已取消星标");
+  showToast(next ? t("toast.starred") : t("toast.unstarred"));
 }
 
 export function setTags(id: string, tags: string[]): void {
@@ -833,7 +856,7 @@ export function deleteTagGlobal(rawTag: string): number {
       _activeView.set("all");
     }
     schedulePersist();
-    showToast(`已从 ${touched} 条书签中移除标签 #${rawTag}`);
+    showToast(t("toast.tagRemoved", { count: touched, tag: rawTag }));
   }
   return touched;
 }
@@ -860,8 +883,8 @@ export function renameTagGlobal(oldTag: string, newTag: string): number {
   schedulePersist();
   showToast(
     res.merged
-      ? `已将 #${oldTag} 合并至 #${res.normalizedNewTag}（更新 ${res.touched} 条书签）`
-      : `已将 #${oldTag} 重命名为 #${res.normalizedNewTag}（更新 ${res.touched} 条书签）`,
+      ? t("toast.merged", { old: oldTag, next: res.normalizedNewTag, count: res.touched })
+      : t("toast.renamed", { old: oldTag, next: res.normalizedNewTag, count: res.touched }),
   );
   return res.touched;
 }
@@ -891,7 +914,7 @@ export function renameTagGroupGlobal(
   });
   schedulePersist();
   showToast(
-    `已将一级目录「${oldPrimary}」更名为「${res.normalizedPrimary}」（更新 ${res.touched} 条书签）`,
+    t("toast.groupRenamed", { old: oldPrimary, next: res.normalizedPrimary, count: res.touched }),
   );
   return res.touched;
 }
@@ -913,7 +936,7 @@ export function hideItem(id: string): void {
   if (_selectedId() === id) {
     _selectedId.set(null);
   }
-  showToast("已从书签库中隐藏");
+  showToast(t("toast.hidden"));
 }
 
 export function setSyncIntervalSec(sec: number): void {
@@ -928,18 +951,18 @@ export function setNormalizeOption<K extends keyof NormalizeOptions>(
 }
 
 export function setAppLocale(next: "zh-CN" | "en"): void {
-  _locale.set(next);
-  try {
-    setLocale(next);
-  } catch {
-    // Ignore when locale tag unsupported in test
-  }
+  // A transient notification may describe a completed action in the previous language.
+  if (next !== appLocale()) _toast.set(null);
+  setLocale(next);
 }
 
 export function loadDemo(): void {
   const demo = loadDemoDataset();
   batch(() => {
     _isDemoMode.set(true);
+    setSourceFilter(null);
+    _activeView.set("all");
+    _query.set("");
     _sources.set(demo.sources);
     _rawBookmarks.set(demo.rawBookmarks);
     _userData.set({ ...demo.userData, ..._userData() });
@@ -949,7 +972,7 @@ export function loadDemo(): void {
     _activePage.set("library");
     _selectedId.set(null);
   });
-  showToast("已加载多浏览器演示书签库（5 个 Profile）");
+  showToast(t("toast.demo"));
 }
 
 export async function syncAll(options?: {
@@ -979,7 +1002,7 @@ export async function syncAll(options?: {
     if (untracked(() => _isDemoMode()) && !options?.forceReal) {
       _lastSyncedAt.set(Date.now());
       _syncStatus.set("ready");
-      if (!options?.silent) showToast("演示数据已刷新");
+      if (!options?.silent) showToast(t("toast.refreshed"));
       return;
     }
 
@@ -1042,6 +1065,7 @@ export async function syncAll(options?: {
         _healthMap.set({});
       }
       _sources.set(mergedSources);
+      if (options?.forceReal || !sourceFilter()) setSourceFilter(null);
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
       _lastSyncedAt.set(now);
@@ -1051,10 +1075,10 @@ export async function syncAll(options?: {
     if (!options?.silent && mergedSources.length > 0) {
       const extPart =
         injectedSources.length > 0
-          ? `（含 ${injectedSources.length} 个联网账号）`
+          ? t("toast.accounts", { count: injectedSources.length })
           : "";
       showToast(
-        `已同步 ${mergedSources.length} 个来源${extPart}，共 ${untracked(() => _items()).length} 条书签`,
+        t("toast.synced", { sources: mergedSources.length, accounts: extPart, count: untracked(() => _items()).length }),
       );
     }
   } catch {
@@ -1135,7 +1159,7 @@ export async function prepareExtensionInstall(): Promise<void> {
     dir = await materializeExtensionBundle();
     _extensionDir.set(dir);
   } catch {
-    showToast("生成同步插件文件夹失败，请检查应用数据目录权限");
+    showToast(t("toast.folderFailed"));
     return;
   }
 
@@ -1156,19 +1180,19 @@ export async function prepareExtensionInstall(): Promise<void> {
       }
     }
     showToast(
-      "已打开插件文件夹并复制 chrome://extensions，在浏览器粘贴回车后直接拖入文件夹即可！",
+      t("toast.openedFolder"),
     );
   } else {
-    showToast("当前环境暂无本地数据目录，无法生成插件文件夹");
+    showToast(t("toast.noFolder"));
   }
 }
 
 export async function copyExtensionsUrl(): Promise<void> {
   try {
     await Clipboard.writeText("chrome://extensions");
-    showToast("已复制 chrome://extensions，在浏览器地址栏按 ⌘V 回车即可打开");
+    showToast(t("toast.copiedUrl"));
   } catch {
-    showToast("复制失败：请手动在地址栏输入 chrome://extensions");
+    showToast(t("toast.copyFailed"));
   }
 }
 
@@ -1179,10 +1203,10 @@ export async function openSystemPrivacySettings(): Promise<void> {
       "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
     );
     showToast(
-      "已打开「完全磁盘访问权限」，勾选「书签中枢」后返回将自动扫描全部浏览器",
+      t("toast.access"),
     );
   } catch {
-    showToast("请手动打开：系统设置 → 隐私与安全性 → 完全磁盘访问权限");
+    showToast(t("toast.manualAccess"));
   }
 }
 
@@ -1232,7 +1256,8 @@ async function applyImportedEntries(
         }
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "导入文件解析失败");
+      showToast(err instanceof BackupParseError ? t("importFile.invalidBackup")
+        : err instanceof Error ? err.message : t("toast.parseFailed"));
     }
   }
 
@@ -1264,11 +1289,12 @@ async function applyImportedEntries(
       _syncStatus.set("ready");
       _activePage.set("library");
       _activeView.set("all");
+      setSourceFilter(null);
       _selectedId.set(null);
     });
-    showToast(`✦ 导入成功：${summaries.join("、")}`);
+    showToast(t("toast.imported", { summary: summaries.join(" · ") }));
   } else if (restoredMetaCount > 0) {
-    showToast(`✦ 已从备份恢复 ${restoredMetaCount} 条标签与备注`);
+    showToast(t("toast.restored", { count: restoredMetaCount }));
   }
 
   return totalBookmarks;
@@ -1290,13 +1316,13 @@ export async function pickAndImportFiles(): Promise<number> {
       }
     }
     if (entries.length === 0) {
-      showToast("所选文件过大或无法读取");
+      showToast(t("toast.tooLarge"));
       return 0;
     }
     return await applyImportedEntries(entries);
   } catch (err) {
     showToast(
-      `选择文件失败：${err instanceof Error ? err.message : "未授予文件选择权限"}`,
+      t("toast.pickerFailed", { error: err instanceof Error ? err.message : t("toast.pickerDenied") }),
     );
     return 0;
   }
@@ -1335,7 +1361,7 @@ export async function importDroppedFiles(payload: {
   }
 
   if (entries.length === 0) {
-    showToast("请拖入 Chrome Bookmarks 文件、导出的 .html 书签或 JSON 备份文件");
+    showToast(t("toast.drop"));
     return 0;
   }
   return await applyImportedEntries(entries);
@@ -1355,38 +1381,40 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
     await removeImportedSource(sourceId);
   } else {
     toggleSource(sourceId);
-    showToast("本机浏览器来源已停用（可随时重新开启）");
+    showToast(t("toast.disabled"));
     return;
   }
 
   batch(() => {
     _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
     _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
-    if (_activeView() === `source:${sourceId}`) {
-      _activeView.set("all");
-    }
+    if (_sourceFilter() === sourceId) setSourceFilter(null);
   });
-  showToast(`已移除来源「${src.account ?? src.name}」`);
+  showToast(t("toast.removed", { source: src.account ?? src.name }));
+}
+
+// Use the selected profile for library actions. Quick Search stays global.
+export function preferredSourceId(item: LibraryItem, filter = sourceFilter()): string | undefined {
+  if (filter && item.occurrences.some((occ) => occ.sourceId === filter)) return filter;
+  return [...item.occurrences].sort(
+    (a, b) => (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded),
+  )[0]?.sourceId;
 }
 
 export async function openItem(id: string, sourceId?: string): Promise<void> {
   const item = _items().find((i) => i.id === id);
   if (!item) return;
 
-  const targetSourceId =
-    sourceId ??
-    [...item.occurrences].sort(
-      (a, b) => (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded),
-    )[0]?.sourceId;
+  const targetSourceId = sourceId ?? preferredSourceId(item);
 
   const src = targetSourceId ? sourceById(targetSourceId) : undefined;
   _recentOpenedIds.update((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 12));
 
   const res = await openInSource(src, item.url);
   if (res.method === "profile" && src) {
-    showToast(`已在 ${formatSourceLabel(src.id)} 中打开 ${item.title}`);
+    showToast(t("toast.opened", { browser: formatSourceLabel(src.id), title: item.title }));
   } else {
-    showToast(`已在默认浏览器中打开 ${item.title}`);
+    showToast(t("toast.defaultOpened", { title: item.title }));
   }
 }
 
@@ -1401,33 +1429,33 @@ export async function copyLink(
     format === "markdown" ? `[${item.title}](${item.url})` : item.url;
   try {
     await Clipboard.writeText(payload);
-    showToast(format === "markdown" ? "已复制 Markdown 链接" : "已复制链接");
+    showToast(format === "markdown" ? t("toast.markdown") : t("toast.copied"));
   } catch {
-    showToast("复制失败：未授予剪贴板权限");
+    showToast(t("toast.clipboard"));
   }
 }
 
 export async function exportHtml(): Promise<void> {
   const currentItems = _items();
   if (currentItems.length === 0) {
-    showToast("当前没有可导出的书签");
+    showToast(t("toast.empty"));
     return;
   }
   try {
     const html = toNetscapeHtml(currentItems);
     const outPath = await writeExportFile(html);
     if (outPath) {
-      showToast(`已导出 ${currentItems.length} 条书签`);
+      showToast(t("toast.exported", { count: currentItems.length }));
       try {
         await revealPath(outPath);
       } catch {
         // Ignore if revealPath is unavailable headless
       }
     } else {
-      showToast("无法写入导出目录");
+      showToast(t("toast.writeFailed"));
     }
   } catch {
-    showToast("导出 HTML 失败");
+    showToast(t("toast.htmlFailed"));
   }
 }
 
@@ -1440,17 +1468,17 @@ export async function exportBackup(): Promise<void> {
     });
     const outPath = await writeBackupFile(json);
     if (outPath) {
-      showToast("已导出 JSON 备份文件");
+      showToast(t("toast.json"));
       try {
         await revealPath(outPath);
       } catch {
         // Ignore if revealPath is unavailable headless
       }
     } else {
-      showToast("无法写入备份目录");
+      showToast(t("toast.backupFailed"));
     }
   } catch {
-    showToast("导出 JSON 备份失败");
+    showToast(t("toast.jsonFailed"));
   }
 }
 
@@ -1464,9 +1492,9 @@ export function runAutoTagRules(): number {
   if (res.tagsAdded > 0) {
     _userData.set(res.userData);
     schedulePersist();
-    showToast(`已为 ${res.taggedCount} 条书签自动补充 ${res.tagsAdded} 个标签`);
+    showToast(t("toast.tagged", { count: res.taggedCount, tags: res.tagsAdded }));
   } else {
-    showToast("所有书签均已符合自动标签规则");
+    showToast(t("toast.complete"));
   }
   return res.tagsAdded;
 }
@@ -1481,7 +1509,7 @@ export function mergeDuplicateTitles(
   if (plan.mergedCount > 0) {
     _userData.set(applyMergePlan(current, plan));
     schedulePersist();
-    showToast(`已规范合并 ${plan.mergedCount} 组重复书签标题`);
+    showToast(t("toast.duplicates", { count: plan.mergedCount }));
   }
   return plan.mergedCount;
 }
@@ -1508,7 +1536,7 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
   const summary = plan.summary;
 
   if (summary.totalAffectedItems === 0) {
-    showToast("书签库已经很整洁，暂无待自动整理项");
+    showToast(t("toast.clean"));
     return summary;
   }
 
@@ -1541,15 +1569,15 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
   schedulePersist();
 
   const parts: string[] = [];
-  if (summary.tagsAddedCount > 0) parts.push(`+${summary.tagsAddedCount} 标签`);
+  if (summary.tagsAddedCount > 0) parts.push(t("toast.tags", { count: summary.tagsAddedCount }));
   if (summary.duplicateMergeCount > 0)
-    parts.push(`合并 ${summary.duplicateMergeCount} 组重复`);
+    parts.push(t("toast.groups", { count: summary.duplicateMergeCount }));
   if (summary.titleCleanCount > 0)
-    parts.push(`清洗 ${summary.titleCleanCount} 个标题`);
-  if (summary.staleCount > 0) parts.push(`归档 ${summary.staleCount} 条临时/失效`);
+    parts.push(t("toast.titles", { count: summary.titleCleanCount }));
+  if (summary.staleCount > 0) parts.push(t("toast.archived", { count: summary.staleCount }));
 
   showToast(
-    `✦ 一键整理完成：共优化 ${summary.totalAffectedItems} 条书签（${parts.join(" · ")}）`,
+    t("toast.organized", { count: summary.totalAffectedItems, details: parts.join(" · ") }),
   );
   return summary;
 }
@@ -1567,30 +1595,72 @@ function schedulePersistProviders(): void {
 /**
  * Probes all configured AI provider instances (or a single specified instance) in parallel.
  */
+let currentProbe: Promise<void> | null = null;
+
+function invalidateProvider(id: string): void {
+  _aiProviderStatuses.update((prev) => {
+    const next = { ...prev };
+    delete next[id];
+    return next;
+  });
+}
+
 export async function refreshAiProviders(
   onlyInstanceId?: string,
 ): Promise<Record<string, AiProviderProbeStatus>> {
-  if (untracked(() => _aiProbing())) {
-    return untracked(() => _aiProviderStatuses());
-  }
-  const allInstances = untracked(() => _aiProviderInstances());
-  const targets = onlyInstanceId
-    ? allInstances.filter((i) => i.id === onlyInstanceId)
-    : allInstances;
-  if (targets.length === 0) return untracked(() => _aiProviderStatuses());
+  // Do not drop a login refresh or a newly added account while another probe runs.
+  while (currentProbe) await currentProbe;
+  const all = untracked(() => _aiProviderInstances());
+  const targets = all.filter((i) => !onlyInstanceId || i.id === onlyInstanceId);
+  if (!targets.length) return untracked(() => _aiProviderStatuses());
 
   _aiProbing.set(true);
-  try {
-    const probed = await probeAiProviderInstances(targets);
+  currentProbe = (async () => {
+    const valid = targets.filter((i) => !googleConfigIssue(i, all));
+    const probed = valid.length ? await probeAiProviderInstances(valid) : {};
     const now = Date.now();
+    const latest = untracked(() => _aiProviderInstances());
+    const updates: Record<string, AiProviderProbeStatus> = {};
+    for (const inst of targets) {
+      const live = latest.find((i) => i.id === inst.id);
+      if (!live || live.configDir !== inst.configDir || live.binaryPath !== inst.binaryPath ||
+          live.enabled !== inst.enabled || live.kind !== inst.kind) continue;
+      const hint = googleConfigIssue(live, latest);
+      if (hint) {
+        updates[inst.id] = { instanceId: inst.id, kind: inst.kind, installed: false,
+          ready: false, authStatus: "check_failed", checkedAt: now,
+          get hint() { return googleConfigIssue(live, latest); } };
+      } else if (probed[inst.id]) {
+        updates[inst.id] = probed[inst.id]!;
+      }
+    }
     batch(() => {
-      _aiProviderStatuses.update((prev) => ({ ...prev, ...probed }));
+      _aiProviderStatuses.update((prev) => ({ ...prev, ...updates }));
       _aiProvidersCheckedAt.set(now);
+      const selected = untracked(() => _aiProviderChoice());
+      if (updates[selected]?.kind === "google" && updates[selected]?.ready) _aiError.set(null);
     });
+  })();
+  try {
+    await currentProbe;
     return untracked(() => _aiProviderStatuses());
   } finally {
+    currentProbe = null;
     _aiProbing.set(false);
   }
+}
+
+export async function loginGoogleProvider(id: string): Promise<void> {
+  const all = untracked(() => _aiProviderInstances());
+  const inst = all.find((i) => i.id === id);
+  const path = untracked(() => _aiProviderStatuses())[id]?.path;
+  if (!inst?.enabled || !path || googleConfigIssue(inst, all)) {
+    showToast(t("toast.checkDir"));
+    return;
+  }
+  showToast(await launchGoogleLogin(inst, path)
+    ? t("toast.signIn")
+    : t("toast.terminal"));
 }
 
 export function toggleAiProviderEnabled(id: string, enabled: boolean): void {
@@ -1598,31 +1668,13 @@ export function toggleAiProviderEnabled(id: string, enabled: boolean): void {
     _aiProviderInstances.update((list) =>
       list.map((inst) => (inst.id === id ? { ...inst, enabled } : inst)),
     );
-    _aiProviderStatuses.update((prev) => {
-      const existing = prev[id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [id]: {
-          ...existing,
-          authStatus: enabled
-            ? existing.ready
-              ? existing.kind === "openai-compatible"
-                ? "configured"
-                : "authenticated"
-              : existing.installed
-                ? "unauthenticated"
-                : "not_installed"
-            : "disabled",
-        },
-      };
-    });
+    invalidateProvider(id);
     if (!enabled && untracked(() => _aiProviderChoice()) === id) {
       _aiProviderChoice.set("auto");
     }
   });
   schedulePersistProviders();
-  if (enabled && !untracked(() => _aiProviderStatuses())[id]) {
+  if (enabled) {
     void refreshAiProviders(id);
   }
 }
@@ -1631,6 +1683,7 @@ export function updateAiProviderInstance(
   id: string,
   patch: Partial<AiProviderInstance>,
 ): void {
+  if ("binaryPath" in patch || "configDir" in patch) invalidateProvider(id);
   _aiProviderInstances.update((list) =>
     list.map((inst) => (inst.id === id ? { ...inst, ...patch, id } : inst)),
   );
@@ -1648,7 +1701,7 @@ export function addAiProviderInstance(
     _selectedProviderId.set(created.id);
   });
   schedulePersistProviders();
-  showToast(`已添加模型提供方「${created.displayName}」`);
+  showToast(t("toast.providerAdded", { name: created.displayName }));
   void refreshAiProviders(created.id);
   return created;
 }
@@ -1656,7 +1709,7 @@ export function addAiProviderInstance(
 export function removeAiProviderInstance(id: string): boolean {
   const existing = untracked(() => _aiProviderInstances());
   if (existing.length <= 1) {
-    showToast("至少保留一个模型提供方实例");
+    showToast(t("toast.lastProvider"));
     return false;
   }
   const target = existing.find((i) => i.id === id);
@@ -1677,7 +1730,7 @@ export function removeAiProviderInstance(id: string): boolean {
     }
   });
   schedulePersistProviders();
-  showToast(`已移除提供方「${target.displayName}」`);
+  showToast(t("toast.providerRemoved", { name: target.displayName }));
   return true;
 }
 
@@ -1685,6 +1738,7 @@ export function resetAiProviderInstance(id: string): void {
   const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
   if (!target) return;
   const meta = AI_PROVIDER_KIND_META[target.kind];
+  invalidateProvider(id);
   _aiProviderInstances.update((list) =>
     list.map((inst) =>
       inst.id === id
@@ -1694,6 +1748,9 @@ export function resetAiProviderInstance(id: string): void {
             displayName: inst.builtIn ? meta.defaultName : inst.displayName,
             enabled: inst.enabled,
             builtIn: inst.builtIn,
+            ...(inst.kind === "google" && !inst.builtIn
+              ? { configDir: `~/.zbin-chrom/accounts/${inst.id}-${Date.now()}` }
+              : {}),
             ...(inst.kind === "openai-compatible"
               ? {
                   apiBaseUrl: "http://127.0.0.1:11434/v1",
@@ -1705,16 +1762,16 @@ export function resetAiProviderInstance(id: string): void {
     ),
   );
   schedulePersistProviders();
-  showToast(`已重置「${target.displayName}」为默认配置`);
+  showToast(t("toast.reset", { name: target.displayName }));
   void refreshAiProviders(id);
 }
 
 export async function copyProviderLoginCommand(command: string): Promise<void> {
   try {
     await Clipboard.writeText(command);
-    showToast(`已复制授权命令：${command}`);
+    showToast(t("toast.commandCopied"));
   } catch {
-    showToast("复制授权命令失败");
+    showToast(t("toast.commandFailed"));
   }
 }
 
@@ -1726,17 +1783,24 @@ export async function startAiOrganize(): Promise<void> {
 
   const targetItems = untracked(() => _aiTargetItems());
   if (targetItems.length === 0) {
-    showToast("当前所选范围没有可整理的书签，可切换为「全部书签」");
+    showToast(t("toast.noItems"));
     return;
   }
 
-  const orderedInstances = resolveExecutionOrder(
-    untracked(() => _aiProviderInstances()),
-    untracked(() => _aiProviderStatuses()),
-    untracked(() => _aiProviderChoice()),
-  );
+  const all = untracked(() => _aiProviderInstances());
+  const choice = untracked(() => _aiProviderChoice());
+  const statuses = untracked(() => _aiProviderStatuses());
+  const orderedInstances = resolveExecutionOrder(all, statuses, choice).filter((inst) => {
+    if (inst.kind !== "google") return true;
+    const status = statuses[inst.id];
+    return !googleConfigIssue(inst, all) && (status?.ready || status?.authStatus === "configured");
+  });
+  if (!orderedInstances.length && all.some((i) => i.kind === "google" && i.enabled)) {
+    _aiError.set(statuses[choice]?.hint || "worker.signIn");
+    return;
+  }
   if (orderedInstances.length === 0) {
-    showToast("当前没有已启用的模型提供方，请先前往「设置 → 模型提供方」启用");
+    showToast(t("toast.enable"));
     return;
   }
 
@@ -1746,7 +1810,7 @@ export async function startAiOrganize(): Promise<void> {
     _aiPendingPlan.set(null);
     _aiProgress.set({
       phase: untracked(() => _aiFetchSiteInfo()) ? "fetching" : "analyzing",
-      message: `正在准备使用「${orderedInstances[0]!.displayName}」整理书签…`,
+      get message() { return t("toast.preparing", { name: orderedInstances[0]!.displayName }); },
       done: 0,
       total: targetItems.length,
     });
@@ -1755,10 +1819,20 @@ export async function startAiOrganize(): Promise<void> {
   const handle = startAiBookmarkOrganize({
     items: targetItems,
     currentUserData: untracked(() => _userData()),
-    instruction: untracked(() => _aiInstruction()),
+    instruction: untracked(aiInstruction),
     instances: orderedInstances,
     fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
     onProgress: (p) => _aiProgress.set(p),
+    onGoogleAuthError: (id, hint) => {
+      const original = orderedInstances.find((i) => i.id === id);
+      const live = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+      if (!live?.enabled || live.binaryPath !== original?.binaryPath || live.configDir !== original?.configDir) return;
+      _aiProviderStatuses.update((prev) => ({
+        ...prev,
+        [id]: { ...prev[id], instanceId: id, kind: "google", installed: true, ready: false,
+          identity: undefined, authMethodLabel: undefined, authStatus: "unauthenticated", hint, checkedAt: Date.now() },
+      }));
+    },
     onPartialPlan: (partial) => _aiPendingPlan.set(partial),
   });
   _activeAiHandle = handle;
@@ -1780,18 +1854,18 @@ export async function startAiOrganize(): Promise<void> {
     const secStr =
       plan.elapsedMs > 0 ? ` · ${(plan.elapsedMs / 1000).toFixed(1)}s` : "";
     showToast(
-      `✦ ${provName} 已完成 ${plan.items.length} 条精准归类${secStr}，请确认后一键应用！`,
+      t("toast.preview", { name: provName, count: plan.items.length, time: secStr }),
     );
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     batch(() => {
       _aiRunning.set(false);
       _aiProgress.set(null);
-      if (!msg.includes("已取消")) {
-        _aiError.set(msg);
+      if (msg !== "worker.cancelled") {
+        _aiError.set(err instanceof AiRunError ? err : msg);
       }
     });
-    showToast(msg);
+    showToast(providerText(msg));
   } finally {
     if (_activeAiHandle === handle) {
       _activeAiHandle = null;
@@ -1845,10 +1919,10 @@ export async function applyPendingAiPlan(): Promise<boolean> {
   const provLabel =
     plan.providerDisplayName ||
     (plan.providerUsed === "google"
-      ? "Google 本地账号 (Gemini)"
+      ? t("toast.googleName")
       : plan.providerUsed === "claude"
-        ? "Claude 本地账号"
-        : "Codex 本地账号 (OpenAI)");
+        ? t("toast.claudeName")
+        : t("toast.codexName"));
 
   batch(() => {
     _userData.set(nextData);
@@ -1886,7 +1960,7 @@ export async function applyPendingAiPlan(): Promise<boolean> {
   schedulePersist();
 
   showToast(
-    `✦ 已应用 ${provLabel} 整理方案：${plan.items.length} 条书签已更新标准分类与中文摘要`,
+    t("toast.applied", { name: provLabel, count: plan.items.length }),
   );
   return true;
 }
@@ -1909,7 +1983,7 @@ export function undoLastOrganize(): boolean {
       _lastOrganizeReport.set(null);
     });
     schedulePersist();
-    showToast("↩ 已撤销上次 AI 智能整理，书签库已原样恢复");
+    showToast(t("toast.undoAI"));
     return true;
   }
 
@@ -1924,13 +1998,13 @@ export function undoLastOrganize(): boolean {
     _lastOrganizeReport.set(null);
   });
   schedulePersist();
-  showToast("↩ 已撤销上次自动整理，书签库已原样恢复");
+  showToast(t("toast.undo"));
   return true;
 }
 
 export function importNetscapeHtml(
   html: string,
-  sourceName: string = "导入书签",
+  sourceName: string = t("toast.defaultSource"),
 ): number {
   const sourceId = `chrome:import-${fnv1aHex(sourceName + html.slice(0, 64))}`;
   const parsed = parseNetscapeHtml(
@@ -1939,7 +2013,7 @@ export function importNetscapeHtml(
     untracked(() => _normalizeOptions()),
   );
   if (parsed.bookmarks.length === 0) {
-    showToast("未在 HTML 文件中解析到有效书签");
+    showToast(t("toast.noHtml"));
     return 0;
   }
 
@@ -1976,6 +2050,6 @@ export function importNetscapeHtml(
     }
   });
   schedulePersist();
-  showToast(`已导入 ${parsed.bookmarks.length} 条书签（${sourceName}）`);
+  showToast(t("toast.html", { count: parsed.bookmarks.length, source: sourceName }));
   return parsed.bookmarks.length;
 }

@@ -168,6 +168,10 @@ describe("书签中枢 App E2E", () => {
     await app.waitUntil(() => app.shows("id:provider-row-google-2"), {
       timeout: 5000,
     });
+    expect(app.shows("id:google-login-btn")).toBe(true);
+    expect(app.shows("id:provider-check-btn")).toBe(true);
+    expect(app.shows("id:copy-provider-login-btn")).toBe(true);
+    expect(app.texts().some((t) => t.includes(".zbin-chrom/accounts/google-2-"))).toBe(true);
     await app.clear("id:provider-display-name-input");
     await app.type("id:provider-display-name-input", "google two-zb");
     await app.waitUntil(
@@ -182,6 +186,13 @@ describe("书签中枢 App E2E", () => {
     expect(app.shows("id:organize-provider-btn-google-2")).toBe(true);
     expect(app.texts().some((t) => t.includes("google two-zb"))).toBe(true);
 
+    await app.press("id:organize-provider-btn-google-2");
+    await app.press("id:start-ai-organize-btn");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("查看此 Google 账号的授权状态")), { timeout: 5000 });
+    await app.press("id:provider-status-google-2");
+    await app.waitUntil(() => app.shows("id:google-login-btn"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes(".zbin-chrom/accounts/google-2-"))).toBe(true);
+    await app.press("id:nav-organize-page");
     // Jump straight back to Settings via OrganizePage shortcut & check Sync tab
     await app.press("id:organize-manage-providers-btn");
     await app.waitUntil(() => app.shows("id:settings-providers-section"), {
@@ -238,5 +249,118 @@ describe("书签中枢 App E2E", () => {
       timeout: 5000,
     });
     expect(app.window("main").state()).not.toBeNull();
+  });
+});
+
+describe("方案 16 · 书签库", () => {
+  async function openLibrary(width: number, height: number, locale = "zh-CN") {
+    const app = await open("./App.tsx", { width, height, platform: "macos", locale });
+    await app.waitUntil(() => app.shows("id:load-demo-btn"));
+    expect(app.layout("id:load-demo-btn")?.clipped).toBe(false);
+    await app.press("id:load-demo-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+    return app;
+  }
+
+  test("keeps the rail, source selector, selected row and inspector actions in bounds", async () => {
+    for (const locale of ["zh-CN", "en-US"]) {
+      const app = await openLibrary(860, 520, locale);
+      const box = (id: string) => app.layout("id:" + id)!;
+      for (const [width, height] of [[860, 520], [1200, 760], [1440, 900]]) {
+        await app.setViewport(width, height);
+        const rail = box("navigation-rail");
+        const search = box("search-shell");
+        const bar = box("source-bar");
+        const list = box("bookmark-list");
+        const sheet = box("inspector-panel");
+        const stripe = box("selection-stripe");
+        expect(rail.width).toBe(60);
+        expect(rail.y).toBe(search.y);
+        expect(sheet.y).toBe(search.y);
+        expect(rail.x + rail.width + 10 <= search.x).toBe(true);
+        expect(search.x + search.width + 10 <= sheet.x).toBe(true);
+        expect(search.y + search.height <= bar.y && bar.y + bar.height <= list.y).toBe(true);
+        expect(stripe.x > list.x && stripe.x < list.x + 10).toBe(true);
+        expect(stripe.width).toBe(3);
+        expect(app.viewStyle("id:selection-stripe")?.backgroundColor).toBe("#2f66f6ff");
+        expect(box("inspector-copy-btn").y).toBe(box("inspector-open-btn").y);
+        expect(sheet.y + sheet.height - box("inspector-open-btn").y < 65).toBe(true);
+        for (const id of ["sidebar-brand-logo", "sidebar-brand-logo-image", "nav-all", "nav-settings-page", "source-chip-all",
+          "source-chip-chrome:Profile 1", "source-menu", "sort-bar", "inspector-open-btn", "inspector-copy-btn"]) {
+          const b = box(id);
+          expect([id, b.clipped, b.x + b.width <= width, b.y + b.height <= height]).toEqual([id, false, true, true]);
+        }
+      }
+    }
+  });
+
+  test("combines profile, star and search, then shows the right profile and copies the selected URL", async () => {
+    const app = await openLibrary(1200, 760);
+    await app.press("id:nav-starred");
+    await app.type("id:main-search-input", "site:nsh.dev");
+    await app.press("id:source-chip-chrome:Profile 1");
+    expect(app.texts()).toContain("打开 Chrome·工作");
+    await app.press("id:source-chip-edge:Default");
+    expect(app.value("id:main-search-input")).toBe("site:nsh.dev");
+    expect(app.texts()).toContain("打开 Edge·默认");
+    expect(app.texts()).toContain("2 来源");
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe("https://nsh.dev/docs/project-structure/");
+    await app.press("id:inspector-star");
+    expect(app.shows("id:inspector-open-btn")).toBe(false);
+    await app.press("id:nav-all");
+    expect(app.texts()).toContain("打开 Edge·默认");
+    await app.press("id:source-chip-all");
+    expect(app.texts()).toContain("打开 Chrome·工作");
+    expect(app.value("id:main-search-input")).toBe("site:nsh.dev");
+  });
+
+  test("makes offscreen profiles accessible and resets a disabled source", async () => {
+    const app = await openLibrary(860, 520);
+    await app.press("id:source-menu");
+    await app.press("id:source-option-arc:Default");
+    expect(app.layout("id:source-chip-arc:Default")?.clipped).toBe(false);
+    expect(app.texts()).toContain("打开 Arc·设计");
+    await app.press("id:source-chip-all");
+    expect(app.layout("id:source-chip-chrome:Profile 1")?.clipped).toBe(false);
+    await app.press("id:source-chip-chrome:Profile 1");
+    await app.press("id:nav-sources-page");
+    await app.press("id:source-enabled-chrome:Profile 1");
+    await app.press("id:nav-all");
+    expect(app.shows("id:source-chip-chrome:Profile 1")).toBe(false);
+    expect(app.viewStyle("id:source-chip-all")?.backgroundColor).toBe("#1e293bff");
+    expect(app.shows("id:inspector-open-btn")).toBe(true);
+  });
+
+  test("keeps tag drafts local to a selection and supports clearing an empty combined filter", async () => {
+    const app = await openLibrary(1200, 760);
+    await app.type("id:inspector-tag-input", "draft");
+    await app.press("Native Shell · Project structure");
+    expect(app.value("id:inspector-tag-input")).toBe("");
+    await app.type("id:inspector-tag-input", "临时目录/界面");
+    await app.press("id:inspector-tag-add");
+    expect(app.texts()).toContain("#临时目录/界面");
+    await app.press("#临时目录/界面");
+    expect(app.shows("id:active-tag-banner")).toBe(true);
+    await app.press("id:source-chip-arc:Default");
+    expect(app.shows("id:inspector-open-btn")).toBe(false);
+    await app.press("id:clear-library-filters");
+    expect(app.shows("id:active-tag-banner")).toBe(false);
+    expect(app.shows("id:inspector-open-btn")).toBe(true);
+    expect(app.viewStyle("id:source-chip-all")?.backgroundColor).toBe("#1e293bff");
+  });
+
+  test("scrolls the selection with the keyboard and keeps extra views reachable", async () => {
+    const app = await openLibrary(860, 520, "en-US");
+    for (let i = 0; i < 9; i++) await app.keyboard.press("down");
+    expect(app.layout("id:selection-stripe")?.clipped).toBe(false);
+    await app.press("id:filter-toggle");
+    await app.press("id:nav-dead");
+    expect(app.texts()).toContain("Possibly dead");
+    await app.press("id:nav-all");
+    await app.press("id:nav-inbox");
+    expect(app.shows("id:inspector-open-btn")).toBe(true);
+    await app.press("id:nav-recent");
+    expect(app.shows("id:bookmark-list")).toBe(true);
   });
 });

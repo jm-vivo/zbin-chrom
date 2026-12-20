@@ -7,7 +7,7 @@ export interface TagPillProps {
   label?: string;
   /** Optional numeric badge shown inside the pill (e.g. bookmark count). */
   count?: number;
-  /** `"canvas"` for cream/midnight main surfaces; `"sidebar"` for the deep Prussian blue sidebar. */
+  /** Uses the foreground colors of the surrounding surface. */
   surface?: "canvas" | "sidebar";
   /** `"solid"` fills the pill with full saturated color; `"tinted"` uses vivid border + tinted fill + colored dot. */
   emphasis?: "solid" | "tinted";
@@ -21,8 +21,6 @@ export interface TagPillProps {
 
 /**
  * High-contrast domain-colored tag pill strictly powered by semantic `theme.json` tokens.
- * Ensures tags stay vividly legible across cream parchment, selected accent rows,
- * dark midnight mode, and the deep Prussian blue sidebar.
  */
 export function TagPill(props: TagPillProps) {
   const tone = (): TagTone => resolveTagTone(props.tag);
@@ -37,9 +35,9 @@ export function TagPill(props: TagPillProps) {
       testID={props.testID}
       role={props.onPress ? "button" : undefined}
       onPress={props.onPress}
-      class="flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-0.5 transition-colors"
+      class="max-w-full flex-row items-center gap-1.5 rounded-full border px-2 py-0.5 transition-colors"
       classList={{
-        // === Sidebar surface (deep Prussian blue background) ===
+        // === Sidebar surface ===
         "border-tag-ai-vivid bg-tag-ai-vivid":
           isSidebar() && isSolid() && tone() === "ai",
         "border-tag-dev-vivid bg-tag-dev-vivid":
@@ -74,7 +72,7 @@ export function TagPill(props: TagPillProps) {
         "border-tag-cleanup-vivid/80 bg-tag-cleanup-vivid/20 hover:bg-tag-cleanup-vivid/35":
           isSidebar() && !isSolid() && tone() === "cleanup",
 
-        // === Canvas surface (parchment / dark card / selected rows) ===
+        // === Canvas surface ===
         "border-tag-ai bg-tag-ai":
           !isSidebar() && isSolid() && tone() === "ai",
         "border-tag-dev bg-tag-dev":
@@ -136,7 +134,7 @@ export function TagPill(props: TagPillProps) {
       </If>
 
       <Text
-        class="text-xs font-semibold"
+        class="min-w-0 shrink line-clamp-1 text-xs font-semibold"
         classList={{
           "text-sidebar": isSidebar() && isSolid(),
           "text-tag-foreground": !isSidebar() && isSolid(),

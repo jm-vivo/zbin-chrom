@@ -1,4 +1,5 @@
-import { describe, expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
+import { beforeEach, describe, expect, test } from "nsh/test";
 import { buildLibrary } from "./library";
 import {
   analyzeOrganizePlan,
@@ -29,6 +30,8 @@ const SOURCES: Source[] = [
     enabled: true,
   },
 ];
+
+beforeEach(() => setLocale("zh-CN"));
 
 describe("cleanBookmarkTitle", () => {
   test("strips unread counts, browser/copy suffixes, and humanizes raw URL titles", () => {

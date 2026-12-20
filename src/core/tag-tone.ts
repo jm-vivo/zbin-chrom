@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { fnv1aHex } from "./hash";
 
 export type TagTone =
@@ -138,14 +139,14 @@ const TONE_RULES: readonly { tone: TagTone; keywords: readonly string[] }[] = [
 ];
 
 export const TAG_TONE_LABELS: Record<TagTone, string> = {
-  ai: "AI · 智能",
-  dev: "开发 · 技术",
-  docs: "文档 · 知识",
-  design: "设计 · 视觉",
-  work: "效率 · 协作",
-  read: "阅读 · 笔记",
-  media: "社区 · 影音",
-  cleanup: "待清理 · 警戒",
+  get ai() { return t("topics.ai"); },
+  get dev() { return t("topics.dev"); },
+  get docs() { return t("topics.docs"); },
+  get design() { return t("topics.design"); },
+  get work() { return t("topics.work"); },
+  get read() { return t("topics.read"); },
+  get media() { return t("topics.media"); },
+  get cleanup() { return t("topics.cleanup"); },
 };
 
 /**

@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { parseInjectedPayload, buildInjectedSource } from "./account-bridge";
 import { parseBackupJson } from "./backup";
 import { parseBookmarksJson } from "./chrome-parser";
@@ -19,7 +20,7 @@ function cleanFileLabel(fileName: string): string {
     .replace(/^.*[\\/]/, "")
     .replace(/\.(html?|json)$/i, "")
     .trim();
-  if (!base || base.toLowerCase() === "bookmarks") return "手动导入书签";
+  if (!base || base.toLowerCase() === "bookmarks") return t("importFile.manual");
   return base;
 }
 
@@ -35,7 +36,7 @@ export function detectAndImportFile(
 ): SmartImportResult {
   const trimmed = content.trim();
   if (!trimmed) {
-    throw new Error("文件内容为空");
+    throw new Error(t("importFile.empty"));
   }
 
   const label = cleanFileLabel(fileName);
@@ -73,7 +74,7 @@ export function detectAndImportFile(
           source,
           bookmarks,
           tagsByCanonicalUrl: {},
-          summary: `Chrome 书签文件（${bookmarks.length} 条）`,
+          summary: t("importFile.chrome", { count: bookmarks.length }),
         };
       }
 
@@ -86,7 +87,7 @@ export function detectAndImportFile(
           source: built.source,
           bookmarks: built.bookmarks,
           tagsByCanonicalUrl: {},
-          summary: `账号同步包 ${built.source.account ?? built.source.name}（${built.bookmarks.length} 条）`,
+          summary: t("importFile.account", { name: built.source.account ?? built.source.name, count: built.bookmarks.length }),
         };
       }
 
@@ -99,7 +100,7 @@ export function detectAndImportFile(
           bookmarks: [],
           tagsByCanonicalUrl: {},
           userData: backup.userData,
-          summary: `书签中枢备份（恢复 ${count} 条标签与备注）`,
+          summary: t("importFile.backup", { count }),
         };
       }
     }
@@ -127,11 +128,11 @@ export function detectAndImportFile(
       source,
       bookmarks: parsed.bookmarks,
       tagsByCanonicalUrl: parsed.tagsByCanonicalUrl,
-      summary: `HTML 书签导出（${parsed.bookmarks.length} 条）`,
+      summary: t("importFile.html", { count: parsed.bookmarks.length }),
     };
   }
 
   throw new Error(
-    "无法识别该文件格式，请拖入 Chrome Bookmarks 文件、浏览器导出的 .html 书签或书签中枢 JSON 备份",
+    t("importFile.unknown"),
   );
 }

@@ -1,4 +1,5 @@
-import { describe, expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
+import { beforeEach, describe, expect, test } from "nsh/test";
 import {
   buildTagTree,
   matchesTagGroup,
@@ -22,6 +23,8 @@ function makeItem(id: string, title: string, tags: string[]): LibraryItem {
     dateAdded: 1700000000000,
   };
 }
+
+beforeEach(() => setLocale("zh-CN"));
 
 describe("parseTagPath", () => {
   test("parses 2-level, multi-level, and flat tags cleanly", () => {

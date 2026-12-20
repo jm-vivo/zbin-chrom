@@ -1,5 +1,118 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#083884"/>
-  <rect x="4" y="4" width="56" height="56" rx="10" fill="none" stroke="#F4E8D0" stroke-opacity="0.32" stroke-width="1"/>
-  <path d="M32 10 L35.8 28.2 L54 32 L35.8 35.8 L32 54 L28.2 35.8 L10 32 L28.2 28.2 Z" fill="#F4E8D0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <!-- Smooth macOS squircle mask -->
+    <clipPath id="squircleClip">
+      <rect width="512" height="512" rx="116" ry="116"/>
+    </clipPath>
+
+    <!-- New brand palette: sky azure (#60A5FA) -> signature royal cobalt (#2F66F6) -> deep anchor (#1A42C6) -->
+    <linearGradient id="bgBase" x1="14%" y1="0%" x2="86%" y2="100%">
+      <stop offset="0%" stop-color="#5696FF"/>
+      <stop offset="44%" stop-color="#2F66F6"/>
+      <stop offset="100%" stop-color="#1A42C6"/>
+    </linearGradient>
+
+    <radialGradient id="centerAura" cx="50%" cy="44%" r="54%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.34"/>
+      <stop offset="56%" stop-color="#60A5FA" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#2F66F6" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="topSheen" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="rimStroke" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.58"/>
+      <stop offset="28%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="76%" stop-color="#93C5FD" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Converging multi-browser frosted glass bookmark wings -->
+    <linearGradient id="wingLeft" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.66"/>
+      <stop offset="56%" stop-color="#E2EEFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="wingRight" x1="90%" y1="0%" x2="10%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.66"/>
+      <stop offset="56%" stop-color="#E2EEFF" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#93C5FD" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <!-- Sculpted pure-white hero bookmark -->
+    <linearGradient id="bookmarkFill" x1="22%" y1="0%" x2="78%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="62%" stop-color="#F7FAFF"/>
+      <stop offset="100%" stop-color="#DCEAFF"/>
+    </linearGradient>
+
+    <!-- Jewel-like central cobalt hub medallion -->
+    <linearGradient id="hubDisc" x1="18%" y1="6%" x2="82%" y2="94%">
+      <stop offset="0%" stop-color="#5A9AFF"/>
+      <stop offset="46%" stop-color="#2F66F6"/>
+      <stop offset="100%" stop-color="#1A40C2"/>
+    </linearGradient>
+
+    <linearGradient id="hubRim" x1="50%" y1="0%" x2="50%" y2="100%">
+      <stop offset="0%" stop-color="#BFDBFE" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#93C5FD" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0.26"/>
+    </linearGradient>
+
+    <filter id="wingShadow" x="-25%" y="-15%" width="150%" height="145%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0E2574" flood-opacity="0.24"/>
+    </filter>
+
+    <filter id="heroShadow" x="-25%" y="-15%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#0D2474" flood-opacity="0.38"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#0D2474" flood-opacity="0.20"/>
+    </filter>
+
+    <filter id="medallionShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#1E40AF" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#squircleClip)">
+    <rect width="512" height="512" fill="url(#bgBase)"/>
+    <rect width="512" height="512" fill="url(#centerAura)"/>
+    <rect width="512" height="260" fill="url(#topSheen)"/>
+
+    <!-- Inner specular glass bezel -->
+    <rect x="3" y="3" width="506" height="506" rx="113" ry="113" fill="none" stroke="url(#rimStroke)" stroke-width="3"/>
+
+    <!-- Left & Right Fanned Frosted Glass Bookmarks (Multi-Source Convergence, cleanly tucked behind hero) -->
+    <g filter="url(#wingShadow)">
+      <g transform="rotate(-21 256 350)">
+        <rect x="164" y="114" width="184" height="218" rx="28" ry="28"
+              fill="url(#wingLeft)" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="2.5"/>
+      </g>
+      <g transform="rotate(21 256 350)">
+        <rect x="164" y="114" width="184" height="218" rx="28" ry="28"
+              fill="url(#wingRight)" stroke="#FFFFFF" stroke-opacity="0.48" stroke-width="2.5"/>
+      </g>
+    </g>
+
+    <!-- Front Hero Bookmark Ribbon -->
+    <g filter="url(#heroShadow)">
+      <path d="M 180,86 H 332 C 352,86 366,100 366,120 V 408 C 366,421 352,428 341,420 L 264,358 C 259,354 253,354 248,358 L 171,420 C 160,428 146,421 146,408 V 120 C 146,100 160,86 180,86 Z"
+            fill="url(#bookmarkFill)"/>
+      <path d="M 180,88.5 H 332 C 350.5,88.5 363.5,101.5 363.5,120 V 408 C 363.5,418.8 351.8,424.5 343,417.8 L 265.2,355.5 C 259.6,351 252.4,351 246.8,355.5 L 169,417.8 C 160.2,424.5 148.5,418.8 148.5,408 V 120 C 148.5,101.5 161.5,88.5 180,88.5 Z"
+            fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-opacity="0.95"/>
+    </g>
+
+    <!-- Recessed Ice Halo + Central Cobalt Hub Medallion + Luminous White 4-Point Compass Star -->
+    <circle cx="256" cy="222" r="70" fill="#E8F0FE"/>
+    <g filter="url(#medallionShadow)">
+      <circle cx="256" cy="222" r="60" fill="url(#hubDisc)"/>
+      <circle cx="256" cy="222" r="58.5" fill="none" stroke="url(#hubRim)" stroke-width="2.2"/>
+    </g>
+    <!-- Crisp gleaming white 4-point compass hub star -->
+    <path d="M 256,174 C 261,203 275,217 304,222 C 275,227 261,241 256,270 C 251,241 237,227 208,222 C 237,217 251,203 256,174 Z"
+          fill="#FFFFFF"/>
+  </g>
 </svg>

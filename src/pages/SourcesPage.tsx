@@ -28,9 +28,9 @@ import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
 
 function originBadgeLabel(origin?: SourceOrigin): string {
-  if (origin === "extension") return "✦ 联网实时同步";
-  if (origin === "imported") return "文件导入";
-  return "本机直读";
+  if (origin === "extension") return t("sources.live");
+  if (origin === "imported") return t("sources.file");
+  return t("sources.local");
 }
 
 function originBadgeVariant(
@@ -43,26 +43,25 @@ function originBadgeVariant(
 
 export function SourcesPage() {
   return (
-    <View testID="sources-page" class="flex-1 bg-background">
+    <View testID="sources-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row items-center justify-between border-b border-border bg-card px-5 py-4">
+      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
         <View class="gap-1">
           <View class="flex-row items-center gap-2.5">
-            <Text class="font-(family-name:--font-serif) text-lg font-semibold text-foreground">
-              多账号一键同步 · {t("nav.manageSources")}
+            <Text class="text-lg font-semibold text-foreground">
+              {t("sources.heading", { section: t("nav.manageSources") })}
             </Text>
             <Badge
               label={
                 bridgeStatus() === "running"
-                  ? `● 本地同步桥已就绪 :${bridgePort()}`
-                  : "○ 本地同步桥待启动"
+                  ? t("sources.ready", { port: bridgePort() })
+                  : t("sources.waiting")
               }
               variant={bridgeStatus() === "running" ? "accent" : "default"}
             />
           </View>
-          <View class="h-px w-6 bg-primary/50" />
-          <Text class="text-xs italic text-muted-foreground">
-            汇总本机所有 Chrome / Edge / Brave / Arc 登录的 Google 账号书签（只读聚合，不改动原书签）
+          <Text class="text-xs text-muted-foreground">
+            {t("sources.description")}
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
@@ -88,7 +87,7 @@ export function SourcesPage() {
           <Button
             size="sm"
             variant="ghost"
-            label="返回书签"
+            label={t("actions.back")}
             onPress={() => setActivePage("library")}
           />
         </View>
@@ -102,12 +101,12 @@ export function SourcesPage() {
         >
           <View class="flex-row items-start justify-between gap-3">
             <View class="flex-1 gap-1">
-              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                ONE-CLICK MULTI-ACCOUNT SYNC · 小白 3 步一键注入所有 Google 账号
+              <Text class="text-xs font-semibold text-primary">
+                {t("sources.guide")}
               </Text>
               <View class="h-px w-6 bg-primary/55" />
               <Text class="text-xs leading-5 text-muted-foreground">
-                免配置系统权限：在每个登录了不同 Google 账号的 Chrome / Edge / Brave / Arc 窗口安装一次配套插件，点一下「一键注入」即可把全部联网书签自动汇总到此处，后续新增或修改书签还会自动同步。
+                {t("sources.guideHint")}
               </Text>
             </View>
           </View>
@@ -115,28 +114,28 @@ export function SourcesPage() {
           <View class="flex-row flex-wrap gap-2.5">
             <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
               <Text class="font-mono text-xs font-semibold text-primary">
-                STEP 01 · 打开插件文件夹
+                {t("sources.folderStep")}
               </Text>
               <Text class="text-xs leading-5 text-muted-foreground">
-                点击下方蓝色按钮，自动生成「chrome-extension」文件夹并打开，同时复制扩展安装页地址。
+                {t("sources.folderHint")}
               </Text>
             </View>
 
             <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
               <Text class="font-mono text-xs font-semibold text-primary">
-                STEP 02 · 拖进浏览器安装
+                {t("sources.installStep")}
               </Text>
               <Text class="text-xs leading-5 text-muted-foreground">
-                在浏览器地址栏按 ⌘V 粘贴 chrome://extensions 回车，打开右上角「开发者模式」，把文件夹直接拖进页面即可。
+                {t("sources.installHint")}
               </Text>
             </View>
 
             <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
               <Text class="font-mono text-xs font-semibold text-primary">
-                STEP 03 · 按账号一键注入
+                {t("sources.syncStep")}
               </Text>
               <Text class="text-xs leading-5 text-muted-foreground">
-                切换到每个 Google 账号窗口，点击右上角蓝晒 ✦ 图标 →「一键注入当前账号书签」，2 秒内自动出现在下方列表。
+                {t("sources.syncHint")}
               </Text>
             </View>
           </View>
@@ -146,7 +145,7 @@ export function SourcesPage() {
               testID="sources-install-ext-btn"
               size="sm"
               variant="primary"
-              label="✦ ① 打开同步插件文件夹（并复制安装地址） →"
+              label={t("sources.openFolder")}
               onPress={() => {
                 void prepareExtensionInstall();
               }}
@@ -155,7 +154,7 @@ export function SourcesPage() {
               testID="sources-copy-ext-url-btn"
               size="sm"
               variant="secondary"
-              label="复制 chrome://extensions"
+              label={t("sources.copyUrl")}
               onPress={() => {
                 void copyExtensionsUrl();
               }}
@@ -164,7 +163,7 @@ export function SourcesPage() {
               testID="sources-pick-file-btn"
               size="sm"
               variant="secondary"
-              label="选择 / 拖入书签文件（Bookmarks / HTML）"
+              label={t("sources.import")}
               onPress={() => {
                 void pickAndImportFiles();
               }}
@@ -173,7 +172,7 @@ export function SourcesPage() {
               testID="sources-open-privacy-btn"
               size="sm"
               variant="ghost"
-              label="开启 macOS 完全磁盘访问权限（直读本机）"
+              label={t("sources.diskAccess")}
               onPress={() => {
                 void openSystemPrivacySettings();
               }}
@@ -187,14 +186,14 @@ export function SourcesPage() {
                 class="rounded-(--radius) border border-border bg-background px-3 py-2"
               >
                 <Text class="font-mono text-xs text-muted-foreground">
-                  插件文件夹路径：{dir()}
+                  {t("sources.path", { path: dir() })}
                 </Text>
               </View>
             )}
           </If>
 
-          <Text class="text-xs italic text-muted-foreground">
-            快捷提示：也可以直接把浏览器导出的 .html 书签文件、Chrome 的 Bookmarks 文件或 JSON 备份拖进应用窗口任意位置，自动识别并导入。
+          <Text class="text-xs text-muted-foreground">
+            {t("sources.drop")}
           </Text>
         </View>
 
@@ -202,12 +201,12 @@ export function SourcesPage() {
         <If when={isDemoMode()}>
           <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-warning/45 bg-card px-4 py-3">
             <Text class="text-xs text-foreground">
-              当前处于演示数据模式。点击浏览器插件「一键注入」或导入文件后会自动切回真实书签库。
+              {t("sources.demo")}
             </Text>
             <Button
               size="sm"
               variant="secondary"
-              label="切回真实同步来源"
+              label={t("sources.exitDemo")}
               onPress={() => {
                 void syncAll({ forceReal: true });
               }}
@@ -219,12 +218,12 @@ export function SourcesPage() {
         <If when={discoveryErrors().length > 0}>
           <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card px-4 py-2.5">
             <Text class="flex-1 text-xs text-muted-foreground">
-              本机自动扫描有 {discoveryErrors().length} 个浏览器目录受 macOS 隐私保护拦截（EPERM）。使用上方「同步插件一键注入」无需授予磁盘权限；若希望直读本机目录，请点击右侧授权。
+              {t("sources.blocked", { count: discoveryErrors().length })}
             </Text>
             <Button
               size="sm"
               variant="ghost"
-              label="打开系统设置 →"
+              label={t("sources.openSettings")}
               onPress={() => {
                 void openSystemPrivacySettings();
               }}
@@ -236,8 +235,8 @@ export function SourcesPage() {
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between">
             <View class="gap-1">
-              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-primary">
-                CONNECTED ACCOUNTS · 已接入的浏览器与 Google 账号（{sources().length}）
+              <Text class="text-xs font-semibold text-primary">
+                {t("sources.connected", { count: sources().length })}
               </Text>
               <View class="h-px w-5 bg-primary/45" />
             </View>
@@ -248,11 +247,11 @@ export function SourcesPage() {
             else={
               <View class="items-center justify-center gap-2 rounded-(--radius) border border-border bg-card p-8">
                 <Text class="text-base text-primary/55">✦</Text>
-                <Text class="font-(family-name:--font-serif) text-sm font-medium text-foreground">
-                  尚未接入浏览器账号
+                <Text class="text-sm font-medium text-foreground">
+                  {t("sources.empty")}
                 </Text>
-                <Text class="text-xs italic text-muted-foreground">
-                  点击上方「① 打开同步插件文件夹」即可 30 秒接入全部 Google 账号，或拖入导出的 .html 书签文件
+                <Text class="text-xs text-muted-foreground">
+                  {t("sources.emptyHint")}
                 </Text>
               </View>
             }
@@ -285,7 +284,7 @@ export function SourcesPage() {
                             <SourceDot browser={src().browser} size="md" />
                             <View class="min-w-0 flex-1 gap-1">
                               <View class="flex-row flex-wrap items-center gap-2">
-                                <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
+                                <Text class="text-sm font-semibold text-foreground">
                                   {src().channel ?? meta().label} · {src().name}
                                 </Text>
                                 <Badge
@@ -293,7 +292,7 @@ export function SourcesPage() {
                                   variant={originBadgeVariant(src().origin)}
                                 />
                               </View>
-                              <Text class="line-clamp-1 text-xs italic text-muted-foreground">
+                              <Text class="line-clamp-1 text-xs text-muted-foreground">
                                 {src().account
                                   ? `${src().account} | ${src().profileDir}`
                                   : src().profileDir}
@@ -303,9 +302,10 @@ export function SourcesPage() {
 
                           <View class="flex-row items-center gap-3">
                             <Text class="font-mono text-xs font-semibold text-foreground">
-                              {count()} 条
+                              {t("status.total", { count: count() })}
                             </Text>
                             <Switch
+                              testID={`source-enabled-${src().id}`}
                               checked={src().enabled}
                               onChange={() => toggleSource(src().id)}
                               trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
@@ -315,7 +315,7 @@ export function SourcesPage() {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                label="移除"
+                                label={t("actions.remove")}
                                 onPress={() => {
                                   void removeSavedSource(src().id);
                                 }}
@@ -328,10 +328,10 @@ export function SourcesPage() {
                           <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">
                             {src().bookmarksPath}
                           </Text>
-                          <Text class="shrink-0 text-xs italic text-muted-foreground">
+                          <Text class="shrink-0 text-xs text-muted-foreground">
                             {src().lastSyncedAt
-                              ? `同步于 ${formatRelativeTime(src().lastSyncedAt!)}`
-                              : "未同步"}
+                              ? t("sources.synced", { time: formatRelativeTime(src().lastSyncedAt!) })
+                              : t("status.neverSynced")}
                           </Text>
                         </View>
                       </View>

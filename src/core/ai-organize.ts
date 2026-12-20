@@ -1,3 +1,4 @@
+import { t } from "nsh/i18n";
 import { fnv1aHex } from "./hash";
 import { cleanBookmarkTitle } from "./organizer";
 import type { LibraryItem, UserData, UserItemMeta } from "./types";
@@ -71,7 +72,7 @@ export interface AiOrganizePlan {
   fetchedSiteCount: number;
   cachedHitCount: number;
   elapsedMs: number;
-  fallbackNotice?: string;
+  fallbackNotice?: () => string;
   userDataPatch: UserData;
   previousUserData: UserData;
   createdIds: string[];
@@ -86,31 +87,27 @@ export interface AiOrganizePreset {
 export const AI_ORGANIZE_PRESETS: readonly AiOrganizePreset[] = [
   {
     id: "standard-2level",
-    label: "标准二级分类 + 中文摘要（推荐）",
-    instruction:
-      "按专业二级分类整理（如 开发/前端框架、AI/大模型工具、设计/UI灵感、效率/文档协作、云原生/运维、学习/技术文档、社区/技术资讯），禁用「其他/杂项/网站」；补 2~3 个精准标签与 15 字内中文用途摘要。",
+    get label() { return t("templates.standard"); },
+    get instruction() { return t("templates.standardText"); },
   },
   {
     id: "work-life",
-    label: "工作研发 / 学习 / 设计 / 效率 / 生活",
-    instruction:
-      "按「工作研发、个人学习、设计参考、效率工具、休闲阅读」五大域加精准二级子类整理，补充简短中文用途说明。",
+    get label() { return t("templates.work"); },
+    get instruction() { return t("templates.workText"); },
   },
   {
     id: "tech-stack",
-    label: "按技术栈精细打标",
-    instruction:
-      "按具体技术栈与场景分类（如 前端/React、底层/Rust、后端/Go、AI/Agent、云原生/运维、设计/系统），提取精准技术标签并说明参考价值。",
+    get label() { return t("templates.tech"); },
+    get instruction() { return t("templates.techText"); },
   },
   {
     id: "minimal-clean",
-    label: "极简 8 大类 · 强力精简",
-    instruction:
-      "全库收敛在 8 个以内的标准二级分类，给出简明精准的标签与 12 字内中文描述。",
+    get label() { return t("templates.minimal"); },
+    get instruction() { return t("templates.minimalText"); },
   },
 ];
 
-export const DEFAULT_AI_INSTRUCTION = AI_ORGANIZE_PRESETS[0]!.instruction;
+const defaultInstruction = () => AI_ORGANIZE_PRESETS[0]!.instruction;
 
 /** Multi-topic portals where each bookmark URL must be classified individually. */
 const MULTI_TOPIC_HOSTS = new Set([
@@ -158,7 +155,7 @@ function clip(text: string | undefined, max: number): string {
 }
 
 export function instructionHash(instruction: string): string {
-  return fnv1aHex((instruction.trim() || DEFAULT_AI_INSTRUCTION).toLowerCase());
+  return fnv1aHex((instruction.trim() || defaultInstruction()).toLowerCase());
 }
 
 /**
@@ -233,7 +230,7 @@ export function buildAiOrganizePrompt(
   instruction: string,
   prebuiltUnits?: readonly AiPromptUnit[],
 ): string {
-  const goal = instruction.trim() || DEFAULT_AI_INSTRUCTION;
+  const goal = instruction.trim() || defaultInstruction();
   const units =
     prebuiltUnits ?? buildCompactPromptUnits(items, siteMetaByCanonical);
 
@@ -315,7 +312,7 @@ export function parseAiOrganizeResponse(
   allowedIds?: ReadonlySet<string>,
 ): AiItemSuggestion[] {
   const body = unwrapEnvelope(rawText);
-  if (!body) throw new Error("AI 模型返回为空");
+  if (!body) throw new Error(t("run.noOutput"));
 
   const results: AiItemSuggestion[] = [];
   const seen = new Set<string>();
@@ -387,7 +384,7 @@ export function parseAiOrganizeResponse(
   }
 
   if (results.length === 0) {
-    throw new Error("无法从 AI 输出中解析分类结果");
+    throw new Error(t("run.parse"));
   }
   return results;
 }
@@ -451,7 +448,7 @@ export function buildAiOrganizePlan(params: {
   currentUserData: UserData;
   cachedHitCount?: number;
   elapsedMs?: number;
-  fallbackNotice?: string;
+  fallbackNotice?: () => string;
 }): AiOrganizePlan {
   const itemMap = new Map(params.items.map((i) => [i.id, i]));
   const diffItems: AiOrganizeDiffItem[] = [];

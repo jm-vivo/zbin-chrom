@@ -1,16 +1,21 @@
-import { describe, expect, test } from "nsh/test";
+import { setLocale } from "nsh/i18n";
+import { beforeEach, describe, expect, test } from "nsh/test";
 import {
   buildLoginCommand,
   createDefaultProviderInstances,
   createProviderInstance,
   formatCheckedAgo,
+  googleConfigIssue,
   formatProviderRowSubtitle,
   maskIdentity,
   normalizeSemver,
+  providerText,
   resolveExecutionOrder,
   sanitizeProviderInstances,
   type AiProviderProbeStatus,
 } from "./ai-providers";
+
+beforeEach(() => setLocale("zh-CN"));
 
 describe("ai-providers core registry", () => {
   test("creates starter instances and adds multi-account instances with unique IDs", () => {
@@ -21,6 +26,9 @@ describe("ai-providers core registry", () => {
     expect(g2.id).toBe("google-2");
     expect(g2.displayName).toBe("google one-jm");
     expect(g2.builtIn).toBe(false);
+    expect(g2.configDir).toContain("~/.zbin-chrom/accounts/google-2-");
+    expect(googleConfigIssue(g2, [...defaults, g2])).toBe(undefined);
+    expect(googleConfigIssue({ ...g2, configDir: undefined }, defaults)).toContain("独立目录");
 
     const g3 = createProviderInstance("google", [...defaults, g2]);
     expect(g3.id).toBe("google-3");
@@ -134,6 +142,33 @@ describe("ai-providers core registry", () => {
       enabled: true,
       configDir: "~/.gemini-two",
     };
-    expect(buildLoginCommand(inst)).toBe('GEMINI_CLI_HOME="~/.gemini-two" gemini');
+    expect(buildLoginCommand(inst)).toContain(`GEMINI_CLI_HOME="$HOME"/'.gemini-two'`);
+    expect(buildLoginCommand(inst, "/Applications/Some Tool/gemini")).toContain("'/Applications/Some Tool/gemini'");
+    expect(buildLoginCommand({ ...inst, configDir: "relative" })).toBe(undefined);
+    expect(buildLoginCommand({ ...inst, binaryPath: "-i" })).toBe(undefined);
+    expect(buildLoginCommand({ ...inst, configDir: "~/a'b$(echo bad)" })).toContain("'a'\\''b$(echo bad)'");
   });
+
+  test("distinguishes Google probe failures from missing login and never reroutes a disabled account", () => {
+    const list = createDefaultProviderInstances();
+    const google = list[2]!;
+    const status: AiProviderProbeStatus = { instanceId: google.id, kind: "google",
+      ready: false, installed: true, checkedAt: 0, authStatus: "check_failed" };
+    expect(formatProviderRowSubtitle(google, status)).toContain("检测失败");
+    expect(formatProviderRowSubtitle(google, { ...status, authStatus: "configured" })).toContain("待验证");
+    expect(resolveExecutionOrder(list, {}, "google-9")).toEqual([]);
+    google.enabled = false;
+    expect(resolveExecutionOrder(list, {}, "google")).toEqual([]);
+  });
+});
+
+test("Issue #12: cached provider diagnostics follow the active language", () => {
+  const code = "worker.expired";
+  setLocale("en");
+  expect(providerText(code)).toContain("Google sign-in");
+  expect(formatCheckedAgo(1, 120001)).toBe("Checked 2 min ago");
+  expect(providerText("ChatGPT Pro")).toBe("ChatGPT Pro");
+  setLocale("zh-CN");
+  expect(providerText(code)).toContain("Google 授权");
+  expect(formatCheckedAgo(1, 120001)).toBe("检查于 2 分钟前");
 });
