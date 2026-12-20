@@ -66,6 +66,16 @@ import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { loadDemoDataset } from "./core/sample-data";
 import { createIndex, search } from "./core/search";
 import { detectAndImportFile } from "./core/smart-import";
+import type { TagTone } from "./core/tag-tone";
+import {
+  buildTagTree,
+  matchesTagGroup,
+  matchesTagToneGroup,
+  renameTagGroupInUserData,
+  renameTagInUserData,
+  type TagTree,
+  type TagTreeSortMode,
+} from "./core/tag-tree";
 import type {
   ActiveView,
   DiscoveryError,
@@ -102,6 +112,7 @@ const _quickQuery = signal<string>("");
 const _activeView = signal<ActiveView>("all");
 const _activePage = signal<AppPage>("library");
 const _sortBy = signal<SortField>("dateAdded");
+const _tagTreeSort = signal<TagTreeSortMode>("count");
 const _selectedId = signal<string | null>(null);
 const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
@@ -260,6 +271,14 @@ export function activePage(): AppPage {
 
 export function sortBy(): SortField {
   return _sortBy();
+}
+
+export function tagTreeSort(): TagTreeSortMode {
+  return _tagTreeSort();
+}
+
+export function setTagTreeSort(mode: TagTreeSortMode): void {
+  _tagTreeSort.set(mode);
 }
 
 export function selectedId(): string | null {
@@ -427,10 +446,19 @@ export function viewCounts(): ViewCounts {
   return _viewCounts();
 }
 
+const _tagTree = computed<TagTree>(() =>
+  buildTagTree(_items(), _tagTreeSort()),
+);
+
+export function tagTree(): TagTree {
+  return _tagTree();
+}
+
 function matchesActiveView(
   item: LibraryItem,
   view: ActiveView,
   cutoff: number,
+  explicitPrimaryKeys: ReadonlySet<string>,
 ): boolean {
   if (view === "all") return true;
   if (view === "starred") return item.starred;
@@ -446,6 +474,14 @@ function matchesActiveView(
     const tag = view.slice("tag:".length).toLowerCase();
     return item.tags.some((t) => t.toLowerCase() === tag);
   }
+  if (view.startsWith("tag-group:")) {
+    const primary = view.slice("tag-group:".length);
+    return matchesTagGroup(item.tags, primary);
+  }
+  if (view.startsWith("tag-tone:")) {
+    const tone = view.slice("tag-tone:".length) as TagTone;
+    return matchesTagToneGroup(item.tags, tone, explicitPrimaryKeys);
+  }
   return true;
 }
 
@@ -457,7 +493,10 @@ const _results = computed<SearchHit[]>(() => {
   });
   const view = _activeView();
   const cutoff = (_lastSyncedAt() ?? Date.now()) - RECENT_DAYS_MS;
-  const filtered = rawHits.filter((h) => matchesActiveView(h.item, view, cutoff));
+  const explicitPrimaryKeys = _tagTree().explicitPrimaryKeys;
+  const filtered = rawHits.filter((h) =>
+    matchesActiveView(h.item, view, cutoff, explicitPrimaryKeys),
+  );
 
   if (parsed.terms.length === 0) {
     const field = _sortBy();
@@ -733,13 +772,75 @@ export function deleteTagGlobal(rawTag: string): number {
   });
 
   if (touched > 0) {
-    if (untracked(() => _activeView()) === `tag:${rawTag}`) {
+    const currView = untracked(() => _activeView());
+    if (
+      currView.startsWith("tag:") &&
+      currView.slice("tag:".length).toLowerCase() === target
+    ) {
       _activeView.set("all");
     }
     schedulePersist();
     showToast(`已从 ${touched} 条书签中移除标签 #${rawTag}`);
   }
   return touched;
+}
+
+/**
+ * Renames, categorizes (e.g. `ChatGPT` -> `AI/ChatGPT`), or merges a tag globally across all bookmarks.
+ */
+export function renameTagGlobal(oldTag: string, newTag: string): number {
+  const allItems = untracked(() => _items());
+  const prevData = untracked(() => _userData());
+  const res = renameTagInUserData(allItems, prevData, oldTag, newTag);
+  if (res.touched === 0) return 0;
+
+  batch(() => {
+    _userData.set(res.nextUserData);
+    const currView = untracked(() => _activeView());
+    if (
+      currView.startsWith("tag:") &&
+      currView.slice("tag:".length).toLowerCase() === oldTag.trim().toLowerCase()
+    ) {
+      _activeView.set(`tag:${res.normalizedNewTag}`);
+    }
+  });
+  schedulePersist();
+  showToast(
+    res.merged
+      ? `已将 #${oldTag} 合并至 #${res.normalizedNewTag}（更新 ${res.touched} 条书签）`
+      : `已将 #${oldTag} 重命名为 #${res.normalizedNewTag}（更新 ${res.touched} 条书签）`,
+  );
+  return res.touched;
+}
+
+/**
+ * Renames an entire 1st-level directory (`oldPrimary` -> `newPrimary`) across all matching bookmarks.
+ */
+export function renameTagGroupGlobal(
+  oldPrimary: string,
+  newPrimary: string,
+): number {
+  const allItems = untracked(() => _items());
+  const prevData = untracked(() => _userData());
+  const res = renameTagGroupInUserData(allItems, prevData, oldPrimary, newPrimary);
+  if (res.touched === 0) return 0;
+
+  batch(() => {
+    _userData.set(res.nextUserData);
+    const currView = untracked(() => _activeView());
+    if (
+      currView.startsWith("tag-group:") &&
+      currView.slice("tag-group:".length).toLowerCase() ===
+        oldPrimary.trim().toLowerCase()
+    ) {
+      _activeView.set(`tag-group:${res.normalizedPrimary}`);
+    }
+  });
+  schedulePersist();
+  showToast(
+    `已将一级目录「${oldPrimary}」更名为「${res.normalizedPrimary}」（更新 ${res.touched} 条书签）`,
+  );
+  return res.touched;
 }
 
 export function setNote(id: string, note: string): void {

@@ -14,7 +14,6 @@ import {
   viewCounts,
 } from "../store";
 import { SourceDot } from "../ui/SourceDot";
-import { TagPill } from "../ui/TagPill";
 
 interface SmartViewDef {
   id: SmartView;
@@ -80,6 +79,16 @@ export function Sidebar() {
   const selectedTreeId = () => {
     const v = activeView();
     return activePage() === "library" && v.startsWith("source:") ? v : null;
+  };
+
+  const isTagFilterInLibrary = () => {
+    const v = activeView();
+    return (
+      activePage() === "library" &&
+      (v.startsWith("tag:") ||
+        v.startsWith("tag-group:") ||
+        v.startsWith("tag-tone:"))
+    );
   };
 
   const topPadding = () => Math.max(titleBar().height, 40);
@@ -218,6 +227,55 @@ export function Sidebar() {
               </Text>
             </If>
           </View>
+
+          {/* Compact All Tags / Directory Manager entry (replaces flat sidebar tag wall) */}
+          <View
+            testID="nav-tags-page"
+            role="button"
+            onPress={() => setActivePage("tags")}
+            class="mt-1 flex-row items-center justify-between rounded-(--radius) border px-2 py-1.5 transition-colors"
+            classList={{
+              "border-sidebar-primary bg-sidebar-primary":
+                activePage() === "tags",
+              "border-sidebar-primary/65 bg-sidebar-accent":
+                activePage() !== "tags" && isTagFilterInLibrary(),
+              "border-sidebar-foreground/25 bg-sidebar-accent/35 hover:bg-sidebar-accent":
+                activePage() !== "tags" && !isTagFilterInLibrary(),
+            }}
+          >
+            <View class="flex-row items-center gap-2">
+              <Text
+                class="w-4 text-center text-xs font-semibold"
+                classList={{
+                  "text-sidebar-primary-foreground": activePage() === "tags",
+                  "text-sidebar-primary": activePage() !== "tags",
+                }}
+              >
+                #
+              </Text>
+              <Text
+                class="text-sm font-semibold"
+                classList={{
+                  "text-sidebar-primary-foreground": activePage() === "tags",
+                  "text-sidebar-foreground": activePage() !== "tags",
+                }}
+              >
+                全部标签
+              </Text>
+            </View>
+            <Text
+              class="font-mono text-xs font-semibold"
+              classList={{
+                "text-sidebar-primary-foreground": activePage() === "tags",
+                "text-sidebar-primary":
+                  activePage() !== "tags" && isTagFilterInLibrary(),
+                "text-sidebar-foreground/75":
+                  activePage() !== "tags" && !isTagFilterInLibrary(),
+              }}
+            >
+              {viewCounts().byTag.length}
+            </Text>
+          </View>
         </View>
 
         {/* Sources tree */}
@@ -310,65 +368,6 @@ export function Sidebar() {
                 );
               }}
             />
-          </If>
-        </View>
-
-        {/* Tags */}
-        <View class="gap-2">
-          <View class="flex-row items-end justify-between px-1.5">
-            <View class="gap-1">
-              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-sidebar-foreground/85">
-                {t("nav.tags")}
-              </Text>
-              <View class="h-px w-5 bg-sidebar-foreground/55" />
-            </View>
-            <View
-              testID="nav-tags-page"
-              role="button"
-              onPress={() => setActivePage("tags")}
-              class="rounded-(--radius) px-1.5 py-0.5 transition-colors"
-              classList={{
-                "bg-sidebar-primary": activePage() === "tags",
-                "hover:bg-sidebar-accent": activePage() !== "tags",
-              }}
-            >
-              <Text
-                class="text-xs font-medium"
-                classList={{
-                  "text-sidebar-primary-foreground": activePage() === "tags",
-                  "text-sidebar-primary/95": activePage() !== "tags",
-                }}
-              >
-                全部标签 →
-              </Text>
-            </View>
-          </View>
-          <If
-            when={viewCounts().byTag.length > 0}
-            else={
-              <Text class="px-1.5 py-1 text-xs italic text-sidebar-foreground/60">
-                暂无标签
-              </Text>
-            }
-          >
-            <View class="flex-row flex-wrap gap-1.5 px-1">
-              <Each of={viewCounts().byTag}>
-                {(entry) => {
-                  const tagView = () => `tag:${entry().tag}` as const;
-                  const active = () =>
-                    activePage() === "library" && activeView() === tagView();
-                  return (
-                    <TagPill
-                      tag={entry().tag}
-                      count={entry().count}
-                      surface="sidebar"
-                      active={active()}
-                      onPress={() => setActiveView(tagView())}
-                    />
-                  );
-                }}
-              </Each>
-            </View>
           </If>
         </View>
       </Scroll>

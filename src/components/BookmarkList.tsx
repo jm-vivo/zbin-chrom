@@ -1,5 +1,6 @@
 import { List, Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { TAG_TONE_LABELS, type TagTone } from "../core/tag-tone";
 import type { SortField } from "../core/types";
 import {
   activeView,
@@ -42,9 +43,33 @@ const SYNTAX_CHIPS: readonly { label: string; snippet: string }[] = [
 export function BookmarkList() {
   const showPermissionBanner = () =>
     sources().length === 0 && discoveryErrors().length > 0;
-  const activeTag = () => {
+  const activeTagFilter = () => {
     const v = activeView();
-    return v.startsWith("tag:") ? v.slice("tag:".length) : null;
+    if (v.startsWith("tag:")) {
+      const tag = v.slice("tag:".length);
+      return {
+        heading: "✦ 标签筛选",
+        toneKey: tag,
+        label: undefined as string | undefined,
+      };
+    }
+    if (v.startsWith("tag-group:")) {
+      const primary = v.slice("tag-group:".length);
+      return {
+        heading: "✦ 一级目录",
+        toneKey: primary,
+        label: `${primary} / 全部子分类`,
+      };
+    }
+    if (v.startsWith("tag-tone:")) {
+      const tone = v.slice("tag-tone:".length) as TagTone;
+      return {
+        heading: "✦ 领域目录",
+        toneKey: tone,
+        label: `${TAG_TONE_LABELS[tone] ?? tone} · 独立标签`,
+      };
+    }
+    return null;
   };
 
   const appendChip = (snippet: string) => {
@@ -143,19 +168,20 @@ export function BookmarkList() {
         </View>
       </View>
 
-      {/* Active Tag Highlight Banner */}
-      <If when={activeTag()}>
-        {(tag) => (
+      {/* Active Tag / Directory Highlight Banner */}
+      <If when={activeTagFilter()}>
+        {(filter) => (
           <View
             testID="active-tag-banner"
             class="flex-row items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5"
           >
             <View class="flex-row items-center gap-2">
               <Text class="font-(family-name:--font-serif) text-xs font-semibold text-muted-foreground">
-                ✦ 标签筛选
+                {filter().heading}
               </Text>
               <TagPill
-                tag={tag()}
+                tag={filter().toneKey}
+                label={filter().label}
                 count={results().length}
                 emphasis="solid"
               />
@@ -164,7 +190,7 @@ export function BookmarkList() {
               <Button
                 size="sm"
                 variant="secondary"
-                label="标签总览"
+                label="标签目录"
                 onPress={() => setActivePage("tags")}
               />
               <Button

@@ -59,16 +59,50 @@ describe("书签中枢 App E2E", () => {
       { timeout: 5000 },
     );
 
-    // Test dedicated TagsPage overview & clicking a tag pill to show active-tag-banner
+    // Test dedicated TagsPage 1st/2nd-level directory tree (Issues #8 & #9)
+    // Sidebar has compact `nav-tags-page` entry and no cluttered flat tag pill list
+    expect(app.shows("id:nav-tags-page")).toBe(true);
     await app.press("id:nav-tags-page");
     await app.waitUntil(() => app.shows("id:tags-page"), { timeout: 5000 });
-    expect(app.texts().some((t) => t.includes("标签与分类色彩总览"))).toBe(
+    expect(app.texts().some((t) => t.includes("标签目录与分类管理"))).toBe(
       true,
     );
-    await app.press("id:tag-pill-dev");
+    expect(app.shows("id:tags-directory-tree")).toBe(true);
+    expect(app.shows("id:tags-directory-detail")).toBe(true);
+
+    // Switch sort order between name & count without error
+    await app.press("id:tags-sort-name");
+    await app.press("id:tags-sort-count");
+
+    // Rename/categorize a flat tag into a 1st/2nd-level directory and verify tree hierarchy + 1st-level group filter
+    await app.press("id:tag-edit-btn-dev");
+    await app.waitUntil(() => app.shows("id:tag-rename-input-dev"), {
+      timeout: 5000,
+    });
+    await app.clear("id:tag-rename-input-dev");
+    await app.type("id:tag-rename-input-dev", "开发/核心工程");
+    await app.press("id:tag-rename-save-dev");
+    await app.waitUntil(() => app.shows("id:tag-dir-cat:开发"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:tag-tree-child-开发/核心工程")).toBe(true);
+
+    // Click 1st-level directory aggregated bookmark filter -> shows active-tag-banner for 一级目录
+    await app.press("id:overview-view-group-cat:开发");
     await app.waitUntil(() => app.shows("id:active-tag-banner"), {
       timeout: 5000,
     });
+    expect(app.texts().some((t) => t.includes("一级目录"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("开发 / 全部子分类"))).toBe(true);
+
+    // Return to TagsPage and test clicking a single tag pill
+    await app.press("id:nav-tags-page");
+    await app.waitUntil(() => app.shows("id:tags-page"), { timeout: 5000 });
+    await app.press("id:tag-pill-docs");
+    await app.waitUntil(() => app.shows("id:active-tag-banner"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("标签筛选"))).toBe(true);
 
     // Test One-Click Automated Organize & Undo flow (+ AI NL workspace rendered)
     await app.press("id:nav-organize-page");

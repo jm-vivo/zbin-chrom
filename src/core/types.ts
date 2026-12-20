@@ -121,4 +121,9 @@ export type SmartView =
   | "dup"
   | "dead";
 
-export type ActiveView = SmartView | `source:${string}` | `tag:${string}`;
+export type ActiveView =
+  | SmartView
+  | `source:${string}`
+  | `tag:${string}`
+  | `tag-group:${string}`
+  | `tag-tone:${string}`;
