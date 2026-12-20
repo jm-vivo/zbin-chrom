@@ -8,6 +8,7 @@ import {
 } from "../core/account-bridge";
 import { getBrowserMeta } from "../core/browsers";
 import type { Source, SourceOrigin } from "../core/types";
+import { launchCapability } from "../core/launcher";
 import {
   bridgePort,
   bridgeStatus,
@@ -73,6 +74,14 @@ function sourceSubtitle(src: Source): string {
       : `${src.profileDir} · ${t("sources.legacyHint")}`;
   }
   return src.account ? `${src.account} | ${src.profileDir}` : src.profileDir;
+}
+
+function launchCapabilityBadgeLabel(
+  cap: ReturnType<typeof launchCapability>,
+): string {
+  if (cap === "profile") return t("sources.capProfile");
+  if (cap === "browser") return t("sources.capBrowser");
+  return t("sources.capDefault");
 }
 
 export function SourcesPage() {
@@ -420,6 +429,10 @@ export function SourcesPage() {
                                     variant="warning"
                                   />
                                 </If>
+                                <Badge
+                                  label={launchCapabilityBadgeLabel(launchCapability(src()))}
+                                  variant={launchCapability(src()) === "profile" ? "accent" : "warning"}
+                                />
                               </View>
                               <Text class="line-clamp-1 text-xs text-muted-foreground">
                                 {sourceSubtitle(src())}

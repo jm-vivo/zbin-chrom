@@ -3,6 +3,7 @@ import type { BrowserKind } from "./types";
 export interface BrowserChannel {
   channelId: string;
   label: string;
+  macAppName?: string;
   dirs: {
     macos: string | null;
     windows: string | null;
@@ -40,6 +41,7 @@ export const BROWSERS: readonly BrowserMeta[] = [
       {
         channelId: "beta",
         label: "Chrome Beta",
+        macAppName: "Google Chrome Beta",
         dirs: {
           macos: "Library/Application Support/Google/Chrome Beta",
           windows: "AppData/Local/Google/Chrome Beta/User Data",
@@ -49,6 +51,7 @@ export const BROWSERS: readonly BrowserMeta[] = [
       {
         channelId: "canary",
         label: "Chrome Canary",
+        macAppName: "Google Chrome Canary",
         dirs: {
           macos: "Library/Application Support/Google/Chrome Canary",
           windows: "AppData/Local/Google/Chrome SxS/User Data",
@@ -129,6 +132,17 @@ export function getBrowserMeta(kind: BrowserKind): BrowserMeta {
     throw new Error(`Unknown browser kind: ${kind}`);
   }
   return meta;
+}
+
+export function getBrowserAppName(kind: BrowserKind, channel?: string): string {
+  const meta = getBrowserMeta(kind);
+  if (channel && meta.extraChannels) {
+    const matched = meta.extraChannels.find(
+      (ch) => ch.label === channel || ch.channelId === channel,
+    );
+    if (matched?.macAppName) return matched.macAppName;
+  }
+  return meta.macAppName;
 }
 
 export function normalizePlatform(

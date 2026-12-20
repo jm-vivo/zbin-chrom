@@ -3,6 +3,7 @@ import { Text, token, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BookmarkList } from "../components/BookmarkList";
 import { Inspector } from "../components/Inspector";
+import { LaunchDialog } from "../components/LaunchDialog";
 import { Sidebar } from "../components/Sidebar";
 import { StatusBar } from "../components/StatusBar";
 import {
@@ -92,6 +93,8 @@ export function LibraryPage() {
           </View>
         )}
       </If>
+
+      <LaunchDialog surface="main" />
     </View>
   );
 }
