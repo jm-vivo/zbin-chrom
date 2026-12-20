@@ -1,14 +1,16 @@
+import { Storage } from "nsh";
 import fs from "fs/promises";
 import { join } from "path";
 import process from "process";
 import type { ChildProcess } from "process";
-import { fnv1aHex, fnv1aUtf8Hex } from "./hash";
+import { fnv1aHex, fnv1aUtf8Hex, sha256Hex } from "./hash";
 import type {
   BrowserKind,
   RawBookmark,
   Source,
   SourceIdentityKind,
 } from "./types";
+import { pruneSnapshots } from "./sync-diff";
 
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = 49271;
@@ -465,10 +467,8 @@ function resolveInjectedDir(dataDirOverride?: string | null): string | null {
   return join(base, "injected");
 }
 
-function resolveImportedDir(dataDirOverride?: string | null): string | null {
-  const base = dataDirOverride ?? process.dataDir;
-  if (!base || !base.trim()) return null;
-  return join(base, "imported");
+function importedStorageKey(sourceId: string): string {
+  return sha256Hex(sourceId).slice(0, 24);
 }
 
 function resolveLegacyBackupDir(injectedDir: string): string {
@@ -904,32 +904,129 @@ export async function removeInjectedAccount(
   return removed;
 }
 
+export interface ImportedFsLike {
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<unknown>;
+  writeFile(path: string, data: string): Promise<void>;
+  readFile(path: string, encoding: "utf8"): Promise<string>;
+  readdir(path: string): Promise<string[]>;
+  exists(path: string): Promise<boolean>;
+  unlink(path: string): Promise<void>;
+}
+
+const DEFAULT_IMPORTED_FS: ImportedFsLike = {
+  mkdir: (p, opts) => fs.mkdir(p, opts),
+  writeFile: (p, data) => fs.writeFile(p, data),
+  readFile: (p, encoding) => fs.readFile(p, encoding),
+  readdir: (p) => fs.readdir(p),
+  exists: (p) => fs.exists(p),
+  unlink: (p) => fs.unlink(p),
+};
+
+// Hosts without an application directory still need durable snapshots. Storage
+// rejects writes over quota, so a failed recovery write blocks replacement.
+const STORAGE_FS: ImportedFsLike = {
+  mkdir: async () => {},
+  writeFile: (key, data) => Storage.setItem(key, data),
+  readFile: async (key) => {
+    const data = await Storage.getItem(key);
+    if (data === null) throw new Error("Missing import snapshot");
+    return data;
+  },
+  readdir: async (dir) => (await Storage.keys())
+    .filter((key) => key.startsWith(dir + "/"))
+    .map((key) => key.slice(dir.length + 1)),
+  exists: async (key) => key.endsWith(".json")
+    ? (await Storage.getItem(key)) !== null
+    : true,
+  unlink: (key) => Storage.removeItem(key),
+};
+
+function importStorage(
+  folder: "imported" | "imported-recovery",
+  override?: string | null,
+  fsOverride?: ImportedFsLike,
+) {
+  const base = override ?? process.dataDir;
+  return {
+    dir: join(base || "bookmark-hub", folder),
+    fsImpl: fsOverride ?? (base ? DEFAULT_IMPORTED_FS : STORAGE_FS),
+  };
+}
+
 interface PersistedImportedFile {
   schemaVersion: 1;
   source: Source;
   bookmarks: RawBookmark[];
 }
 
+export interface ImportRecoveryPoint {
+  id: string;
+  schemaVersion: 1;
+  createdAt: number;
+  reason: "replace-imported-source";
+  replacedSource: Source;
+  replacedBookmarks: RawBookmark[];
+  replacementSourceId: string;
+  replacementSourceName: string;
+  addedCount: number;
+  removedCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+}
+
+const MAX_IMPORT_RECOVERY_POINTS = 20;
+
+async function fileMatchesSourceId(
+  filePath: string,
+  sourceId: string,
+  fsImpl: ImportedFsLike,
+): Promise<boolean> {
+  try {
+    const text = await fsImpl.readFile(filePath, "utf8");
+    const parsed = JSON.parse(text) as Partial<PersistedImportedFile>;
+    return Boolean(parsed?.source && parsed.source.id === sourceId);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Persists a user-imported bookmark file (`origin: "imported"`) into `${dataDir}/imported/`
- * so manually picked or dropped bookmarks survive app restarts.
+ * using a collision-free SHA-256 filename key derived from `source.id`.
  */
 export async function saveImportedSource(
   source: Source,
   bookmarks: RawBookmark[],
   dataDirOverride?: string | null,
+  fsOverride?: ImportedFsLike,
 ): Promise<string | null> {
-  const dir = resolveImportedDir(dataDirOverride);
-  if (!dir) return null;
-  await fs.mkdir(dir, { recursive: true });
-  const key = fnv1aHex(source.id);
+  const { dir, fsImpl } = importStorage("imported", dataDirOverride, fsOverride);
+  await fsImpl.mkdir(dir, { recursive: true });
+  const key = importedStorageKey(source.id);
   const filePath = join(dir, `${key}.json`);
   const payload: PersistedImportedFile = {
     schemaVersion: 1,
     source: { ...source, origin: "imported" },
     bookmarks,
   };
-  await fs.writeFile(filePath, JSON.stringify(payload));
+  await fsImpl.writeFile(filePath, JSON.stringify(payload));
+
+  // Clean up any legacy 32-bit FNV-1a snapshot for the exact same sourceId to avoid duplicates on reload.
+  const legacyKey = fnv1aHex(source.id);
+  if (legacyKey !== key) {
+    const legacyPath = join(dir, `${legacyKey}.json`);
+    try {
+      if (
+        (await fsImpl.exists(legacyPath)) &&
+        (await fileMatchesSourceId(legacyPath, source.id, fsImpl))
+      ) {
+        await fsImpl.unlink(legacyPath);
+      }
+    } catch {
+      // Ignore cleanup failures
+    }
+  }
+
   return filePath;
 }
 
@@ -938,26 +1035,28 @@ export async function saveImportedSource(
  */
 export async function loadImportedSources(
   dataDirOverride?: string | null,
+  fsOverride?: ImportedFsLike,
 ): Promise<{ sources: Source[]; rawBookmarks: RawBookmark[] }> {
-  const dir = resolveImportedDir(dataDirOverride);
-  if (!dir) return { sources: [], rawBookmarks: [] };
+  const { dir, fsImpl } = importStorage("imported", dataDirOverride, fsOverride);
 
   let files: string[];
   try {
-    if (!(await fs.exists(dir))) return { sources: [], rawBookmarks: [] };
-    files = (await fs.readdir(dir))
+    if (!(await fsImpl.exists(dir))) return { sources: [], rawBookmarks: [] };
+    files = (await fsImpl.readdir(dir))
       .filter((f) => f.endsWith(".json"))
       .sort();
   } catch {
     return { sources: [], rawBookmarks: [] };
   }
 
-  const sources: Source[] = [];
-  const rawBookmarks: RawBookmark[] = [];
+  const byId = new Map<
+    string,
+    { source: Source; bookmarks: RawBookmark[] }
+  >();
 
   for (const file of files) {
     try {
-      const text = await fs.readFile(join(dir, file), "utf8");
+      const text = await fsImpl.readFile(join(dir, file), "utf8");
       const parsed = JSON.parse(text) as Partial<PersistedImportedFile>;
       if (
         parsed &&
@@ -965,31 +1064,206 @@ export async function loadImportedSources(
         typeof parsed.source.id === "string" &&
         Array.isArray(parsed.bookmarks)
       ) {
-        sources.push({ ...parsed.source, origin: "imported" });
-        rawBookmarks.push(...parsed.bookmarks);
+        const nextSource: Source = { ...parsed.source, origin: "imported" };
+        const existing = byId.get(nextSource.id);
+        if (
+          !existing ||
+          (nextSource.lastSyncedAt ?? 0) >= (existing.source.lastSyncedAt ?? 0)
+        ) {
+          byId.set(nextSource.id, {
+            source: nextSource,
+            bookmarks: parsed.bookmarks,
+          });
+        }
       }
     } catch {
       // Skip malformed imported snapshots
     }
   }
 
+  const sources: Source[] = [];
+  const rawBookmarks: RawBookmark[] = [];
+  for (const entry of byId.values()) {
+    sources.push(entry.source);
+    rawBookmarks.push(...entry.bookmarks);
+  }
+
   return { sources, rawBookmarks };
 }
 
 /**
- * Deletes a persisted imported source file matching `sourceId`.
+ * Deletes a persisted imported source file matching `sourceId` (supports both SHA-256 and legacy FNV-1a filenames).
  */
 export async function removeImportedSource(
   sourceId: string,
   dataDirOverride?: string | null,
+  fsOverride?: ImportedFsLike,
 ): Promise<boolean> {
-  const dir = resolveImportedDir(dataDirOverride);
-  if (!dir) return false;
-  const key = fnv1aHex(sourceId);
+  const { dir, fsImpl } = importStorage("imported", dataDirOverride, fsOverride);
+  let removed = false;
+
+  const candidatePaths = [
+    join(dir, `${importedStorageKey(sourceId)}.json`),
+    join(dir, `${fnv1aHex(sourceId)}.json`),
+  ];
+
+  for (const filePath of candidatePaths) {
+    try {
+      if (
+        (await fsImpl.exists(filePath)) &&
+        (await fileMatchesSourceId(filePath, sourceId, fsImpl))
+      ) {
+        await fsImpl.unlink(filePath);
+        removed = true;
+      }
+    } catch {
+      // Ignore unlink error
+    }
+  }
+
+  if (removed) return true;
+
+  // Fallback scan in case a persisted file used another filename convention.
   try {
-    const filePath = join(dir, `${key}.json`);
-    if (await fs.exists(filePath)) {
-      await fs.unlink(filePath);
+    if (!(await fsImpl.exists(dir))) return false;
+    const files = (await fsImpl.readdir(dir)).filter((f) => f.endsWith(".json"));
+    for (const file of files) {
+      const fullPath = join(dir, file);
+      if (await fileMatchesSourceId(fullPath, sourceId, fsImpl)) {
+        await fsImpl.unlink(fullPath);
+        removed = true;
+      }
+    }
+  } catch {
+    // Ignore scan failure
+  }
+
+  return removed;
+}
+
+function sanitizeRecoveryId(id: string): string {
+  const clean = id.replace(/[^a-z0-9_-]+/gi, "");
+  return clean || sha256Hex(id).slice(0, 16);
+}
+
+/**
+ * Persists a recovery snapshot before replacing an existing imported source,
+ * and prunes older snapshots beyond `maxKeep`.
+ */
+export async function saveImportRecoveryPoint(
+  point: ImportRecoveryPoint,
+  dataDirOverride?: string | null,
+  maxKeep: number = MAX_IMPORT_RECOVERY_POINTS,
+  fsOverride?: ImportedFsLike,
+): Promise<string | null> {
+  const { dir, fsImpl } = importStorage("imported-recovery", dataDirOverride, fsOverride);
+  await fsImpl.mkdir(dir, { recursive: true });
+  const safeId = sanitizeRecoveryId(point.id);
+  const filePath = join(dir, `${safeId}.json`);
+  const payload: ImportRecoveryPoint = {
+    ...point,
+    id: safeId,
+    schemaVersion: 1,
+    replacedSource: { ...point.replacedSource, origin: "imported" },
+  };
+  await fsImpl.writeFile(filePath, JSON.stringify(payload));
+
+  // Prune older snapshots beyond maxKeep using pruneSnapshots.
+  try {
+    const all = await loadImportRecoveryPoints(dataDirOverride, fsImpl);
+    const keepIds = new Set(pruneSnapshots(all, maxKeep).map((p) => p.id));
+    for (const existing of all) {
+      if (!keepIds.has(existing.id)) {
+        const stalePath = join(dir, `${sanitizeRecoveryId(existing.id)}.json`);
+        if (await fsImpl.exists(stalePath)) {
+          await fsImpl.unlink(stalePath);
+        }
+      }
+    }
+  } catch {
+    // Pruning is best-effort; never fail the saved recovery point
+  }
+
+  return filePath;
+}
+
+/**
+ * Loads all saved import recovery points sorted newest-first.
+ */
+export async function loadImportRecoveryPoints(
+  dataDirOverride?: string | null,
+  fsOverride?: ImportedFsLike,
+): Promise<ImportRecoveryPoint[]> {
+  const { dir, fsImpl } = importStorage("imported-recovery", dataDirOverride, fsOverride);
+
+  let files: string[];
+  try {
+    if (!(await fsImpl.exists(dir))) return [];
+    files = (await fsImpl.readdir(dir))
+      .filter((f) => f.endsWith(".json"))
+      .sort();
+  } catch {
+    return [];
+  }
+
+  const points: ImportRecoveryPoint[] = [];
+  for (const file of files) {
+    try {
+      const text = await fsImpl.readFile(join(dir, file), "utf8");
+      const parsed = JSON.parse(text) as Partial<ImportRecoveryPoint>;
+      if (
+        parsed &&
+        typeof parsed.id === "string" &&
+        typeof parsed.createdAt === "number" &&
+        parsed.replacedSource &&
+        typeof parsed.replacedSource.id === "string" &&
+        Array.isArray(parsed.replacedBookmarks)
+      ) {
+        points.push({
+          id: parsed.id,
+          schemaVersion: 1,
+          createdAt: parsed.createdAt,
+          reason: "replace-imported-source",
+          replacedSource: { ...parsed.replacedSource, origin: "imported" },
+          replacedBookmarks: parsed.replacedBookmarks,
+          replacementSourceId:
+            typeof parsed.replacementSourceId === "string"
+              ? parsed.replacementSourceId
+              : "",
+          replacementSourceName:
+            typeof parsed.replacementSourceName === "string"
+              ? parsed.replacementSourceName
+              : parsed.replacedSource.name,
+          addedCount: typeof parsed.addedCount === "number" ? parsed.addedCount : 0,
+          removedCount:
+            typeof parsed.removedCount === "number" ? parsed.removedCount : 0,
+          updatedCount:
+            typeof parsed.updatedCount === "number" ? parsed.updatedCount : 0,
+          unchangedCount:
+            typeof parsed.unchangedCount === "number" ? parsed.unchangedCount : 0,
+        });
+      }
+    } catch {
+      // Skip malformed recovery snapshots
+    }
+  }
+
+  return points.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/**
+ * Deletes a persisted import recovery point by id.
+ */
+export async function removeImportRecoveryPoint(
+  id: string,
+  dataDirOverride?: string | null,
+  fsOverride?: ImportedFsLike,
+): Promise<boolean> {
+  const { dir, fsImpl } = importStorage("imported-recovery", dataDirOverride, fsOverride);
+  const filePath = join(dir, `${sanitizeRecoveryId(id)}.json`);
+  try {
+    if (await fsImpl.exists(filePath)) {
+      await fsImpl.unlink(filePath);
       return true;
     }
   } catch {

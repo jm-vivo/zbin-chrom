@@ -3,6 +3,10 @@ import { Text, token, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BookmarkList } from "../components/BookmarkList";
 import { ExportDialog } from "../components/ExportDialog";
+import {
+  ImportConflictDialog,
+  ImportReportOverlay,
+} from "../components/ImportConflictModal";
 import { Inspector } from "../components/Inspector";
 import { LaunchDialog } from "../components/LaunchDialog";
 import { Sidebar } from "../components/Sidebar";
@@ -81,6 +85,8 @@ export function LibraryPage() {
       </If>
 
       <ExportDialog />
+      <ImportConflictDialog />
+      <ImportReportOverlay />
 
       <If when={toastMessage()}>
         {(msg) => (

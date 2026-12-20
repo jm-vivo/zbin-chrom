@@ -255,7 +255,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
         "Google Chrome",
         "--args",
         "--profile-directory=Default",
-        "https://github.com/longbridge/nsh",
+        "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme",
       ],
     });
 
@@ -296,7 +296,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
         "Google Chrome",
         "--args",
         "--profile-directory=Default",
-        "https://github.com/longbridge/nsh",
+        "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme",
       ],
     });
     expect(spy.defaultOpens).toEqual([]);

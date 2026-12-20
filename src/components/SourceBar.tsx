@@ -63,8 +63,8 @@ export function SourceBar() {
     const firstPass = enabled.map((source, index) => {
       const name = names[index]!;
       const shared = names.indexOf(name) !== names.lastIndexOf(name);
-      if (!shared) return { source, label: name };
       const shortId = formatShortProfileId(source.profileId);
+      if (!shared && (!shortId || source.account)) return { source, label: name };
       const detail =
         source.account?.split("@")[0] ||
         (shortId ? `#${shortId}` : source.profileDir);

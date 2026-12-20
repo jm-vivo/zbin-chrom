@@ -2,9 +2,16 @@ import { t } from "nsh/i18n";
 import { parseInjectedPayload, buildInjectedSource } from "./account-bridge";
 import { parseBackupJson } from "./backup";
 import { parseBookmarksJson } from "./chrome-parser";
-import { fnv1aHex } from "./hash";
+import { normalizeImportContent, sha256Hex } from "./hash";
 import { parseNetscapeHtml } from "./html-importer";
 import type { NormalizeOptions, RawBookmark, Source, UserData } from "./types";
+
+export interface SmartImportMeta {
+  /** Full local file path or folder-relative path when known (e.g. from drag-and-drop). */
+  filePath?: string;
+  /** Optional explicit sourceId override (e.g. when updating an existing source). */
+  sourceIdOverride?: string;
+}
 
 export interface SmartImportResult {
   kind: "chrome-bookmarks" | "netscape-html" | "json-backup" | "account-inject";
@@ -13,33 +20,81 @@ export interface SmartImportResult {
   tagsByCanonicalUrl: Record<string, string[]>;
   userData?: UserData;
   summary: string;
+  /** Full-content SHA-256 hex digest of normalized file text. */
+  contentHash: string;
+  /** Base filename without directory segments (e.g. "bookmarks.html"). */
+  fileName: string;
+  /** Original file path or relative path when available. */
+  filePath?: string;
+  /** Immediate parent folder name extracted from filePath when available. */
+  parentDir?: string;
 }
 
-function cleanFileLabel(fileName: string): string {
-  const base = fileName
-    .replace(/^.*[\\/]/, "")
+export function extractBaseFileName(rawName: string): string {
+  const cleaned = rawName.trim().replace(/[\\/]+$/, "");
+  const base = cleaned.replace(/^.*[\\/]/, "").trim();
+  return base || "Bookmarks";
+}
+
+export function extractParentDir(filePath?: string): string | undefined {
+  if (!filePath) return undefined;
+  const normalized = filePath
+    .trim()
+    .replace(/^imported:\/\//i, "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
+  const segments = normalized.split("/").filter((s) => s.length > 0);
+  if (segments.length < 2) return undefined;
+  const parent = segments[segments.length - 2]?.trim();
+  if (!parent || /^[a-zA-Z]:$/.test(parent) || parent === "." || parent === "..") {
+    return undefined;
+  }
+  return parent;
+}
+
+export function cleanFileLabel(fileName: string): string {
+  const base = extractBaseFileName(fileName)
     .replace(/\.(html?|json)$/i, "")
     .trim();
   if (!base || base.toLowerCase() === "bookmarks") return t("importFile.manual");
   return base;
 }
 
+function buildImportedBookmarksPath(baseFileName: string, resolvedPath?: string): string {
+  if (resolvedPath) {
+    return resolvedPath.startsWith("imported://")
+      ? resolvedPath
+      : `imported://${resolvedPath}`;
+  }
+  return `imported://${baseFileName}`;
+}
+
 /**
  * Automatically detects the format of a user-picked or dropped bookmark file
  * (Chrome Bookmarks JSON, Netscape HTML export, 书签中枢 JSON Backup, or Injected Account JSON)
- * and converts it into unified Source + RawBookmark records with zero manual configuration.
+ * and converts it into unified Source + RawBookmark records with full-content hashing.
  */
 export function detectAndImportFile(
   fileName: string,
   content: string,
   normalizeOpts?: Partial<NormalizeOptions>,
+  meta?: SmartImportMeta,
 ): SmartImportResult {
-  const trimmed = content.trim();
+  const trimmed = normalizeImportContent(content);
   if (!trimmed) {
     throw new Error(t("importFile.empty"));
   }
 
-  const label = cleanFileLabel(fileName);
+  const resolvedPath =
+    meta?.filePath?.trim() ||
+    (/[\\/]/.test(fileName) ? fileName.trim() : undefined);
+  const baseFileName = extractBaseFileName(resolvedPath ?? fileName);
+  const parentDir = extractParentDir(resolvedPath);
+  const label = cleanFileLabel(baseFileName);
+  const contentHash = sha256Hex(trimmed);
+  const shortHash = contentHash.slice(0, 16);
+  const bookmarksPath = buildImportedBookmarksPath(baseFileName, resolvedPath);
+  const profileDir = parentDir ? `${parentDir}/${baseFileName}` : label;
   const now = Date.now();
 
   // 1. JSON formats (Chrome Bookmarks / Backup / Injected Account)
@@ -57,17 +112,20 @@ export function detectAndImportFile(
     if (probe) {
       // 1a. Chrome Bookmarks JSON (`roots` present)
       if (probe.roots && typeof probe.roots === "object") {
-        const sourceId = `imported:chrome-${fnv1aHex(fileName + trimmed.slice(0, 128))}`;
+        const sourceId = meta?.sourceIdOverride ?? `imported:chrome-${shortHash}`;
         const bookmarks = parseBookmarksJson(trimmed, sourceId);
         const source: Source = {
           id: sourceId,
           browser: "chrome",
-          profileDir: label,
+          profileDir,
           name: label,
           origin: "imported",
-          bookmarksPath: `imported://${fileName}`,
+          bookmarksPath,
           enabled: true,
           lastSyncedAt: now,
+          contentHash,
+          importFileName: baseFileName,
+          importFilePath: resolvedPath,
         };
         return {
           kind: "chrome-bookmarks",
@@ -75,6 +133,10 @@ export function detectAndImportFile(
           bookmarks,
           tagsByCanonicalUrl: {},
           summary: t("importFile.chrome", { count: bookmarks.length }),
+          contentHash,
+          fileName: baseFileName,
+          filePath: resolvedPath,
+          parentDir,
         };
       }
 
@@ -82,12 +144,22 @@ export function detectAndImportFile(
       if (Array.isArray(probe.bookmarks)) {
         const payload = parseInjectedPayload(trimmed);
         const built = buildInjectedSource(payload);
+        const source: Source = {
+          ...built.source,
+          contentHash,
+          importFileName: baseFileName,
+          importFilePath: resolvedPath,
+        };
         return {
           kind: "account-inject",
-          source: built.source,
+          source,
           bookmarks: built.bookmarks,
           tagsByCanonicalUrl: {},
-          summary: t("importFile.account", { name: built.source.account ?? built.source.name, count: built.bookmarks.length }),
+          summary: t("importFile.account", { name: source.account ?? source.name, count: built.bookmarks.length }),
+          contentHash,
+          fileName: baseFileName,
+          filePath: resolvedPath,
+          parentDir,
         };
       }
 
@@ -101,6 +173,10 @@ export function detectAndImportFile(
           tagsByCanonicalUrl: {},
           userData: backup.userData,
           summary: t("importFile.backup", { count }),
+          contentHash,
+          fileName: baseFileName,
+          filePath: resolvedPath,
+          parentDir,
         };
       }
     }
@@ -111,17 +187,20 @@ export function detectAndImportFile(
     /<a\s+[^>]*href=/i.test(trimmed) ||
     /NETSCAPE-Bookmark-file/i.test(trimmed)
   ) {
-    const sourceId = `imported:html-${fnv1aHex(fileName + trimmed.slice(0, 128))}`;
+    const sourceId = meta?.sourceIdOverride ?? `imported:html-${shortHash}`;
     const parsed = parseNetscapeHtml(trimmed, sourceId, normalizeOpts);
     const source: Source = {
       id: sourceId,
       browser: "chrome",
-      profileDir: label,
+      profileDir,
       name: label,
       origin: "imported",
-      bookmarksPath: `imported://${fileName}`,
+      bookmarksPath,
       enabled: true,
       lastSyncedAt: now,
+      contentHash,
+      importFileName: baseFileName,
+      importFilePath: resolvedPath,
     };
     return {
       kind: "netscape-html",
@@ -129,6 +208,10 @@ export function detectAndImportFile(
       bookmarks: parsed.bookmarks,
       tagsByCanonicalUrl: parsed.tagsByCanonicalUrl,
       summary: t("importFile.html", { count: parsed.bookmarks.length }),
+      contentHash,
+      fileName: baseFileName,
+      filePath: resolvedPath,
+      parentDir,
     };
   }
 

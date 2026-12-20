@@ -5,9 +5,11 @@ import { setLocale, t } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
   BRIDGE_PORT,
+  loadImportRecoveryPoints,
   loadImportedSources,
   loadInjectedAccounts,
   readInjectedSignature,
+  removeImportRecoveryPoint,
   removeImportedSource,
   removeInjectedAccount,
   resolveLegacyMigrationReview,
@@ -15,6 +17,8 @@ import {
   startLocalBridge,
   stopLocalBridge,
   type LegacyMigrationReview,
+  saveImportRecoveryPoint,
+  type ImportRecoveryPoint,
 } from "./core/account-bridge";
 import {
   applyAiOrganizePlan,
@@ -44,7 +48,7 @@ import {
   type AiRunHandle,
   type AiRunProgress,
 } from "./core/ai-runner";
-import { BackupParseError, exportBackupJson, mergeUserData } from "./core/backup";
+import { exportBackupJson, mergeUserData } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
@@ -63,8 +67,20 @@ import {
   type ExportScopeMode,
 } from "./core/exporter";
 import { materializeExtensionBundle } from "./core/extension-bundle";
-import { fnv1aHex } from "./core/hash";
+import { fnv1aHex, normalizeImportContent, sha256Hex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
+import {
+  buildImportBatchReport,
+  computeImportReplacePreview,
+  materializeIndependentSource,
+  materializeReplacementSource,
+  planImportEntries,
+  type ImportBatchReport,
+  type ImportEntryInput,
+  type ImportFileReportItem,
+  type ImportPlan,
+  type ImportResolutionAction,
+} from "./core/import-conflict";
 import {
   launchCapability,
   openInSource,
@@ -103,7 +119,6 @@ import {
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
-import { detectAndImportFile } from "./core/smart-import";
 import type { TagTone } from "./core/tag-tone";
 import {
   buildTagTree,
@@ -229,6 +244,10 @@ const _exportIncludeTags = signal<boolean>(true);
 const _exportIncludeNotes = signal<boolean>(false);
 const _exportTagsTouched = signal<boolean>(false);
 const _exportError = signal<string | null>(null);
+const _pendingImportPlan = signal<ImportPlan | null>(null);
+const _lastImportReport = signal<ImportBatchReport | null>(null);
+const _importReportOpen = signal<boolean>(false);
+const _importRecoveryPoints = signal<ImportRecoveryPoint[]>([]);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
@@ -266,6 +285,39 @@ export function isDragOver(): boolean {
 
 export function setDragOver(over: boolean): void {
   _isDragOver.set(over);
+}
+
+export function pendingImportPlan(): ImportPlan | null {
+  return _pendingImportPlan();
+}
+
+export function lastImportReport(): ImportBatchReport | null {
+  return _lastImportReport();
+}
+
+export function importReportOpen(): boolean {
+  return _importReportOpen();
+}
+
+export function importRecoveryPoints(): ImportRecoveryPoint[] {
+  return _importRecoveryPoints();
+}
+
+export function closeImportReportOverlay(): void {
+  _importReportOpen.set(false);
+}
+
+export function openImportReportOverlay(): void {
+  if (untracked(() => _lastImportReport())) {
+    _importReportOpen.set(true);
+  }
+}
+
+export function dismissImportReport(): void {
+  batch(() => {
+    _importReportOpen.set(false);
+    _lastImportReport.set(null);
+  });
 }
 
 export function organizeOptions(): OrganizeOptions {
@@ -1229,10 +1281,11 @@ export async function syncAll(options?: {
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
     );
-    const [discovered, injected, imported] = await Promise.all([
+    const [discovered, injected, imported, recoveryPoints] = await Promise.all([
       discoverSources(),
       loadInjectedAccounts(),
       loadImportedSources(),
+      loadImportRecoveryPoints(),
     ]);
 
     const now = Date.now();
@@ -1296,6 +1349,7 @@ export async function syncAll(options?: {
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
       _pendingMigrations.set(injected.pendingMigrations);
+      _importRecoveryPoints.set(recoveryPoints);
       _lastSyncedAt.set(now);
       _syncStatus.set("ready");
     });
@@ -1436,108 +1490,631 @@ export async function openSystemPrivacySettings(): Promise<void> {
   }
 }
 
-async function applyImportedEntries(
-  entries: { name: string; content: string }[],
-): Promise<number> {
-  let totalBookmarks = 0;
-  let restoredMetaCount = 0;
-  const summaries: string[] = [];
+export function setImportItemAction(
+  itemId: string,
+  action: ImportResolutionAction,
+): void {
+  _pendingImportPlan.update((plan) => {
+    if (!plan) return null;
+    return {
+      ...plan,
+      items: plan.items.map((item) => {
+        if (item.id !== itemId || item.kind !== "name-conflict") return item;
+        const replaceTargetSourceId =
+          action === "replace"
+            ? item.replaceTargetSourceId ?? item.conflictCandidates[0]?.targetSourceId
+            : item.replaceTargetSourceId;
+        return {
+          ...item,
+          action,
+          replaceTargetSourceId,
+        };
+      }),
+    };
+  });
+}
+
+export function setImportItemReplaceTarget(
+  itemId: string,
+  targetSourceId: string,
+): void {
+  _pendingImportPlan.update((plan) => {
+    if (!plan) return null;
+    return {
+      ...plan,
+      items: plan.items.map((item) =>
+        item.id === itemId && item.kind === "name-conflict"
+          ? { ...item, replaceTargetSourceId: targetSourceId, action: "replace" }
+          : item,
+      ),
+    };
+  });
+}
+
+export function cancelPendingImport(): ImportBatchReport | null {
+  const plan = untracked(() => _pendingImportPlan());
+  if (!plan) return null;
+
+  const reportItems: ImportFileReportItem[] = plan.items.map((item) => {
+    if (item.kind === "invalid") {
+      return {
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "failed",
+        detail: "error",
+        errorCode: item.errorCode,
+        errorMessage: item.errorMessage,
+      };
+    }
+    if (item.kind === "exact-duplicate") {
+      return {
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "skipped",
+        detail: "exact-duplicate",
+        sourceId: item.matchedSourceId,
+        sourceName: item.matchedSourceName,
+        bookmarkCount: item.parsed?.bookmarks.length,
+      };
+    }
+    return {
+      id: item.id,
+      fileName: item.fileName,
+      filePath: item.filePath,
+      status: "cancelled",
+      detail: "cancelled",
+      bookmarkCount: item.parsed?.bookmarks.length,
+    };
+  });
+
+  const report = buildImportBatchReport(reportItems);
+  batch(() => {
+    _pendingImportPlan.set(null);
+    _lastImportReport.set(report);
+    _importReportOpen.set(false);
+  });
+  showToast(t("importConflict.cancelledToast"));
+  return report;
+}
+
+async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
   const opts = untracked(() => _normalizeOptions());
-  const addedSources: Source[] = [];
-  const addedRaw: RawBookmark[] = [];
-  let updatedUserData = untracked(() => _userData());
+  let workingSources = [...untracked(() => _sources())];
+  let workingRaw = [...untracked(() => _rawBookmarks())];
+  let workingUserData = untracked(() => _userData());
   let userDataDirty = false;
+  let touchedSources = false;
+  let restoredMetaCount = 0;
+  let nextSourceFilter = untracked(() => _sourceFilter());
+  const summaries: string[] = [];
+  const reportItems: ImportFileReportItem[] = [];
+  const createdRecoveryPoints: ImportRecoveryPoint[] = [];
 
-  for (const entry of entries) {
-    try {
-      const res = detectAndImportFile(entry.name, entry.content, opts);
-      summaries.push(res.summary);
+  for (const item of plan.items) {
+    if (item.kind === "invalid") {
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "failed",
+        detail: "error",
+        errorCode: item.errorCode,
+        errorMessage: item.errorMessage,
+      });
+      continue;
+    }
 
-      if (res.kind === "json-backup" && res.userData) {
-        updatedUserData = mergeUserData(updatedUserData, res.userData);
-        restoredMetaCount += Object.keys(res.userData).length;
-        userDataDirty = true;
+    if (item.kind === "exact-duplicate") {
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "skipped",
+        detail: "exact-duplicate",
+        sourceId: item.matchedSourceId,
+        sourceName: item.matchedSourceName,
+        bookmarkCount: item.parsed?.bookmarks.length,
+      });
+      continue;
+    }
+
+    if (item.action === "skip") {
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "skipped",
+        detail: "user-skipped",
+        bookmarkCount: item.parsed?.bookmarks.length,
+      });
+      continue;
+    }
+
+    const parsed = item.parsed;
+    if (!parsed) {
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "failed",
+        detail: "error",
+        errorCode: "parseFailed",
+      });
+      continue;
+    }
+
+    if (parsed.kind === "json-backup" && parsed.userData) {
+      workingUserData = mergeUserData(workingUserData, parsed.userData);
+      const count = Object.keys(parsed.userData).length;
+      restoredMetaCount += count;
+      userDataDirty = true;
+      summaries.push(parsed.summary);
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "success",
+        detail: "backup-restored",
+        restoredMetaCount: count,
+      });
+      continue;
+    }
+
+    const mergeParsedTags = () => {
+      if (Object.keys(parsed.tagsByCanonicalUrl).length === 0) return;
+      const nextData: UserData = { ...workingUserData };
+      for (const [canon, tags] of Object.entries(parsed.tagsByCanonicalUrl)) {
+        const id = fnv1aHex(canon);
+        const existing = nextData[id] ?? {};
+        nextData[id] = {
+          ...existing,
+          tags: Array.from(new Set([...(existing.tags ?? []), ...tags])),
+        };
+      }
+      workingUserData = nextData;
+      userDataDirty = true;
+    };
+
+    if (item.action === "replace") {
+      const targetSource = workingSources.find(
+        (s) => s.id === item.replaceTargetSourceId,
+      );
+      if (!targetSource) {
+        reportItems.push({
+          id: item.id,
+          fileName: item.fileName,
+          filePath: item.filePath,
+          status: "failed",
+          detail: "error",
+          errorCode: "targetMissing",
+        });
         continue;
       }
 
-      if (res.source && res.bookmarks.length > 0) {
-        const persisted = { ...res.source, origin: "imported" as const };
-        await saveImportedSource(persisted, res.bookmarks);
-        addedSources.push(persisted);
-        addedRaw.push(...res.bookmarks);
-        totalBookmarks += res.bookmarks.length;
-
-        if (Object.keys(res.tagsByCanonicalUrl).length > 0) {
-          const nextData: UserData = { ...updatedUserData };
-          for (const [canon, tags] of Object.entries(res.tagsByCanonicalUrl)) {
-            const id = fnv1aHex(canon);
-            const existing = nextData[id] ?? {};
-            nextData[id] = {
-              ...existing,
-              tags: Array.from(new Set([...(existing.tags ?? []), ...tags])),
-            };
-          }
-          updatedUserData = nextData;
-          userDataDirty = true;
-        }
+      if (createdRecoveryPoints.some((point) => point.replacedSource.id === targetSource.id)) {
+        // The second preview was computed against the original snapshot.
+        reportItems.push({
+          id: item.id, fileName: item.fileName, filePath: item.filePath,
+          status: "failed", detail: "error", errorCode: "targetChanged",
+        });
+        continue;
       }
-    } catch (err) {
-      showToast(err instanceof BackupParseError ? t("importFile.invalidBackup")
-        : err instanceof Error ? err.message : t("toast.parseFailed"));
+
+      const targetBookmarks = workingRaw.filter(
+        (b) => b.sourceId === targetSource.id,
+      );
+      const preview = computeImportReplacePreview(
+        targetSource,
+        targetBookmarks,
+        parsed.bookmarks,
+        opts,
+      );
+      const now = Date.now();
+      const { source, bookmarks } = materializeReplacementSource(
+        item,
+        targetSource,
+        now,
+      );
+
+      // Step 1: Always persist a recovery point BEFORE replacing the existing source.
+      const recoveryPoint: ImportRecoveryPoint = {
+        id: `rec_${now}_${fnv1aHex(`${targetSource.id}|${source.id}|${item.id}`)}`,
+        schemaVersion: 1,
+        createdAt: now,
+        reason: "replace-imported-source",
+        replacedSource: { ...targetSource },
+        replacedBookmarks: targetBookmarks.map((b) => ({
+          ...b,
+          folderPath: [...b.folderPath],
+        })),
+        replacementSourceId: source.id,
+        replacementSourceName: source.name,
+        addedCount: preview.addedCount,
+        removedCount: preview.removedCount,
+        updatedCount: preview.updatedCount,
+        unchangedCount: preview.unchangedCount,
+      };
+
+      try {
+        await saveImportRecoveryPoint(recoveryPoint);
+      } catch (err) {
+        reportItems.push({
+          id: item.id,
+          fileName: item.fileName,
+          filePath: item.filePath,
+          status: "failed",
+          detail: "error",
+          errorCode: "recoveryFailed",
+          errorMessage: err instanceof Error ? err.message : undefined,
+        });
+        continue;
+      }
+
+      try {
+        await saveImportedSource(source, bookmarks);
+      } catch (err) {
+        reportItems.push({
+          id: item.id,
+          fileName: item.fileName,
+          filePath: item.filePath,
+          status: "failed",
+          detail: "error",
+          errorMessage: err instanceof Error ? err.message : undefined,
+        });
+        continue;
+      }
+
+      workingSources = workingSources.map((s) =>
+        s.id === targetSource.id ? source : s,
+      );
+      workingRaw = [
+        ...workingRaw.filter((b) => b.sourceId !== targetSource.id),
+        ...bookmarks,
+      ];
+      if (nextSourceFilter === targetSource.id) {
+        nextSourceFilter = source.id;
+      }
+      mergeParsedTags();
+      createdRecoveryPoints.push(recoveryPoint);
+      summaries.push(parsed.summary);
+      touchedSources = true;
+
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "success",
+        detail: "replaced",
+        sourceId: source.id,
+        sourceName: source.name,
+        bookmarkCount: bookmarks.length,
+        diff: {
+          addedCount: preview.addedCount,
+          removedCount: preview.removedCount,
+          updatedCount: preview.updatedCount,
+          unchangedCount: preview.unchangedCount,
+        },
+        recoveryPointId: recoveryPoint.id,
+      });
+      continue;
     }
+
+    // Default path: "import" (brand new) or "keep-separate" (independent source for same-name conflict)
+    const existingIds = new Set(workingSources.map((s) => s.id));
+    const { source, bookmarks } = materializeIndependentSource(
+      item,
+      existingIds,
+    );
+
+    try {
+      await saveImportedSource(source, bookmarks);
+    } catch (err) {
+      reportItems.push({
+        id: item.id,
+        fileName: item.fileName,
+        filePath: item.filePath,
+        status: "failed",
+        detail: "error",
+        errorMessage: err instanceof Error ? err.message : undefined,
+      });
+      continue;
+    }
+
+    workingSources = [...workingSources, source];
+    workingRaw = [...workingRaw, ...bookmarks];
+    mergeParsedTags();
+    summaries.push(parsed.summary);
+    touchedSources = true;
+
+    reportItems.push({
+      id: item.id,
+      fileName: item.fileName,
+      filePath: item.filePath,
+      status: "success",
+      detail: item.kind === "name-conflict" ? "kept-separate" : "imported",
+      sourceId: source.id,
+      sourceName: source.name,
+      bookmarkCount: bookmarks.length,
+    });
   }
 
+  const report = buildImportBatchReport(reportItems);
+  const shouldOpenOverlay =
+    report.skippedCount > 0 ||
+    report.failedCount > 0 ||
+    report.recoveryPointIds.length > 0;
+
+  batch(() => {
+    if (userDataDirty) {
+      _userData.set(workingUserData);
+    }
+    if (touchedSources) {
+      _sources.set(workingSources);
+      _rawBookmarks.set(workingRaw);
+      _lastSyncedAt.set(Date.now());
+      _syncStatus.set("ready");
+      if (plan.mode === "import") {
+        _activePage.set("library");
+        _activeView.set("all");
+        setSourceFilter(null);
+        _selectedId.set(null);
+      } else {
+        setSourceFilter(nextSourceFilter);
+      }
+    }
+    if (createdRecoveryPoints.length > 0) {
+      _importRecoveryPoints.update((prev) =>
+        [...createdRecoveryPoints.reverse(), ...prev].slice(0, 20),
+      );
+    }
+    _lastImportReport.set(report);
+    _importReportOpen.set(shouldOpenOverlay);
+  });
+
   if (userDataDirty) {
-    _userData.set(updatedUserData);
     schedulePersist();
   }
 
-  if (addedSources.length > 0) {
-    const addedIds = new Set(addedSources.map((s) => s.id));
-    batch(() => {
-      _sources.update((prev) => [
-        ...prev.filter((s) => !addedIds.has(s.id)),
-        ...addedSources,
-      ]);
-      _rawBookmarks.update((prev) => [
-        ...prev.filter((b) => !addedIds.has(b.sourceId)),
-        ...addedRaw,
-      ]);
-      _lastSyncedAt.set(Date.now());
-      _syncStatus.set("ready");
-      _activePage.set("library");
-      _activeView.set("all");
-      setSourceFilter(null);
-      setSelectedId(null);
-    });
+  // Emit clear, situation-specific toast feedback
+  if (
+    report.items.length === 1 &&
+    report.items[0]?.detail === "exact-duplicate"
+  ) {
+    const dup = report.items[0];
+    showToast(
+      t("importReport.duplicateToast", {
+        file: dup.fileName,
+        source: dup.sourceName ?? dup.fileName,
+      }),
+    );
+  } else if (report.items.length > 1) {
+    showToast(
+      t("importReport.batchToast", {
+        success: report.successCount,
+        skipped: report.skippedCount,
+        failed: report.failedCount,
+      }),
+    );
+  } else if (
+    report.items.length === 1 &&
+    report.items[0]?.detail === "replaced" &&
+    report.items[0].diff
+  ) {
+    const rep = report.items[0];
+    showToast(
+      t("importReport.replacedToast", {
+        source: rep.sourceName ?? rep.fileName,
+        added: rep.diff!.addedCount,
+        removed: rep.diff!.removedCount,
+      }),
+    );
+  } else if (
+    report.items.length === 1 &&
+    report.items[0]?.detail === "kept-separate"
+  ) {
+    const kept = report.items[0];
+    showToast(
+      t("importReport.keptSeparateToast", {
+        source: kept.sourceName ?? kept.fileName,
+        count: kept.bookmarkCount ?? 0,
+      }),
+    );
+  } else if (report.items.length === 1 && report.items[0]?.status === "failed") {
+    const failed = report.items[0];
+    showToast(
+      failed.errorCode === "invalidBackup"
+        ? t("importFile.invalidBackup")
+        : failed.errorCode === "tooLarge"
+          ? t("toast.tooLarge")
+          : failed.errorCode === "noBookmarks"
+            ? t("importFile.noBookmarks")
+            : failed.errorMessage || t("toast.parseFailed"),
+    );
+  } else if (touchedSources) {
     showToast(t("toast.imported", { summary: summaries.join(" · ") }));
   } else if (restoredMetaCount > 0) {
     showToast(t("toast.restored", { count: restoredMetaCount }));
   }
 
-  return totalBookmarks;
+  return report;
+}
+
+export async function confirmPendingImport(): Promise<ImportBatchReport | null> {
+  const plan = untracked(() => _pendingImportPlan());
+  if (!plan) return null;
+  _pendingImportPlan.set(null);
+  return await executeImportPlan(plan);
 }
 
 /**
- * Opens the native file picker so beginners can pick Chrome `Bookmarks`, exported `.html`, or JSON backup files.
+ * Restores an imported source from a pre-replacement recovery point snapshot.
+ */
+export async function restoreRecoveryPoint(pointId: string): Promise<boolean> {
+  const point = untracked(() =>
+    _importRecoveryPoints().find((p) => p.id === pointId),
+  );
+  if (!point) return false;
+
+  const restoredSource: Source = {
+    ...point.replacedSource,
+    origin: "imported",
+  };
+  await saveImportedSource(restoredSource, point.replacedBookmarks);
+  await removeImportRecoveryPoint(point.id);
+
+  batch(() => {
+    _sources.update((prev) => {
+      const withoutIds = new Set(
+        [point.replacementSourceId, restoredSource.id].filter(Boolean),
+      );
+      return [...prev.filter((s) => !withoutIds.has(s.id)), restoredSource];
+    });
+    _rawBookmarks.update((prev) => {
+      const withoutIds = new Set(
+        [point.replacementSourceId, restoredSource.id].filter(Boolean),
+      );
+      return [
+        ...prev.filter((b) => !withoutIds.has(b.sourceId)),
+        ...point.replacedBookmarks,
+      ];
+    });
+    _importRecoveryPoints.update((prev) =>
+      prev.filter((p) => p.id !== point.id),
+    );
+    _lastSyncedAt.set(Date.now());
+  });
+
+  showToast(
+    t("importReport.restoredSnapshotToast", {
+      source: restoredSource.name,
+      count: point.replacedBookmarks.length,
+    }),
+  );
+  return true;
+}
+
+export async function deleteRecoveryPoint(pointId: string): Promise<void> {
+  await removeImportRecoveryPoint(pointId);
+  _importRecoveryPoints.update((prev) => prev.filter((p) => p.id !== pointId));
+}
+
+/**
+ * Core import entry point: analyzes incoming entries against existing sources.
+ * Opens the conflict/replace preview dialog when a same-name conflict or explicit update
+ * requires user decision; otherwise executes immediately and produces a per-file report.
+ */
+export async function importFileEntries(
+  entries: readonly ImportEntryInput[],
+  options?: {
+    mode?: "import" | "update-source";
+    updateTargetSourceId?: string;
+  },
+): Promise<number> {
+  if (entries.length === 0) return 0;
+
+  const plan = planImportEntries(
+    entries,
+    untracked(() => _sources()),
+    untracked(() => _rawBookmarks()),
+    {
+      normalizeOpts: untracked(() => _normalizeOptions()),
+      mode: options?.mode ?? "import",
+      updateTargetSourceId: options?.updateTargetSourceId,
+    },
+  );
+
+  if (plan.hasConflicts) {
+    batch(() => {
+      _importReportOpen.set(false);
+      _pendingImportPlan.set(plan);
+    });
+    return 0;
+  }
+
+  const report = await executeImportPlan(plan);
+  return report.totalImportedBookmarks;
+}
+
+/**
+ * Opens the native file picker so users can pick Chrome `Bookmarks`, exported `.html`, or JSON backup files.
  */
 export async function pickAndImportFiles(): Promise<number> {
   try {
     const picked = await Picker.pickFiles({ multiple: true });
     if (!picked || picked.length === 0) return 0;
 
-    const entries: { name: string; content: string }[] = [];
+    const entries: ImportEntryInput[] = [];
     for (const item of picked) {
+      const relativePath = item.relativePath?.trim() || undefined;
       if (item.status === "read" && item.file) {
-        const content = await item.file.text();
-        entries.push({ name: item.name, content });
+        try {
+          const content = await item.file.text();
+          entries.push({ name: item.name, content, relativePath });
+        } catch (err) {
+          entries.push({
+            name: item.name,
+            relativePath,
+            readErrorCode: "unreadable",
+            readError: err instanceof Error ? err.message : undefined,
+          });
+        }
+      } else {
+        entries.push({
+          name: item.name,
+          relativePath,
+          readErrorCode: item.status === "tooLarge" ? "tooLarge" : "unreadable",
+        });
       }
     }
-    if (entries.length === 0) {
-      showToast(t("toast.tooLarge"));
-      return 0;
+    return await importFileEntries(entries);
+  } catch (err) {
+    showToast(
+      t("toast.pickerFailed", { error: err instanceof Error ? err.message : t("toast.pickerDenied") }),
+    );
+    return 0;
+  }
+}
+
+/**
+ * Lets the user pick an updated file for an existing imported source, previewing +/- counts
+ * and creating a recovery point before replacing (or skipping if content is identical).
+ */
+export async function pickAndUpdateImportedSource(
+  targetSourceId: string,
+): Promise<number> {
+  try {
+    const picked = await Picker.pickFiles({ multiple: false });
+    if (!picked || picked.length === 0) return 0;
+
+    const item = picked[0]!;
+    const relativePath = item.relativePath?.trim() || undefined;
+    let entry: ImportEntryInput;
+    if (item.status === "read" && item.file) {
+      try {
+        const content = await item.file.text();
+        entry = { name: item.name, content, relativePath };
+      } catch (err) {
+        entry = {
+          name: item.name,
+          relativePath,
+          readErrorCode: "unreadable",
+          readError: err instanceof Error ? err.message : undefined,
+        };
+      }
+    } else {
+      entry = {
+        name: item.name,
+        relativePath,
+        readErrorCode: item.status === "tooLarge" ? "tooLarge" : "unreadable",
+      };
     }
-    return await applyImportedEntries(entries);
+
+    return await importFileEntries([entry], {
+      mode: "update-source",
+      updateTargetSourceId: targetSourceId,
+    });
   } catch (err) {
     showToast(
       t("toast.pickerFailed", { error: err instanceof Error ? err.message : t("toast.pickerDenied") }),
@@ -1551,30 +2128,47 @@ export async function pickAndImportFiles(): Promise<number> {
  */
 export async function importDroppedFiles(payload: {
   uris: string[];
-  files: { file: File | null; name: string; status: string }[];
+  files: { file: File | null; name: string; status: string; relativePath?: string }[];
 }): Promise<number> {
   _isDragOver.set(false);
-  const entries: { name: string; content: string }[] = [];
+  const entries: ImportEntryInput[] = [];
 
   for (const uri of payload.uris) {
+    const filePath = uri.startsWith("file:") ? fileURLToPath(uri) : uri;
+    const name = filePath.split(/[\\/]/).pop() || "Bookmarks";
     try {
-      const filePath = uri.startsWith("file:") ? fileURLToPath(uri) : uri;
       const content = await fs.readFile(filePath, "utf8");
-      const name = filePath.split(/[\\/]/).pop() || "Bookmarks";
-      entries.push({ name, content });
-    } catch {
-      // Skip unreadable dropped items (e.g. folders)
+      entries.push({ name, content, path: filePath });
+    } catch (err) {
+      entries.push({
+        name,
+        path: filePath,
+        readErrorCode: "unreadable",
+        readError: err instanceof Error ? err.message : undefined,
+      });
     }
   }
 
   for (const item of payload.files) {
+    const relativePath = item.relativePath?.trim() || undefined;
     if (item.status === "read" && item.file) {
       try {
         const content = await item.file.text();
-        entries.push({ name: item.name, content });
-      } catch {
-        // Skip unreadable
+        entries.push({ name: item.name, content, relativePath });
+      } catch (err) {
+        entries.push({
+          name: item.name,
+          relativePath,
+          readErrorCode: "unreadable",
+          readError: err instanceof Error ? err.message : undefined,
+        });
       }
+    } else {
+      entries.push({
+        name: item.name,
+        relativePath,
+        readErrorCode: item.status === "tooLarge" ? "tooLarge" : "unreadable",
+      });
     }
   }
 
@@ -1582,7 +2176,7 @@ export async function importDroppedFiles(payload: {
     showToast(t("toast.drop"));
     return 0;
   }
-  return await applyImportedEntries(entries);
+  return await importFileEntries(entries);
 }
 
 /**
@@ -2687,9 +3281,11 @@ export function importNetscapeHtml(
   html: string,
   sourceName: string = t("toast.defaultSource"),
 ): number {
-  const sourceId = `chrome:import-${fnv1aHex(sourceName + html.slice(0, 64))}`;
+  const normalized = normalizeImportContent(html);
+  const contentHash = sha256Hex(normalized);
+  const sourceId = `imported:html-${contentHash.slice(0, 16)}`;
   const parsed = parseNetscapeHtml(
-    html,
+    normalized,
     sourceId,
     untracked(() => _normalizeOptions()),
   );
@@ -2702,12 +3298,14 @@ export function importNetscapeHtml(
   const newSource: Source = {
     id: sourceId,
     browser: "chrome",
-    profileDir: sourceId,
+    profileDir: sourceName,
     name: sourceName,
     origin: "imported",
     bookmarksPath: `imported://${sourceName}`,
     enabled: true,
     lastSyncedAt: now,
+    contentHash,
+    importFileName: sourceName,
   };
 
   batch(() => {
@@ -2715,7 +3313,10 @@ export function importNetscapeHtml(
       ...prev.filter((s) => s.id !== sourceId),
       newSource,
     ]);
-    _rawBookmarks.update((prev) => [...prev, ...parsed.bookmarks]);
+    _rawBookmarks.update((prev) => [
+      ...prev.filter((b) => b.sourceId !== sourceId),
+      ...parsed.bookmarks,
+    ]);
     if (Object.keys(parsed.tagsByCanonicalUrl).length > 0) {
       _userData.update((prev) => {
         const next: UserData = { ...prev };
