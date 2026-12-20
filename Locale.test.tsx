@@ -35,7 +35,7 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   await app.press("id:nav-tags-page");
   check("Tag Directory", "By Name", "Expand All");
   await app.press("id:nav-organize-page");
-  check("Local AI Accounts", "Uncategorized Only", "Tag by technology");
+  check("AI Semantic Organization", "Uncategorized Only", "Tag by technology");
   expect(app.value("id:ai-instruction-input")).toContain("Group by category");
   await app.clear("id:ai-instruction-input");
   await app.type("id:ai-instruction-input", "保留 my draft");

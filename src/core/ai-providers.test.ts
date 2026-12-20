@@ -4,6 +4,7 @@ import {
   buildLoginCommand,
   createDefaultProviderInstances,
   createProviderInstance,
+  describeProviderService,
   formatCheckedAgo,
   googleConfigIssue,
   formatProviderRowSubtitle,
@@ -11,6 +12,7 @@ import {
   normalizeSemver,
   providerLogoKey,
   providerText,
+  resolveAuthorizedInstances,
   resolveExecutionOrder,
   sanitizeProviderInstances,
   type AiProviderProbeStatus,
@@ -184,8 +186,46 @@ describe("ai-providers core registry", () => {
     expect(formatProviderRowSubtitle(google, status)).toContain("检测失败");
     expect(formatProviderRowSubtitle(google, { ...status, authStatus: "configured" })).toContain("待验证");
     expect(resolveExecutionOrder(list, {}, "google-9")).toEqual([]);
+    expect(resolveExecutionOrder(list, {}, "api-missing")).toEqual([]);
+    expect(resolveExecutionOrder(list, {}, "claude-9")).toEqual([]);
     google.enabled = false;
     expect(resolveExecutionOrder(list, {}, "google")).toEqual([]);
+  });
+
+  test("Issue #23: resolveAuthorizedInstances never includes unconfirmed fallback providers", () => {
+    const list = createDefaultProviderInstances().map((p) => ({ ...p, enabled: true }));
+    // Default: only primary provider is authorized
+    expect(resolveAuthorizedInstances(list).map((p) => p.id)).toEqual(["codex"]);
+    expect(
+      resolveAuthorizedInstances(list, { allowFallback: false, authorizedFallbackIds: ["google"] }).map((p) => p.id),
+    ).toEqual(["codex"]);
+    // Opt-in: only explicitly authorized fallback IDs are included
+    expect(
+      resolveAuthorizedInstances(list, { allowFallback: true, authorizedFallbackIds: ["google"] }).map((p) => p.id),
+    ).toEqual(["codex", "google"]);
+  });
+
+  test("Issue #23: signed-in CLI provider labels avoid misleading offline/local-account wording", () => {
+    const [codex] = createDefaultProviderInstances();
+    const readyNoMethod: AiProviderProbeStatus = {
+      instanceId: "codex",
+      kind: "codex",
+      installed: true,
+      ready: true,
+      authStatus: "authenticated",
+      checkedAt: 1,
+    };
+    setLocale("zh-CN");
+    const zhSub = formatProviderRowSubtitle(codex!, readyNoMethod);
+    expect(zhSub).toContain("云端");
+    expect(zhSub).not.toContain("本地账号");
+    expect(describeProviderService(codex!, readyNoMethod).costEstimateLabel).toContain("未知");
+
+    setLocale("en");
+    const enSub = formatProviderRowSubtitle(codex!, readyNoMethod);
+    expect(enSub).toContain("cloud");
+    expect(enSub).not.toContain("Local account");
+    expect(describeProviderService(codex!, readyNoMethod).costEstimateLabel).toContain("Unknown");
   });
 });
 

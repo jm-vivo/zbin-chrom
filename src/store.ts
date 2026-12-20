@@ -42,6 +42,14 @@ import {
   type AiRunHandle,
   type AiRunProgress,
 } from "./core/ai-runner";
+import {
+  buildAiConsentPlan,
+  buildOfflineConsentPlan,
+  parseExcludedDomains,
+  resolveAiScope,
+  type AiExecutionConsentPlan,
+  type AiScopeResolution,
+} from "./core/ai-scope";
 import { BackupParseError, exportBackupJson, mergeUserData } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
@@ -165,8 +173,15 @@ const _aiProbing = signal<boolean>(false);
 const _aiProviderChoice = signal<AiProviderChoice>("auto");
 // Keep a preset reactive across language changes. A free-form draft is user data.
 const _aiInstruction = signal<string | AiOrganizePreset>(AI_ORGANIZE_PRESETS[0]!);
-const _aiFetchSiteInfo = signal<boolean>(true);
-const _aiScope = signal<AiOrganizeScope>("all");
+// Website fetching is an explicit, independent opt-in network decision (off by default).
+const _aiFetchSiteInfo = signal<boolean>(false);
+// When null, defaults to "filtered" whenever the library has active filters, else "all".
+const _aiScopeOverride = signal<AiOrganizeScope | null>(null);
+const _aiExcludedSourceIds = signal<string[]>([]);
+const _aiExcludedDomainsText = signal<string>("");
+const _aiAllowFallback = signal<boolean>(false);
+const _aiAuthorizedFallbackIds = signal<string[]>([]);
+const _aiConfirmOpen = signal<boolean>(false);
 const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
@@ -269,8 +284,13 @@ export function aiProviderChoice(): AiProviderChoice {
 }
 
 export function setAiProviderChoice(choice: AiProviderChoice): void {
-  _aiProviderChoice.set(choice);
-  _aiError.set(null);
+  batch(() => {
+    _aiProviderChoice.set(choice);
+    _aiAllowFallback.set(false);
+    _aiAuthorizedFallbackIds.set([]);
+    _aiConfirmOpen.set(false);
+    _aiError.set(null);
+  });
 }
 
 export function aiInstruction(): string {
@@ -290,12 +310,75 @@ export function setAiFetchSiteInfo(enabled: boolean): void {
   _aiFetchSiteInfo.set(enabled);
 }
 
-export function aiScope(): AiOrganizeScope {
-  return _aiScope();
+export function setAiScope(scope: AiOrganizeScope): void {
+  batch(() => {
+    _aiScopeOverride.set(scope);
+    _aiConfirmOpen.set(false);
+  });
 }
 
-export function setAiScope(scope: AiOrganizeScope): void {
-  _aiScope.set(scope);
+export function aiExcludedSourceIds(): string[] {
+  return _aiExcludedSourceIds();
+}
+
+export function toggleAiExcludedSource(sourceId: string): void {
+  _aiExcludedSourceIds.update((prev) =>
+    prev.includes(sourceId)
+      ? prev.filter((id) => id !== sourceId)
+      : [...prev, sourceId],
+  );
+}
+
+export function aiExcludedDomainsText(): string {
+  return _aiExcludedDomainsText();
+}
+
+export function setAiExcludedDomainsText(text: string): void {
+  _aiExcludedDomainsText.set(text);
+}
+
+export function toggleAiExcludedDomain(host: string): void {
+  const norm = host.trim().toLowerCase().replace(/^www\./, "");
+  if (!norm) return;
+  const current = parseExcludedDomains(untracked(() => _aiExcludedDomainsText()));
+  const next = current.includes(norm)
+    ? current.filter((d) => d !== norm)
+    : [...current, norm];
+  _aiExcludedDomainsText.set(next.join(", "));
+}
+
+export function clearAiExclusions(): void {
+  batch(() => {
+    _aiExcludedSourceIds.set([]);
+    _aiExcludedDomainsText.set("");
+  });
+}
+
+export function aiAllowFallback(): boolean {
+  return _aiAllowFallback();
+}
+
+export function setAiAllowFallback(allow: boolean): void {
+  batch(() => {
+    _aiAllowFallback.set(allow);
+    if (!allow) _aiAuthorizedFallbackIds.set([]);
+  });
+}
+
+export function aiAuthorizedFallbackIds(): string[] {
+  return _aiAuthorizedFallbackIds();
+}
+
+export function toggleAiAuthorizedFallback(instanceId: string): void {
+  _aiAuthorizedFallbackIds.update((prev) =>
+    prev.includes(instanceId)
+      ? prev.filter((id) => id !== instanceId)
+      : [...prev, instanceId],
+  );
+}
+
+export function aiConfirmOpen(): boolean {
+  return _aiConfirmOpen();
 }
 
 export function aiRunning(): boolean {
@@ -414,31 +497,6 @@ const _duplicateGroups = computed<DuplicateGroup[]>(() =>
 
 export function duplicateGroups(): DuplicateGroup[] {
   return _duplicateGroups();
-}
-
-const _organizePlan = computed<OrganizePlan>(() =>
-  analyzeOrganizePlan(_items(), _sources(), _userData(), _organizeOptions(), {
-    duplicateChoices: _duplicateChoices(),
-  }),
-);
-
-export function organizePlan(): OrganizePlan {
-  return _organizePlan();
-}
-
-const _aiTargetItems = computed<LibraryItem[]>(() => {
-  const scope = _aiScope();
-  if (scope === "inbox") {
-    return _items().filter((i) => i.tags.length === 0);
-  }
-  if (scope === "filtered") {
-    return _results().map((h) => h.item);
-  }
-  return _items();
-});
-
-export function aiTargetCount(): number {
-  return _aiTargetItems().length;
 }
 
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
@@ -587,6 +645,115 @@ export function results(): SearchHit[] {
   return _results();
 }
 
+const _hasActiveLibraryFilter = computed<boolean>(
+  () =>
+    _sourceFilter() !== null ||
+    _activeView() !== "all" ||
+    _query().trim().length > 0,
+);
+
+export function hasActiveLibraryFilter(): boolean {
+  return _hasActiveLibraryFilter();
+}
+
+const _aiScope = computed<AiOrganizeScope>(
+  () => _aiScopeOverride() ?? (_hasActiveLibraryFilter() ? "filtered" : "all"),
+);
+
+export function aiScope(): AiOrganizeScope {
+  return _aiScope();
+}
+
+const _aiScopeResolution = computed<AiScopeResolution>(() =>
+  resolveAiScope({
+    scope: _aiScope(),
+    allItems: _items(),
+    filteredItems: _results().map((h) => h.item),
+    sources: _sources(),
+    // A disappearing source must yield zero targets until the filter is cleared.
+    librarySourceFilter: _sourceFilter(),
+    libraryQuery: _query(),
+    excludedSourceIds: _aiExcludedSourceIds(),
+    excludedDomains: parseExcludedDomains(_aiExcludedDomainsText()),
+  }),
+);
+
+export function aiScopeResolution(): AiScopeResolution {
+  return _aiScopeResolution();
+}
+
+const _aiTargetItems = computed<LibraryItem[]>(() => _aiScopeResolution().items);
+
+export function aiTargetCount(): number {
+  return _aiTargetItems().length;
+}
+
+const _organizePlan = computed<OrganizePlan>(() =>
+  analyzeOrganizePlan(
+    _aiTargetItems(),
+    _sources(),
+    _userData(),
+    _organizeOptions(),
+    {
+      duplicateChoices: _duplicateChoices(),
+    },
+  ),
+);
+
+export function organizePlan(): OrganizePlan {
+  return _organizePlan();
+}
+
+function resolveRunnableProviders(
+  all: readonly AiProviderInstance[],
+  statuses: Readonly<Record<string, AiProviderProbeStatus>>,
+  choice: AiProviderChoice,
+): AiProviderInstance[] {
+  return resolveExecutionOrder(all, statuses, choice).filter((inst) => {
+    if (inst.kind !== "google") return true;
+    const status = statuses[inst.id];
+    return !googleConfigIssue(inst, all) && (status?.ready || status?.authStatus === "configured");
+  });
+}
+
+const _aiConsentPlan = computed<AiExecutionConsentPlan>(() => {
+  const all = _aiProviderInstances();
+  const statuses = _aiProviderStatuses();
+  const choice = _aiProviderChoice();
+  const runnable = resolveRunnableProviders(all, statuses, choice);
+  const displayProvider =
+    runnable[0] ?? resolveExecutionOrder(all, statuses, choice)[0];
+
+  return buildAiConsentPlan({
+    scope: _aiScope(),
+    hasActiveLibraryFilter: _hasActiveLibraryFilter(),
+    scopeResolution: _aiScopeResolution(),
+    fetchSiteInfo: _aiFetchSiteInfo(),
+    choice,
+    runnableCandidates: runnable,
+    displayProvider,
+    statuses,
+    allowFallback: _aiAllowFallback(),
+    authorizedFallbackIds: _aiAuthorizedFallbackIds(),
+  });
+});
+
+export function aiConsentPlan(): AiExecutionConsentPlan {
+  return _aiConsentPlan();
+}
+
+const _offlineConsentPlan = computed<AiExecutionConsentPlan>(() =>
+  buildOfflineConsentPlan({
+    scope: _aiScope(),
+    hasActiveLibraryFilter: _hasActiveLibraryFilter(),
+    scopeResolution: _aiScopeResolution(),
+  }),
+);
+
+export function offlineConsentPlan(): AiExecutionConsentPlan {
+  return _offlineConsentPlan();
+}
+
 const _quickResults = computed<SearchHit[]>(() => {
   const qText = _quickQuery().trim();
   if (qText) {
@@ -695,7 +862,11 @@ function updateItemMeta(
 }
 
 export function setQuery(value: string): void {
-  _query.set(value);
+  batch(() => {
+    _query.set(value);
+    _aiScopeOverride.set(null);
+    _aiConfirmOpen.set(false);
+  });
 }
 
 export function setQuickQuery(value: string): void {
@@ -708,18 +879,32 @@ export function sourceFilter(): string | null {
 }
 
 export function setSourceFilter(id: string | null): void {
-  _sourceFilter.set(id);
+  batch(() => {
+    _sourceFilter.set(id);
+    _aiScopeOverride.set(null);
+    _aiConfirmOpen.set(false);
+  });
 }
 
 export function setActiveView(view: ActiveView): void {
   batch(() => {
     _activeView.set(view);
     _activePage.set("library");
+    _aiScopeOverride.set(null);
+    _aiConfirmOpen.set(false);
   });
 }
 
 export function setActivePage(page: AppPage): void {
-  _activePage.set(page);
+  batch(() => {
+    if (page === "organize") {
+      // Entering Organize from a filtered library defaults to current results;
+      // opening the full library always requires explicit selection.
+      _aiScopeOverride.set(null);
+    }
+    _aiConfirmOpen.set(false);
+    _activePage.set(page);
+  });
 }
 
 export function setSortBy(field: SortField): void {
@@ -739,7 +924,13 @@ export function setMainOpen(open: boolean): void {
  */
 export function showMainWindow(page?: AppPage): void {
   batch(() => {
-    if (page) _activePage.set(page);
+    if (page) {
+      if (page === "organize") {
+        _aiScopeOverride.set(null);
+      }
+      _aiConfirmOpen.set(false);
+      _activePage.set(page);
+    }
     _mainOpen.set(true);
   });
   try {
@@ -1588,6 +1779,14 @@ export async function refreshAiProviders(
       }
     }
     batch(() => {
+      // A background probe can reorder automatic candidates during review.
+      if (untracked(_aiConfirmOpen)) {
+        const choice = untracked(_aiProviderChoice);
+        const statuses = untracked(_aiProviderStatuses);
+        const before = resolveRunnableProviders(latest, statuses, choice)[0];
+        const after = resolveRunnableProviders(latest, { ...statuses, ...updates }, choice)[0];
+        if (before?.id !== after?.id) cancelAiOrganizeConfirm();
+      }
       _aiProviderStatuses.update((prev) => ({ ...prev, ...updates }));
       _aiProvidersCheckedAt.set(now);
       const selected = untracked(() => _aiProviderChoice());
@@ -1622,8 +1821,14 @@ export function toggleAiProviderEnabled(id: string, enabled: boolean): void {
       list.map((inst) => (inst.id === id ? { ...inst, enabled } : inst)),
     );
     invalidateProvider(id);
-    if (!enabled && untracked(() => _aiProviderChoice()) === id) {
-      _aiProviderChoice.set("auto");
+    _aiConfirmOpen.set(false);
+    if (!enabled) {
+      _aiAuthorizedFallbackIds.update((prev) => prev.filter((x) => x !== id));
+      if (untracked(() => _aiProviderChoice()) === id) {
+        _aiProviderChoice.set("auto");
+        _aiAllowFallback.set(false);
+        _aiAuthorizedFallbackIds.set([]);
+      }
     }
   });
   schedulePersistProviders();
@@ -1637,9 +1842,12 @@ export function updateAiProviderInstance(
   patch: Partial<AiProviderInstance>,
 ): void {
   if ("binaryPath" in patch || "configDir" in patch) invalidateProvider(id);
-  _aiProviderInstances.update((list) =>
-    list.map((inst) => (inst.id === id ? { ...inst, ...patch, id } : inst)),
-  );
+  batch(() => {
+    _aiProviderInstances.update((list) =>
+      list.map((inst) => (inst.id === id ? { ...inst, ...patch, id } : inst)),
+    );
+    _aiConfirmOpen.set(false);
+  });
   schedulePersistProviders();
 }
 
@@ -1680,7 +1888,12 @@ export function removeAiProviderInstance(id: string): boolean {
     }
     if (untracked(() => _aiProviderChoice()) === id) {
       _aiProviderChoice.set("auto");
+      _aiAllowFallback.set(false);
+      _aiAuthorizedFallbackIds.set([]);
+    } else {
+      _aiAuthorizedFallbackIds.update((prev) => prev.filter((x) => x !== id));
     }
+    _aiConfirmOpen.set(false);
   });
   schedulePersistProviders();
   showToast(t("toast.providerRemoved", { name: target.displayName }));
@@ -1729,12 +1942,59 @@ export async function copyProviderLoginCommand(command: string): Promise<void> {
 }
 
 /**
- * Starts the local AI natural-language organization workflow across configured enabled provider instances.
+ * Validates prerequisites and opens the pre-execution confirmation panel without
+ * issuing any website fetch or AI model call.
+ */
+export function requestAiOrganizeConfirm(): boolean {
+  if (untracked(() => _aiRunning())) return false;
+
+  const scopeRes = untracked(() => _aiScopeResolution());
+  if (scopeRes.baseCount === 0) {
+    showToast(t("toast.noItems"));
+    return false;
+  }
+
+  const all = untracked(() => _aiProviderInstances());
+  const choice = untracked(() => _aiProviderChoice());
+  const statuses = untracked(() => _aiProviderStatuses());
+  const runnable = resolveRunnableProviders(all, statuses, choice);
+  if (!runnable.length && all.some((i) => i.kind === "google" && i.enabled)) {
+    _aiError.set(statuses[choice]?.hint || "worker.signIn");
+    return false;
+  }
+  if (runnable.length === 0) {
+    showToast(t("toast.enable"));
+    return false;
+  }
+
+  batch(() => {
+    _aiError.set(null);
+    setAiAllowFallback(false);
+    _aiConfirmOpen.set(true);
+  });
+  return true;
+}
+
+/**
+ * Cancels the pre-execution confirmation panel without issuing any website fetch or model call.
+ */
+export function cancelAiOrganizeConfirm(): void {
+  batch(() => {
+    _aiConfirmOpen.set(false);
+    setAiAllowFallback(false);
+    _aiFetchSiteInfo.set(false);
+  });
+}
+
+/**
+ * Starts the AI organization workflow strictly with the user-confirmed scope,
+ * isolated mixed records, website-fetch choice, and authorized provider list.
  */
 export async function startAiOrganize(): Promise<void> {
-  if (untracked(() => _aiRunning())) return;
+  if (untracked(() => _aiRunning() || !_aiConfirmOpen())) return;
 
-  const targetItems = untracked(() => _aiTargetItems());
+  const consent = untracked(() => _aiConsentPlan());
+  const targetItems = consent.scopeResolution.items;
   if (targetItems.length === 0) {
     showToast(t("toast.noItems"));
     return;
@@ -1743,27 +2003,30 @@ export async function startAiOrganize(): Promise<void> {
   const all = untracked(() => _aiProviderInstances());
   const choice = untracked(() => _aiProviderChoice());
   const statuses = untracked(() => _aiProviderStatuses());
-  const orderedInstances = resolveExecutionOrder(all, statuses, choice).filter((inst) => {
-    if (inst.kind !== "google") return true;
-    const status = statuses[inst.id];
-    return !googleConfigIssue(inst, all) && (status?.ready || status?.authStatus === "configured");
-  });
-  if (!orderedInstances.length && all.some((i) => i.kind === "google" && i.enabled)) {
+  const authorizedInstances = consent.authorizedInstances;
+  if (!authorizedInstances.length && all.some((i) => i.kind === "google" && i.enabled)) {
     _aiError.set(statuses[choice]?.hint || "worker.signIn");
     return;
   }
-  if (orderedInstances.length === 0) {
+  if (authorizedInstances.length === 0) {
     showToast(t("toast.enable"));
     return;
   }
 
+  const allowFailover =
+    consent.allowFallback && authorizedInstances.length > 1;
+  const authorizedInstanceIds = authorizedInstances.map((i) => i.id);
+
   batch(() => {
+    _aiConfirmOpen.set(false);
+    setAiAllowFallback(false);
+    _aiFetchSiteInfo.set(false);
     _aiRunning.set(true);
     _aiError.set(null);
     _aiPendingPlan.set(null);
     _aiProgress.set({
-      phase: untracked(() => _aiFetchSiteInfo()) ? "fetching" : "analyzing",
-      get message() { return t("toast.preparing", { name: orderedInstances[0]!.displayName }); },
+      phase: consent.fetchSiteInfo ? "fetching" : "analyzing",
+      get message() { return t("toast.preparing", { name: authorizedInstances[0]!.displayName }); },
       done: 0,
       total: targetItems.length,
     });
@@ -1773,11 +2036,13 @@ export async function startAiOrganize(): Promise<void> {
     items: targetItems,
     currentUserData: untracked(() => _userData()),
     instruction: untracked(aiInstruction),
-    instances: orderedInstances,
-    fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
+    instances: authorizedInstances,
+    fetchSiteInfo: consent.fetchSiteInfo,
+    allowFailover,
+    authorizedInstanceIds,
     onProgress: (p) => _aiProgress.set(p),
     onGoogleAuthError: (id, hint) => {
-      const original = orderedInstances.find((i) => i.id === id);
+      const original = authorizedInstances.find((i) => i.id === id);
       const live = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
       if (!live?.enabled || live.binaryPath !== original?.binaryPath || live.configDir !== original?.configDir) return;
       _aiProviderStatuses.update((prev) => ({

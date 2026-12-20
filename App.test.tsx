@@ -5,6 +5,7 @@ import {
 } from "./tests/sample-fixture";
 
 const CHROME_WORK_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Profile 1"]!;
+const CHROME_PERSONAL_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Default"]!;
 const EDGE_DEFAULT_ID = SAMPLE_IMPORTED_SOURCE_IDS["edge:Default"]!;
 const ARC_DESIGN_ID = SAMPLE_IMPORTED_SOURCE_IDS["arc:Default"]!;
 
@@ -410,5 +411,109 @@ describe("方案 16 · 书签库", () => {
     expect(app.shows("id:inspector-open-btn")).toBe(true);
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
+  });
+
+  test("Issue #23 (A01): defaults to filtered work scope, distinguishes modes & costs, and cancel triggers no calls", async () => {
+    const app = await openLibrary(1200, 960, "zh-CN");
+
+    // 1. Filter library to Work account before opening Organize
+    await app.press(`id:source-chip-${CHROME_WORK_ID}`);
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:organize-page"), { timeout: 5000 });
+
+    // Default scope is Current List (filtered work account = 13 items, NOT full 27-item library),
+    // with mixed-record isolation active and website fetch OFF by default.
+    expect(app.shows("id:ai-scope-filter-banner")).toBe(true);
+    expect(app.shows("id:offline-disclosure-card")).toBe(true);
+    const workText = app.texts().join("\n");
+    expect(workText).toContain("待处理：13 条书签");
+    expect(workText).toContain("已优先采用当前筛选结果");
+    expect(workText).toContain("跨账号混合书签隔离");
+    expect(workText).toContain("不访问书签原网站");
+    // Offline rules card clearly distinguishes offline rules / no website access / no cost
+    expect(workText).toContain("离线规则 · 本机计算");
+    expect(workText).toContain("无费用（完全离线）");
+    // Default Codex CLI provider clearly discloses cloud service + unknown cost (not local/offline)
+    expect(workText).toContain("云端模型 · 本机已登录账号");
+    expect(workText).toContain("OpenAI 云端服务");
+    expect(workText).toContain("未知（无法预先估价");
+    expect(workText).toContain("失败后不自动切换至其他未确认服务方");
+
+    // 2. Add a Local Model (loopback Ollama) and an External API (DeepSeek) in Settings
+    await app.press("id:nav-settings-page");
+    await app.press("id:add-provider-btn");
+    await app.press("id:add-provider-kind-openai-compatible");
+    await app.clear("id:provider-display-name-input");
+    await app.type("id:provider-display-name-input", "Ollama 本机");
+
+    await app.press("id:add-provider-btn");
+    await app.press("id:add-provider-kind-openai-compatible");
+    await app.clear("id:provider-display-name-input");
+    await app.type("id:provider-display-name-input", "DeepSeek 外部");
+    await app.clear("id:provider-api-url-input");
+    await app.type("id:provider-api-url-input", "https://api.deepseek.com/v1");
+    await app.clear("id:provider-model-input");
+    await app.type("id:provider-model-input", "deepseek-chat");
+    await app.type("id:provider-api-key-input", "sk-demo-key");
+
+    // 3. Return to OrganizePage (still filtered to Work account -> defaults back to filtered!)
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:organize-provider-btn-api"), { timeout: 5000 });
+    expect(app.texts().join("\n")).toContain("待处理：13 条书签");
+
+    // Drill Local Model
+    await app.press("id:organize-provider-btn-api");
+    const localText = app.texts().join("\n");
+    expect(localText).toContain("本地模型 · 本机接口");
+    expect(localText).toContain("127.0.0.1:11434");
+    expect(localText).toContain("本机推理无云端费用，转发费用未知");
+
+    // Open pre-execution confirmation panel — MUST NOT start running yet!
+    await app.press("id:start-ai-organize-btn");
+    await app.waitUntil(() => app.shows("id:ai-confirm-panel"), { timeout: 5000 });
+    expect(app.shows("id:confirm-ai-cancel-btn")).toBe(true);
+    expect(app.shows("id:confirm-ai-execute-btn")).toBe(true);
+    // Only Work source is present in confirmation panel; Personal source is NOT included!
+    expect(app.shows(`id:confirm-exclude-source-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.shows(`id:confirm-exclude-source-${CHROME_PERSONAL_ID}`)).toBe(false);
+
+    // Toggle website fetch ON and back OFF independently inside confirmation panel
+    await app.press("id:confirm-fetch-switch");
+    expect(app.texts().join("\n")).toContain("将联网访问 13 条书签原网站");
+    expect(app.texts().join("\n")).toContain("抓回的网页标题/简介");
+    await app.press("id:confirm-fetch-switch");
+    expect(app.texts().join("\n")).toContain("不访问书签原网站");
+
+    // Exclude a domain inside confirmation panel -> count decreases immediately
+    await app.press("id:confirm-exclude-domain-github.com");
+    expect(app.texts().join("\n")).toContain("确认并开始执行（11 条）");
+    await app.press("id:confirm-reset-exclusions-btn");
+    expect(app.texts().join("\n")).toContain("确认并开始执行（13 条）");
+
+    // Cancel while fetching is selected. Reopening must not retain network consent.
+    await app.press("id:confirm-fetch-switch");
+    await app.press("id:confirm-ai-cancel-btn");
+    await app.press("id:start-ai-organize-btn");
+    expect(app.texts().join("\n")).toContain("不访问书签原网站");
+    // Cancel confirmation -> closes panel with ZERO fetch/model calls
+    await app.press("id:confirm-ai-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:ai-confirm-panel"), { timeout: 5000 });
+    expect(app.shows("id:ai-preview-panel")).toBe(false);
+
+    // Drill External API
+    await app.press("id:organize-provider-btn-api-2");
+    const extText = app.texts().join("\n");
+    expect(extText).toContain("外部 API 服务");
+    expect(extText).toContain("api.deepseek.com");
+    expect(extText).toContain("未知（无法预先估价");
+
+    // Actively choose All Bookmarks -> widens to full library with warning & shows Personal source to exclude
+    await app.press("id:organize-scope-btn-all");
+    expect(app.texts().join("\n")).toContain("已主动扩大至全库范围");
+    await app.press("id:start-ai-organize-btn");
+    await app.waitUntil(() => app.shows("id:ai-confirm-panel"), { timeout: 5000 });
+    expect(app.shows(`id:confirm-exclude-source-${CHROME_PERSONAL_ID}`)).toBe(true);
+    await app.press("id:confirm-ai-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:ai-confirm-panel"), { timeout: 5000 });
   });
 });

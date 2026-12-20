@@ -403,11 +403,210 @@ export function formatCheckedAgo(
   return t("providers.days", { count: diffDay });
 }
 
+export type AiServiceCategory =
+  | "offline-rules"
+  | "local-model"
+  | "cli-cloud-account"
+  | "external-api";
+
+export type AiCostEstimateKind = "none" | "local-compute" | "unknown";
+
+export interface AiProviderDisclosure {
+  category: AiServiceCategory;
+  categoryLabel: string;
+  sendsToRemoteModel: boolean;
+  serviceTarget: string;
+  endpointHost?: string;
+  modelName?: string;
+  quotaSource: string;
+  costEstimateKind: AiCostEstimateKind;
+  costEstimateLabel: string;
+}
+
+export interface FailoverAuthorization {
+  /** Must be explicitly enabled by the user before execution; defaults to false. */
+  allowFallback?: boolean;
+  /** Explicit provider instance IDs authorized as fallbacks (beyond the primary provider). */
+  authorizedFallbackIds?: readonly string[];
+}
+
+export function isLocalLoopbackUrl(rawUrl: string | undefined): boolean {
+  if (!rawUrl?.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    return (
+      host === "localhost" ||
+      host === "::1" ||
+      host === "127.0.0.1" ||
+      /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function extractEndpointHost(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl?.trim()) return undefined;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function describeOfflineRulesDisclosure(): AiProviderDisclosure {
+  return {
+    category: "offline-rules",
+    categoryLabel: t("consent.catOfflineRules"),
+    sendsToRemoteModel: false,
+    serviceTarget: t("consent.targetOfflineRules"),
+    quotaSource: t("consent.quotaOfflineRules"),
+    costEstimateKind: "none",
+    costEstimateLabel: t("consent.costOfflineRules"),
+  };
+}
+
 /**
- * Builds the ordered fallback list of runnable provider instances for an AI organize job.
+ * Classifies an AI provider instance into a clear execution category
+ * (local on-device model vs signed-in CLI cloud account vs external custom API),
+ * identifying destination service, quota bearer, and cost estimate (explicitly unknown when unestimable).
+ */
+export function describeProviderService(
+  instance: AiProviderInstance,
+  status?: AiProviderProbeStatus,
+): AiProviderDisclosure {
+  const modelName = instance.defaultModel?.trim() || undefined;
+  const modelSuffix = modelName ? ` · ${modelName}` : "";
+
+  if (instance.kind === "openai-compatible") {
+    const endpointHost = extractEndpointHost(instance.apiBaseUrl);
+    const endpointLabel = endpointHost || t("consent.unsetEndpoint");
+    if (isLocalLoopbackUrl(instance.apiBaseUrl)) {
+      return {
+        category: "local-model",
+        categoryLabel: t("consent.catLocalModel"),
+        sendsToRemoteModel: false,
+        serviceTarget: t("consent.targetLocalModel", {
+          name: instance.displayName,
+          endpoint: endpointLabel,
+          model: modelName || t("consent.defaultModel"),
+        }),
+        endpointHost,
+        modelName,
+        quotaSource: t("consent.quotaLocalModel"),
+        costEstimateKind: "local-compute",
+        costEstimateLabel: t("consent.costLocalModel"),
+      };
+    }
+
+    return {
+      category: "external-api",
+      categoryLabel: t("consent.catExternalApi"),
+      sendsToRemoteModel: true,
+      serviceTarget: t("consent.targetExternalApi", {
+        name: instance.displayName,
+        endpoint: endpointLabel,
+        model: modelName || t("consent.defaultModel"),
+      }),
+      endpointHost,
+      modelName,
+      quotaSource: instance.apiKey?.trim()
+        ? t("consent.quotaExternalApiKey", { endpoint: endpointLabel })
+        : t("consent.quotaExternalApi", { endpoint: endpointLabel }),
+      costEstimateKind: "unknown",
+      costEstimateLabel: t("consent.costUnknown"),
+    };
+  }
+
+  const identityPart = status?.identity ? ` (${status.identity})` : "";
+  const methodLabel = status?.authMethodLabel
+    ? providerText(status.authMethodLabel)
+    : undefined;
+
+  if (instance.kind === "codex") {
+    const quotaSource =
+      status?.authMethodLabel === "OpenAI API Key"
+        ? t("consent.quotaOpenAiKey")
+        : methodLabel
+          ? t("consent.quotaSignedInMethod", {
+              provider: "OpenAI",
+              method: methodLabel,
+              identity: identityPart,
+            })
+          : t("consent.quotaCodexDefault", { identity: identityPart });
+    return {
+      category: "cli-cloud-account",
+      categoryLabel: t("consent.catCliCloud"),
+      sendsToRemoteModel: true,
+      serviceTarget: t("consent.targetCodex", {
+        name: instance.displayName,
+        model: modelSuffix,
+        identity: identityPart,
+      }),
+      modelName,
+      quotaSource,
+      costEstimateKind: "unknown",
+      costEstimateLabel: t("consent.costUnknown"),
+    };
+  }
+
+  if (instance.kind === "claude") {
+    const quotaSource =
+      status?.authMethodLabel === "Anthropic API Key"
+        ? t("consent.quotaAnthropicKey")
+        : methodLabel
+          ? t("consent.quotaSignedInMethod", {
+              provider: "Anthropic Claude",
+              method: methodLabel,
+              identity: identityPart,
+            })
+          : t("consent.quotaClaudeDefault", { identity: identityPart });
+    return {
+      category: "cli-cloud-account",
+      categoryLabel: t("consent.catCliCloud"),
+      sendsToRemoteModel: true,
+      serviceTarget: t("consent.targetClaude", {
+        name: instance.displayName,
+        model: modelSuffix,
+        identity: identityPart,
+      }),
+      modelName,
+      quotaSource,
+      costEstimateKind: "unknown",
+      costEstimateLabel: t("consent.costUnknown"),
+    };
+  }
+
+  // Google (Gemini CLI)
+  const quotaSource =
+    status?.authMethodLabel === "Gemini API Key"
+      ? t("consent.quotaGeminiKey")
+      : status?.authMethodLabel === "Vertex AI"
+        ? t("consent.quotaVertexAi")
+        : t("consent.quotaGoogleDefault", { identity: identityPart });
+  return {
+    category: "cli-cloud-account",
+    categoryLabel: t("consent.catCliCloud"),
+    sendsToRemoteModel: true,
+    serviceTarget: t("consent.targetGoogle", {
+      name: instance.displayName,
+      model: modelSuffix,
+      identity: identityPart,
+    }),
+    modelName,
+    quotaSource,
+    costEstimateKind: "unknown",
+    costEstimateLabel: t("consent.costUnknown"),
+  };
+}
+
+/**
+ * Builds the ordered candidate list of runnable provider instances for an AI organize job.
  * - `"auto"`: all enabled instances, ordering `ready` instances first (in user list order), followed by other enabled instances.
  * - Legacy `"openai"` / `"google"`: maps to matching enabled kind instances.
- * - Specific `instanceId`: places that instance first (if enabled), without forcing disabled ones.
+ * - Specific `instanceId`: returns ONLY that instance (if enabled), never silently falling back to unrelated providers.
  */
 export function resolveExecutionOrder(
   instances: readonly AiProviderInstance[],
@@ -440,7 +639,28 @@ export function resolveExecutionOrder(
     if (matching.length > 0) return matching;
   }
 
-  return choice.startsWith("google-") || choice === "google" ? [] : enabled;
+  // Never silently fall back to unrelated providers when an explicit choice does not match.
+  return [];
+}
+
+/**
+ * Restricts candidate provider instances strictly to the confirmed primary provider
+ * plus any fallback providers explicitly authorized by the user.
+ */
+export function resolveAuthorizedInstances(
+  candidates: readonly AiProviderInstance[],
+  auth?: FailoverAuthorization,
+): AiProviderInstance[] {
+  if (candidates.length === 0) return [];
+  const primary = candidates[0]!;
+  if (!auth?.allowFallback || !auth.authorizedFallbackIds?.length) {
+    return [primary];
+  }
+  const allowed = new Set(auth.authorizedFallbackIds);
+  const fallbacks = candidates
+    .slice(1)
+    .filter((inst) => inst.id !== primary.id && allowed.has(inst.id));
+  return [primary, ...fallbacks];
 }
 
 // Single quotes keep user-entered paths literal, except for an explicit ~/ prefix.
