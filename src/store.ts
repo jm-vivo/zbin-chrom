@@ -78,7 +78,6 @@ import {
 } from "./core/organizer";
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
-import { loadDemoDataset } from "./core/sample-data";
 import { createIndex, search } from "./core/search";
 import { detectAndImportFile } from "./core/smart-import";
 import type { TagTone } from "./core/tag-tone";
@@ -136,7 +135,6 @@ const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
 const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
-const _isDemoMode = signal<boolean>(false);
 const _discoveryErrors = signal<DiscoveryError[]>([]);
 const _toast = signal<string | null>(null);
 const _recentOpenedIds = signal<string[]>([]);
@@ -364,10 +362,6 @@ export function syncStatus(): SyncStatus {
 
 export function lastSyncedAt(): number | null {
   return _lastSyncedAt();
-}
-
-export function isDemoMode(): boolean {
-  return _isDemoMode();
 }
 
 export function discoveryErrors(): DiscoveryError[] {
@@ -956,27 +950,7 @@ export function setAppLocale(next: "zh-CN" | "en"): void {
   setLocale(next);
 }
 
-export function loadDemo(): void {
-  const demo = loadDemoDataset();
-  batch(() => {
-    _isDemoMode.set(true);
-    setSourceFilter(null);
-    _activeView.set("all");
-    _query.set("");
-    _sources.set(demo.sources);
-    _rawBookmarks.set(demo.rawBookmarks);
-    _userData.set({ ...demo.userData, ..._userData() });
-    _healthMap.set(demo.healthByCanonicalUrl);
-    _lastSyncedAt.set(1797673200000);
-    _syncStatus.set("ready");
-    _activePage.set("library");
-    _selectedId.set(null);
-  });
-  showToast(t("toast.demo"));
-}
-
 export async function syncAll(options?: {
-  forceReal?: boolean;
   silent?: boolean;
 }): Promise<void> {
   if (untracked(() => _syncStatus()) === "syncing") return;
@@ -997,13 +971,6 @@ export async function syncAll(options?: {
       if (loadedProviders.length > 0) {
         _selectedProviderId.set(loadedProviders[0]!.id);
       }
-    }
-
-    if (untracked(() => _isDemoMode()) && !options?.forceReal) {
-      _lastSyncedAt.set(Date.now());
-      _syncStatus.set("ready");
-      if (!options?.silent) showToast(t("toast.refreshed"));
-      return;
     }
 
     const prevEnabled = new Map(
@@ -1060,12 +1027,8 @@ export async function syncAll(options?: {
     }
 
     batch(() => {
-      if (options?.forceReal) {
-        _isDemoMode.set(false);
-        _healthMap.set({});
-      }
       _sources.set(mergedSources);
-      if (options?.forceReal || !sourceFilter()) setSourceFilter(null);
+      if (!sourceFilter()) setSourceFilter(null);
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
       _lastSyncedAt.set(now);
@@ -1108,27 +1071,25 @@ export async function pollInjectedChanges(): Promise<void> {
   if (sig !== _lastInjectedSignature) {
     _lastInjectedSignature = sig;
     if (sig.length > 0) {
-      await syncAll({ forceReal: true });
+      await syncAll();
       return;
     }
-    if (!untracked(() => _isDemoMode())) {
-      await syncAll({ forceReal: true, silent: true });
-      return;
-    }
+    await syncAll({ silent: true });
+    return;
   }
 
   // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
-  if (_waitingForPermission && !untracked(() => _isDemoMode())) {
+  if (_waitingForPermission) {
     const discovered = await discoverSources();
     if (discovered.sources.length > 0) {
       _waitingForPermission = false;
-      await syncAll({ forceReal: true });
+      await syncAll();
     }
   }
 }
 
 export async function pollSourceChanges(): Promise<void> {
-  if (untracked(() => _isDemoMode() || _syncStatus() === "syncing")) return;
+  if (untracked(() => _syncStatus() === "syncing")) return;
   const current = untracked(() => _sources());
   if (current.length === 0) return;
 
@@ -1269,22 +1230,14 @@ async function applyImportedEntries(
   if (addedSources.length > 0) {
     const addedIds = new Set(addedSources.map((s) => s.id));
     batch(() => {
-      const wasDemo = _isDemoMode();
-      _isDemoMode.set(false);
-      if (wasDemo) {
-        _healthMap.set({});
-        _sources.set(addedSources);
-        _rawBookmarks.set(addedRaw);
-      } else {
-        _sources.update((prev) => [
-          ...prev.filter((s) => !addedIds.has(s.id)),
-          ...addedSources,
-        ]);
-        _rawBookmarks.update((prev) => [
-          ...prev.filter((b) => !addedIds.has(b.sourceId)),
-          ...addedRaw,
-        ]);
-      }
+      _sources.update((prev) => [
+        ...prev.filter((s) => !addedIds.has(s.id)),
+        ...addedSources,
+      ]);
+      _rawBookmarks.update((prev) => [
+        ...prev.filter((b) => !addedIds.has(b.sourceId)),
+        ...addedRaw,
+      ]);
       _lastSyncedAt.set(Date.now());
       _syncStatus.set("ready");
       _activePage.set("library");

@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
-  bridgePort, bridgeStatus, discoveryErrors, loadDemo, openSystemPrivacySettings,
+  bridgePort, bridgeStatus, discoveryErrors, openSystemPrivacySettings,
   pickAndImportFiles, prepareExtensionInstall, setActivePage,
 } from "../store";
 import { Button } from "../ui/Button";
@@ -16,8 +16,6 @@ export function PermissionNotice() {
       <View class="flex-row flex-wrap items-center gap-2">
         <Button testID="pick-import-btn" variant="primary" size="sm"
           label={t("actions.import")} onPress={() => void pickAndImportFiles()} />
-        <Button testID="load-demo-btn" variant="secondary" size="sm"
-          label={t("actions.useDemo")} onPress={() => loadDemo()} />
       </View>
       <View class="gap-2">
         <If when={discoveryErrors().length > 0}>

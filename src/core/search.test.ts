@@ -1,10 +1,10 @@
 import { describe, expect, test } from "nsh/test";
 import { buildLibrary } from "./library";
-import { loadDemoDataset } from "./sample-data";
+import { loadSampleLibraryFixture } from "../../tests/sample-fixture";
 import { createIndex, search } from "./search";
 
 describe("search engine", () => {
-  const demo = loadDemoDataset();
+  const demo = loadSampleLibraryFixture();
   const items = buildLibrary(
     demo.rawBookmarks,
     demo.userData,

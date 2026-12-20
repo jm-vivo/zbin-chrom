@@ -10,8 +10,6 @@ import {
   copyExtensionsUrl,
   discoveryErrors,
   extensionDir,
-  isDemoMode,
-  loadDemo,
   openSystemPrivacySettings,
   pickAndImportFiles,
   prepareExtensionInstall,
@@ -67,12 +65,6 @@ export function SourcesPage() {
         <View class="flex-row items-center gap-2">
           <Button
             size="sm"
-            variant="secondary"
-            label={t("actions.useDemo")}
-            onPress={() => loadDemo()}
-          />
-          <Button
-            size="sm"
             variant="primary"
             label={
               syncStatus() === "syncing"
@@ -81,7 +73,7 @@ export function SourcesPage() {
             }
             disabled={syncStatus() === "syncing"}
             onPress={() => {
-              void syncAll({ forceReal: true });
+              void syncAll();
             }}
           />
           <Button
@@ -196,23 +188,6 @@ export function SourcesPage() {
             {t("sources.drop")}
           </Text>
         </View>
-
-        {/* Demo mode exit bar */}
-        <If when={isDemoMode()}>
-          <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-warning/45 bg-card px-4 py-3">
-            <Text class="text-xs text-foreground">
-              {t("sources.demo")}
-            </Text>
-            <Button
-              size="sm"
-              variant="secondary"
-              label={t("sources.exitDemo")}
-              onPress={() => {
-                void syncAll({ forceReal: true });
-              }}
-            />
-          </View>
-        </If>
 
         {/* Subtle permission hint if local scan had EPERM */}
         <If when={discoveryErrors().length > 0}>

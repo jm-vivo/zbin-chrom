@@ -1,7 +1,15 @@
 import { describe, expect, open, test } from "nsh/test";
+import {
+  buildSampleImportFiles,
+  SAMPLE_IMPORTED_SOURCE_IDS,
+} from "./tests/sample-fixture";
+
+const CHROME_WORK_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Profile 1"]!;
+const EDGE_DEFAULT_ID = SAMPLE_IMPORTED_SOURCE_IDS["edge:Default"]!;
+const ARC_DESIGN_ID = SAMPLE_IMPORTED_SOURCE_IDS["arc:Default"]!;
 
 describe("书签中枢 App E2E", () => {
-  test("loads demo data, filters with search query, and shows URL in inspector", async () => {
+  test("imports bookmark fixtures, filters with search query, and shows URL in inspector", async () => {
     const app = await open("./App.tsx", {
       width: 1200,
       height: 760,
@@ -10,20 +18,17 @@ describe("书签中枢 App E2E", () => {
     });
 
     await app.waitUntil(
-      () =>
-        app.shows("id:load-demo-btn") ||
-        app.shows("id:empty-load-demo-btn") ||
-        app.shows("id:bookmark-list"),
+      () => app.shows("id:pick-import-btn") || app.shows("id:bookmark-list"),
       { timeout: 5000 },
     );
+    expect(app.shows("id:load-demo-btn")).toBe(false);
 
-    if (app.shows("id:load-demo-btn")) {
-      await app.press("id:load-demo-btn");
-    } else if (app.shows("id:empty-load-demo-btn")) {
-      await app.press("id:empty-load-demo-btn");
+    app.onPick(() => buildSampleImportFiles());
+    if (app.shows("id:pick-import-btn")) {
+      await app.press("id:pick-import-btn");
     } else {
       await app.press("id:nav-sources-page");
-      await app.press("使用演示数据");
+      await app.press("id:sources-pick-file-btn");
     }
 
     await app.waitUntil(
@@ -126,6 +131,7 @@ describe("书签中枢 App E2E", () => {
     await app.press("id:nav-sources-page");
     await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
     expect(app.shows("id:account-connect-wizard")).toBe(true);
+    expect(app.texts()).not.toContain("使用演示数据");
     expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
 
     // Test 1-click file picker import on SourcesPage
@@ -255,9 +261,11 @@ describe("书签中枢 App E2E", () => {
 describe("方案 16 · 书签库", () => {
   async function openLibrary(width: number, height: number, locale = "zh-CN") {
     const app = await open("./App.tsx", { width, height, platform: "macos", locale });
-    await app.waitUntil(() => app.shows("id:load-demo-btn"));
-    expect(app.layout("id:load-demo-btn")?.clipped).toBe(false);
-    await app.press("id:load-demo-btn");
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    expect(app.shows("id:load-demo-btn")).toBe(false);
+    expect(app.layout("id:pick-import-btn")?.clipped).toBe(false);
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
     await app.waitUntil(() => app.shows("id:inspector-open-btn"));
     return app;
   }
@@ -286,7 +294,7 @@ describe("方案 16 · 书签库", () => {
         expect(box("inspector-copy-btn").y).toBe(box("inspector-open-btn").y);
         expect(sheet.y + sheet.height - box("inspector-open-btn").y < 65).toBe(true);
         for (const id of ["sidebar-brand-logo", "sidebar-brand-logo-image", "nav-all", "nav-settings-page", "source-chip-all",
-          "source-chip-chrome:Profile 1", "source-menu", "sort-bar", "inspector-open-btn", "inspector-copy-btn"]) {
+          `source-chip-${CHROME_WORK_ID}`, "source-menu", "sort-bar", "inspector-open-btn", "inspector-copy-btn"]) {
           const b = box(id);
           expect([id, b.clipped, b.x + b.width <= width, b.y + b.height <= height]).toEqual([id, false, true, true]);
         }
@@ -298,36 +306,36 @@ describe("方案 16 · 书签库", () => {
     const app = await openLibrary(1200, 760);
     await app.press("id:nav-starred");
     await app.type("id:main-search-input", "site:nsh.dev");
-    await app.press("id:source-chip-chrome:Profile 1");
-    expect(app.texts()).toContain("打开 Chrome·工作");
-    await app.press("id:source-chip-edge:Default");
+    await app.press(`id:source-chip-${CHROME_WORK_ID}`);
+    expect(app.texts()).toContain("打开 Chrome");
+    await app.press(`id:source-chip-${EDGE_DEFAULT_ID}`);
     expect(app.value("id:main-search-input")).toBe("site:nsh.dev");
-    expect(app.texts()).toContain("打开 Edge·默认");
+    expect(app.texts()).toContain("打开 Edge");
     expect(app.texts()).toContain("2 来源");
     await app.press("id:inspector-copy-btn");
     expect(app.clipboard()).toBe("https://nsh.dev/docs/project-structure/");
     await app.press("id:inspector-star");
     expect(app.shows("id:inspector-open-btn")).toBe(false);
     await app.press("id:nav-all");
-    expect(app.texts()).toContain("打开 Edge·默认");
+    expect(app.texts()).toContain("打开 Edge");
     await app.press("id:source-chip-all");
-    expect(app.texts()).toContain("打开 Chrome·工作");
+    expect(app.texts()).toContain("打开 Chrome");
     expect(app.value("id:main-search-input")).toBe("site:nsh.dev");
   });
 
   test("makes offscreen profiles accessible and resets a disabled source", async () => {
     const app = await openLibrary(860, 520);
     await app.press("id:source-menu");
-    await app.press("id:source-option-arc:Default");
-    expect(app.layout("id:source-chip-arc:Default")?.clipped).toBe(false);
-    expect(app.texts()).toContain("打开 Arc·设计");
+    await app.press(`id:source-option-${ARC_DESIGN_ID}`);
+    expect(app.layout(`id:source-chip-${ARC_DESIGN_ID}`)?.clipped).toBe(false);
+    expect(app.texts()).toContain("打开 Arc");
     await app.press("id:source-chip-all");
-    expect(app.layout("id:source-chip-chrome:Profile 1")?.clipped).toBe(false);
-    await app.press("id:source-chip-chrome:Profile 1");
+    expect(app.layout(`id:source-chip-${CHROME_WORK_ID}`)?.clipped).toBe(false);
+    await app.press(`id:source-chip-${CHROME_WORK_ID}`);
     await app.press("id:nav-sources-page");
-    await app.press("id:source-enabled-chrome:Profile 1");
+    await app.press(`id:source-enabled-${CHROME_WORK_ID}`);
     await app.press("id:nav-all");
-    expect(app.shows("id:source-chip-chrome:Profile 1")).toBe(false);
+    expect(app.shows(`id:source-chip-${CHROME_WORK_ID}`)).toBe(false);
     expect(app.viewStyle("id:source-chip-all")?.backgroundColor).toBe("#1e293bff");
     expect(app.shows("id:inspector-open-btn")).toBe(true);
   });
@@ -342,7 +350,7 @@ describe("方案 16 · 书签库", () => {
     expect(app.texts()).toContain("#临时目录/界面");
     await app.press("#临时目录/界面");
     expect(app.shows("id:active-tag-banner")).toBe(true);
-    await app.press("id:source-chip-arc:Default");
+    await app.press(`id:source-chip-${ARC_DESIGN_ID}`);
     expect(app.shows("id:inspector-open-btn")).toBe(false);
     await app.press("id:clear-library-filters");
     expect(app.shows("id:active-tag-banner")).toBe(false);
@@ -356,7 +364,8 @@ describe("方案 16 · 书签库", () => {
     expect(app.layout("id:selection-stripe")?.clipped).toBe(false);
     await app.press("id:filter-toggle");
     await app.press("id:nav-dead");
-    expect(app.texts()).toContain("Possibly dead");
+    expect(app.texts()).toContain("Dead Links");
+    expect(app.texts()).toContain("Dead Links · 0");
     await app.press("id:nav-all");
     await app.press("id:nav-inbox");
     expect(app.shows("id:inspector-open-btn")).toBe(true);

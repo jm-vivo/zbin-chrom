@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { buildSampleImportFiles } from "./tests/sample-fixture";
 
 test("Issue #12: switching languages updates existing controls and newly opened pages", async () => {
   const app = await open("./App.tsx", {
@@ -27,8 +28,10 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   await app.press("id:add-provider-btn");
   check("OpenAI-compatible API");
   await app.press("id:nav-sources-page");
-  check("Connected Browsers & Accounts", "Load Demo Data");
-  await app.press("Load Demo Data");
+  check("Connected Browsers & Accounts");
+  expect(app.texts()).not.toContain("Load Demo Data");
+  app.onPick(() => buildSampleImportFiles());
+  await app.press("id:sources-pick-file-btn");
   await app.press("id:nav-tags-page");
   check("Tag Directory", "By Name", "Expand All");
   await app.press("id:nav-organize-page");

@@ -2,7 +2,7 @@ import { Text, View } from "nsh";
 import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  activePage, bridgeStatus, exportHtml, isDemoMode, lastSyncedAt, results,
+  activePage, bridgeStatus, exportHtml, lastSyncedAt, results,
   setActivePage, setQuickOpen, syncAll, syncStatus,
 } from "../store";
 import { Hint } from "../ui/Hint";
@@ -31,9 +31,6 @@ export function StatusBar() {
         <Text class="line-clamp-1 text-xs text-muted-foreground">
           {library() ? t("status.total", { count: results().length }) : syncLabel()}
         </Text>
-        <If when={isDemoMode()}>
-          <Text class="text-xs font-medium text-warning">{t("status.demoMode")}</Text>
-        </If>
       </View>
       <If when={!library()}>
         <View testID="sidebar-connect-accounts-btn" role="button"
