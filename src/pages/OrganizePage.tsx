@@ -1,3 +1,4 @@
+import { basename } from "path";
 import { t, type TranslationKey } from "nsh/i18n";
 import { effect, Scroll, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
@@ -8,6 +9,7 @@ import {
 } from "../core/ai-organize";
 import { formatProviderRowSubtitle } from "../core/ai-providers";
 import {
+  aiApplyError,
   aiError,
   aiFetchSiteInfo,
   aiInstruction,
@@ -22,16 +24,25 @@ import {
   aiScope,
   aiTargetCount,
   applyPendingAiPlan,
+  backupRecords,
+  batchApplying,
   cancelAiOrganize,
   canUndoOrganize,
+  describePersistenceError,
   discardPendingAiPlan,
+  dismissAiApplyError,
+  dismissRuleOrganizeError,
   formatSourceLabel,
   items,
   lastOrganizeReport,
+  openBackupRecoverySettings,
   openProviderSettings,
   organizeOptions,
   organizePlan,
   refreshAiProviders,
+  retryApplyPendingAiPlan,
+  retryRuleOrganize,
+  ruleOrganizeError,
   runAutoOrganize,
   setActivePage,
   setAiFetchSiteInfo,
@@ -96,15 +107,27 @@ export function OrganizePage() {
           </Text>
         </View>
 
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Button
+            testID="organize-open-backups-btn"
+            size="sm"
+            variant="ghost"
+            label={
+              backupRecords().length > 0
+                ? t("backup.openRecords", { count: backupRecords().length })
+                : t("backup.openRecordsPlain")
+            }
+            onPress={() => openBackupRecoverySettings()}
+          />
           <If when={canUndoOrganize()}>
             <Button
               testID="undo-auto-organize-btn"
               size="sm"
               variant="secondary"
+              disabled={batchApplying()}
               label={t("organize.undo")}
               onPress={() => {
-                undoLastOrganize();
+                void undoLastOrganize();
               }}
             />
           </If>
@@ -112,11 +135,13 @@ export function OrganizePage() {
             testID="run-auto-organize-btn"
             size="sm"
             variant="secondary"
-            disabled={!hasChanges()}
+            disabled={!hasChanges() || batchApplying()}
             label={
-              hasChanges()
-                ? t("organize.runRules", { count: summary().totalAffectedItems })
-                : t("organize.done")
+              batchApplying()
+                ? t("organize.applying")
+                : hasChanges()
+                  ? t("organize.runRules", { count: summary().totalAffectedItems })
+                  : t("organize.done")
             }
             onPress={() => {
               void runAutoOrganize();
@@ -132,14 +157,66 @@ export function OrganizePage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        {/* Rule Organize / Undo Write Failure Banner */}
+        <If when={ruleOrganizeError()}>
+          {(err) => (
+            <View
+              testID="rule-organize-error-banner"
+              class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-destructive/45 bg-card px-4 py-3"
+            >
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-sm font-semibold text-destructive">
+                  ⚠{" "}
+                  {err().operation === "undo-organize"
+                    ? t("organize.undoAbortedTitle")
+                    : t("organize.ruleAbortedTitle")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.ruleAbortedHint", {
+                    reason: describePersistenceError(err().error),
+                  })}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label={t("organize.dismiss")}
+                  onPress={() => dismissRuleOrganizeError()}
+                />
+                <Button
+                  testID="retry-rule-organize-btn"
+                  size="sm"
+                  variant="destructive"
+                  disabled={batchApplying()}
+                  label={
+                    batchApplying()
+                      ? t("organize.applying")
+                      : err().operation === "undo-organize"
+                        ? t("organize.retryUndo")
+                        : t("organize.retryRules")
+                  }
+                  onPress={() => {
+                    if (err().operation === "undo-organize") {
+                      void undoLastOrganize();
+                    } else {
+                      void retryRuleOrganize();
+                    }
+                  }}
+                />
+              </View>
+            </View>
+          )}
+        </If>
+
         {/* Completion Report Banner */}
         <If when={lastOrganizeReport()}>
           {(report) => (
             <View
               testID="organize-report-banner"
-              class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-primary/45 bg-accent px-4 py-3"
+              class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-primary/45 bg-accent px-4 py-3"
             >
-              <View class="flex-1 gap-0.5">
+              <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-sm font-semibold text-accent-foreground">
                   ✦{" "}
                   {report().mode === "ai"
@@ -151,17 +228,28 @@ export function OrganizePage() {
                     ? t("organize.aiDetails", { titles: report().summary.titleCleanCount }) +
                       (report().summary.staleCount ? t("organize.dead", { count: report().summary.staleCount }) : "")
                     : t("organize.stats", { tags: report().summary.tagsAddedCount, groups: report().summary.duplicateMergeCount, titles: report().summary.titleCleanCount, archived: report().summary.staleCount })}
-                  {report().backupPath ? t("organize.backup") : ""}
+                  {report().backupPath
+                    ? t("backup.savedFile", { file: basename(report().backupPath!) })
+                    : ""}
                 </Text>
               </View>
-              <Button
-                size="sm"
-                variant="secondary"
-                label={t("organize.undoThis")}
-                onPress={() => {
-                  undoLastOrganize();
-                }}
-              />
+              <View class="flex-row items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label={t("backup.openRecordsPlain")}
+                  onPress={() => openBackupRecoverySettings()}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={batchApplying()}
+                  label={t("organize.undoThis")}
+                  onPress={() => {
+                    void undoLastOrganize();
+                  }}
+                />
+              </View>
             </View>
           )}
         </If>
@@ -494,13 +582,60 @@ export function OrganizePage() {
                       testID="apply-ai-plan-btn"
                       size="sm"
                       variant="primary"
-                      label={t("organize.apply", { count: pending().items.length })}
+                      disabled={batchApplying()}
+                      label={
+                        batchApplying()
+                          ? t("organize.applying")
+                          : t("organize.apply", { count: pending().items.length })
+                      }
                       onPress={() => {
                         void applyPendingAiPlan();
                       }}
                     />
                   </View>
                 </View>
+
+                <If when={aiApplyError()}>
+                  {(err) => (
+                    <View
+                      testID="ai-apply-error-banner"
+                      class="flex-row flex-wrap items-center justify-between gap-2.5 rounded-(--radius) border border-destructive/45 bg-card p-3"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-xs font-semibold text-destructive">
+                          ⚠ {t("organize.aiAbortedTitle")}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {t("organize.aiAbortedHint", {
+                            reason: describePersistenceError(err().error),
+                          })}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label={t("organize.dismiss")}
+                          onPress={() => dismissAiApplyError()}
+                        />
+                        <Button
+                          testID="retry-ai-apply-btn"
+                          size="sm"
+                          variant="destructive"
+                          disabled={batchApplying()}
+                          label={
+                            batchApplying()
+                              ? t("organize.applying")
+                              : t("organize.retryAi")
+                          }
+                          onPress={() => {
+                            void retryApplyPendingAiPlan();
+                          }}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </If>
 
                 <View class="gap-2">
                   <Each of={pending().items.slice(0, MAX_AI_PREVIEW)}>
@@ -590,11 +725,13 @@ export function OrganizePage() {
               testID="hero-run-organize-btn"
               size="md"
               variant="secondary"
-              disabled={!hasChanges()}
+              disabled={!hasChanges() || batchApplying()}
               label={
-                hasChanges()
-                  ? t("organize.cleanup")
-                  : t("organize.complete")
+                batchApplying()
+                  ? t("organize.applying")
+                  : hasChanges()
+                    ? t("organize.cleanup")
+                    : t("organize.complete")
               }
               onPress={() => {
                 void runAutoOrganize();

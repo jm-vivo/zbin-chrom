@@ -3,6 +3,21 @@ import type { BrowserKind, Source, UserData, UserItemMeta } from "./types";
 
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 
+export type BackupKind =
+  | "manual"
+  | "rule-organize"
+  | "ai-organize"
+  | "pre-restore"
+  | "legacy";
+
+const VALID_BACKUP_KINDS: ReadonlySet<string> = new Set<BackupKind>([
+  "manual",
+  "rule-organize",
+  "ai-organize",
+  "pre-restore",
+  "legacy",
+]);
+
 const VALID_BROWSERS: ReadonlySet<string> = new Set<BrowserKind>([
   "chrome",
   "edge",
@@ -15,6 +30,8 @@ const VALID_BROWSERS: ReadonlySet<string> = new Set<BrowserKind>([
 export interface BackupPayload {
   schemaVersion: typeof BACKUP_SCHEMA_VERSION;
   exportedAt: number;
+  kind?: BackupKind;
+  label?: string;
   sources: Source[];
   userData: UserData;
   collections: Collection[];
@@ -27,6 +44,8 @@ export interface BackupExportInput {
   collections?: readonly Collection[];
   rules?: readonly AutoTagRule[];
   exportedAt?: number;
+  kind?: BackupKind;
+  label?: string;
 }
 
 export class BackupParseError extends Error {
@@ -74,7 +93,7 @@ function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   return out;
 }
 
-function cloneUserData(userData: UserData): UserData {
+export function cloneUserData(userData: UserData): UserData {
   const out: UserData = {};
   for (const [id, meta] of Object.entries(userData)) {
     out[id] = cloneUserMeta(meta);
@@ -335,6 +354,8 @@ export function exportBackupJson(input: BackupExportInput): string {
   const payload: BackupPayload = {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: input.exportedAt ?? Date.now(),
+    ...(input.kind ? { kind: input.kind } : {}),
+    ...(input.label?.trim() ? { label: input.label.trim() } : {}),
     sources: (input.sources ?? []).map((s) => ({ ...s })),
     userData: cloneUserData(input.userData ?? {}),
     collections: (input.collections ?? []).map((c) => ({
@@ -386,6 +407,19 @@ export function parseBackupJson(json: string): BackupPayload {
     );
   }
 
+  if (
+    parsed.kind !== undefined &&
+    (typeof parsed.kind !== "string" || !VALID_BACKUP_KINDS.has(parsed.kind))
+  ) {
+    throw new BackupParseError(
+      `Invalid backup: unsupported kind "${String(parsed.kind)}"`,
+    );
+  }
+
+  if (parsed.label !== undefined && typeof parsed.label !== "string") {
+    throw new BackupParseError("Invalid backup: label must be a string");
+  }
+
   if (!Array.isArray(parsed.sources)) {
     throw new BackupParseError("Invalid backup: sources must be an array");
   }
@@ -403,7 +437,7 @@ export function parseBackupJson(json: string): BackupPayload {
   }
   const rules = parsed.rules.map((r, i) => validateRule(r, i));
 
-  return {
+  const result: BackupPayload = {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: parsed.exportedAt,
     sources,
@@ -411,6 +445,13 @@ export function parseBackupJson(json: string): BackupPayload {
     collections,
     rules,
   };
+  if (parsed.kind !== undefined) {
+    result.kind = parsed.kind as BackupKind;
+  }
+  if (parsed.label !== undefined) {
+    result.label = parsed.label;
+  }
+  return result;
 }
 
 /**

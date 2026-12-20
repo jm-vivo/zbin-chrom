@@ -1,19 +1,243 @@
 import fs from "fs/promises";
-import { join } from "path";
+import { Storage } from "nsh";
+import { basename, join } from "path";
 import process from "process";
 import {
   createDefaultProviderInstances,
   sanitizeProviderInstances,
   type AiProviderInstance,
 } from "./ai-providers";
+import {
+  parseBackupJson,
+  type BackupKind,
+  type BackupPayload,
+} from "./backup";
 import type { UserData } from "./types";
 
 const LIBRARY_FILE = "library.json";
 const AI_PROVIDERS_FILE = "ai-providers.json";
+const EXPORTS_DIR = "exports";
 
-function resolveDataDir(override?: string | null): string | null {
-  const dir = override ?? process.dataDir;
-  return dir && dir.trim() ? dir : null;
+export interface PersistenceFs {
+  exists(path: string): Promise<boolean>;
+  readFile(path: string, encoding: "utf8"): Promise<string>;
+  writeFile(path: string, data: string): Promise<void>;
+  readdir(path: string): Promise<string[]>;
+  stat(path: string): Promise<{ size: number; mtimeMs: number }>;
+  mkdir(path: string, options?: { recursive?: boolean | null } | null): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+}
+
+export interface PersistenceOptions {
+  dataDir?: string | null;
+  fs?: PersistenceFs;
+}
+
+export type PersistenceErrorCode =
+  | "E_NO_DATA_DIR"
+  | "E_PERMISSION_DENIED"
+  | "E_NO_SPACE"
+  | "E_IO";
+
+export interface PersistenceErrorInfo {
+  code: PersistenceErrorCode;
+  rawCode?: string;
+  path?: string;
+  message: string;
+}
+
+export type PersistResult =
+  | { ok: true; path: string }
+  | { ok: false; error: PersistenceErrorInfo };
+
+export interface WriteBackupOptions extends PersistenceOptions {
+  now?: Date;
+  kind?: BackupKind;
+}
+
+export interface WriteExportOptions extends PersistenceOptions {
+  now?: Date;
+}
+
+export interface BackupRecord {
+  /** Stable identifier (basename, e.g. `backup-2026-12-20_18-05-09-001-manual.json`). */
+  id: string;
+  /** Full path to the backup JSON file. */
+  path: string;
+  /** Filename without directory prefix. */
+  fileName: string;
+  /** Origin/trigger of this recovery point. */
+  kind: BackupKind;
+  /** Creation timestamp in epoch ms. */
+  createdAt: number;
+  /** Optional descriptive label stored in the backup payload. */
+  label?: string;
+  /** Size in bytes. */
+  sizeBytes: number;
+  /** Number of bookmark metadata records in `userData`. */
+  itemCount: number;
+  /** Number of sources captured in the backup. */
+  sourceCount: number;
+}
+
+export class PersistenceError extends Error {
+  readonly code: PersistenceErrorCode;
+  readonly rawCode?: string;
+  readonly path?: string;
+
+  constructor(info: PersistenceErrorInfo) {
+    super(info.message);
+    this.name = "PersistenceError";
+    this.code = info.code;
+    this.rawCode = info.rawCode;
+    this.path = info.path;
+  }
+
+  toInfo(): PersistenceErrorInfo {
+    return {
+      code: this.code,
+      ...(this.rawCode ? { rawCode: this.rawCode } : {}),
+      ...(this.path ? { path: this.path } : {}),
+      message: this.message,
+    };
+  }
+}
+
+let _defaultConfig: PersistenceOptions | null = null;
+const _inFlightExportSeq = new Map<string, number>();
+const _reservedExportPaths = new Set<string>();
+let _tempNonce = 0;
+
+/**
+ * Overrides default persistence `fs` / `dataDir` (primarily for deterministic unit & store tests).
+ * Pass `null` to restore defaults (`fs/promises` + `process.dataDir`).
+ */
+export function setPersistenceConfig(config: PersistenceOptions | null): void {
+  _defaultConfig = config;
+  _inFlightExportSeq.clear();
+  _reservedExportPaths.clear();
+}
+
+const STORAGE_FS_ROOT = "/__nsh_storage__";
+const STORAGE_KEY_PREFIX = "zbin_vfs:";
+
+function makeStorageNotFound(path: string): Error & { code: string } {
+  const err = new Error(`ENOENT: no such file '${path}'`) as Error & {
+    code: string;
+  };
+  err.code = "ENOENT";
+  return err;
+}
+
+function normalizeVirtualPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function createStorageBackedFs(): PersistenceFs {
+  const keyFor = (p: string) => `${STORAGE_KEY_PREFIX}${normalizeVirtualPath(p)}`;
+
+  return {
+    async exists(p: string) {
+      const norm = normalizeVirtualPath(p);
+      if (norm === STORAGE_FS_ROOT || norm === `${STORAGE_FS_ROOT}/${EXPORTS_DIR}`) {
+        return true;
+      }
+      const val = await Storage.getItem(keyFor(norm));
+      if (val !== null) return true;
+      const prefix = `${keyFor(norm)}/`;
+      const keys = await Storage.keys();
+      return keys.some((k) => k.startsWith(prefix));
+    },
+    async readFile(p: string) {
+      const val = await Storage.getItem(keyFor(p));
+      if (val === null) throw makeStorageNotFound(p);
+      return val;
+    },
+    async writeFile(p: string, data: string) {
+      await Storage.setItem(keyFor(p), data);
+    },
+    async readdir(p: string) {
+      const prefix = `${keyFor(p)}/`;
+      const keys = await Storage.keys();
+      const children = new Set<string>();
+      for (const k of keys) {
+        if (!k.startsWith(prefix)) continue;
+        const rest = k.slice(prefix.length);
+        const seg = rest.split("/")[0];
+        if (seg) children.add(seg);
+      }
+      return Array.from(children).sort();
+    },
+    async stat(p: string) {
+      const val = await Storage.getItem(keyFor(p));
+      if (val === null) throw makeStorageNotFound(p);
+      return {
+        size: new TextEncoder().encode(val).byteLength,
+        mtimeMs: Date.now(),
+      };
+    },
+    async mkdir() {
+      // Flat key namespace requires no directory creation
+    },
+    async rename(from: string, to: string) {
+      const val = await Storage.getItem(keyFor(from));
+      if (val === null) throw makeStorageNotFound(from);
+      await Storage.setItem(keyFor(to), val);
+      await Storage.removeItem(keyFor(from));
+    },
+    async unlink(p: string) {
+      await Storage.removeItem(keyFor(p));
+    },
+  };
+}
+
+const _storageFs = createStorageBackedFs();
+
+interface ResolvedTarget {
+  dir: string;
+  fsImpl: PersistenceFs;
+}
+
+function resolveTarget(
+  override?: string | null,
+  options?: PersistenceOptions,
+): ResolvedTarget | null {
+  const hasExplicitDir =
+    override !== undefined ||
+    options?.dataDir !== undefined ||
+    _defaultConfig?.dataDir !== undefined;
+  const raw =
+    override !== undefined
+      ? override
+      : options?.dataDir !== undefined
+        ? options.dataDir
+        : _defaultConfig?.dataDir !== undefined
+          ? _defaultConfig.dataDir
+          : process.dataDir;
+
+  if (raw && raw.trim()) {
+    return {
+      dir: raw,
+      fsImpl: options?.fs ?? _defaultConfig?.fs ?? fs,
+    };
+  }
+
+  // Only fall back to app-scoped `nsh` Storage when no explicit `dataDir` / `fs` was forced
+  // and the host runtime (e.g. headless `nsh test` or web) has no filesystem `process.dataDir`.
+  const hasExplicitFs = Boolean(options?.fs || _defaultConfig?.fs);
+  if (!hasExplicitDir && !hasExplicitFs) {
+    return {
+      dir: STORAGE_FS_ROOT,
+      fsImpl: _storageFs,
+    };
+  }
+
+  return null;
+}
+
+function getFs(options?: PersistenceOptions): PersistenceFs {
+  return options?.fs ?? _defaultConfig?.fs ?? fs;
 }
 
 function getErrorCode(err: unknown): string {
@@ -24,19 +248,217 @@ function getErrorCode(err: unknown): string {
   return "";
 }
 
+export function classifyPersistenceError(
+  err: unknown,
+  path?: string,
+): PersistenceErrorInfo {
+  if (err instanceof PersistenceError) {
+    return err.toInfo();
+  }
+  const rawCode = getErrorCode(err);
+  const msg = err instanceof Error ? err.message : String(err);
+
+  let code: PersistenceErrorCode = "E_IO";
+  if (
+    rawCode === "EACCES" ||
+    rawCode === "EPERM" ||
+    rawCode === "EROFS" ||
+    rawCode === "ERR_ACCESS_DENIED" ||
+    /EACCES|EPERM|EROFS|permission denied|read-only/i.test(msg)
+  ) {
+    code = "E_PERMISSION_DENIED";
+  } else if (
+    rawCode === "ENOSPC" ||
+    rawCode === "EDQUOT" ||
+    rawCode === "ERR_NSH_QUOTA_EXCEEDED" ||
+    /ENOSPC|EDQUOT|ERR_NSH_QUOTA_EXCEEDED|no space left|disk full|quota/i.test(msg)
+  ) {
+    code = "E_NO_SPACE";
+  } else if (
+    rawCode === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM" ||
+    /no app.*running|storage.*unavailable/i.test(msg)
+  ) {
+    code = "E_NO_DATA_DIR";
+  }
+
+  return {
+    code,
+    ...(rawCode ? { rawCode } : {}),
+    ...(path ? { path } : {}),
+    message: msg || code,
+  };
+}
+
+function noDataDirError(): PersistenceError {
+  return new PersistenceError({
+    code: "E_NO_DATA_DIR",
+    message: "Local data directory is unavailable",
+  });
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function formatLocalTimestampSlug(now: Date): string {
+  const y = now.getFullYear();
+  const m = pad2(now.getMonth() + 1);
+  const d = pad2(now.getDate());
+  const hh = pad2(now.getHours());
+  const mm = pad2(now.getMinutes());
+  const ss = pad2(now.getSeconds());
+  return `${y}-${m}-${d}_${hh}-${mm}-${ss}`;
+}
+
+function sanitizeBackupKindSlug(kind?: BackupKind): string {
+  switch (kind) {
+    case "rule-organize":
+      return "rule-organize";
+    case "ai-organize":
+      return "ai-organize";
+    case "pre-restore":
+      return "pre-restore";
+    case "legacy":
+      return "legacy";
+    case "manual":
+    default:
+      return "manual";
+  }
+}
+
+export function inferBackupKindFromFileName(fileName: string): BackupKind {
+  const lower = fileName.toLowerCase();
+  if (lower.includes("-rule-organize.") || lower.includes("-rule-organize-")) {
+    return "rule-organize";
+  }
+  if (lower.includes("-ai-organize.") || lower.includes("-ai-organize-")) {
+    return "ai-organize";
+  }
+  if (lower.includes("-pre-restore.") || lower.includes("-pre-restore-")) {
+    return "pre-restore";
+  }
+  if (lower.includes("-manual.") || lower.includes("-manual-")) {
+    return "manual";
+  }
+  return "legacy";
+}
+
+async function writeFileAtomic(
+  fsImpl: PersistenceFs,
+  dir: string,
+  filePath: string,
+  content: string,
+): Promise<void> {
+  // Storage.setItem replaces one key atomically. Staging a second key would
+  // double quota usage and could report failure after a successful replacement.
+  if (fsImpl === _storageFs) return fsImpl.writeFile(filePath, content);
+  await fsImpl.mkdir(dir, { recursive: true });
+  _tempNonce = (_tempNonce + 1) % 1_000_000;
+  const tmpPath = join(
+    dir,
+    `.tmp-${basename(filePath)}-${Date.now()}-${_tempNonce}`,
+  );
+  try {
+    await fsImpl.writeFile(tmpPath, content);
+    await fsImpl.rename(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (await fsImpl.exists(tmpPath)) {
+        await fsImpl.unlink(tmpPath);
+      }
+    } catch {
+      // Ignore cleanup errors so the original write failure surfaces intact
+    }
+    throw new PersistenceError(classifyPersistenceError(err, filePath));
+  }
+}
+
+async function allocateUniqueExportPath(params: {
+  fsImpl: PersistenceFs;
+  exportDir: string;
+  prefix: "backup" | "bookmarks";
+  stamp: string;
+  suffix: string;
+  ext: ".json" | ".html";
+}): Promise<string> {
+  const { fsImpl, exportDir, prefix, stamp, suffix, ext } = params;
+  await fsImpl.mkdir(exportDir, { recursive: true });
+
+  const basePrefix = `${prefix}-${stamp}-`;
+  const seqPattern = new RegExp(
+    `^${prefix}-${stamp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-(\\d{3,})(?:-|\\.)`,
+  );
+
+  let maxDiskSeq = 0;
+  try {
+    const entries = await fsImpl.readdir(exportDir);
+    for (const name of entries) {
+      const m = seqPattern.exec(name);
+      if (m && m[1]) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxDiskSeq) {
+          maxDiskSeq = parsed;
+        }
+      }
+    }
+  } catch (err) {
+    const code = getErrorCode(err);
+    if (code !== "ENOENT") {
+      throw new PersistenceError(classifyPersistenceError(err, exportDir));
+    }
+  }
+
+  const key = `${exportDir}::${basePrefix}`;
+  let seq = Math.max(maxDiskSeq, _inFlightExportSeq.get(key) ?? 0) + 1;
+
+  while (true) {
+    const seqStr = String(seq).padStart(3, "0");
+    const fileName = suffix
+      ? `${basePrefix}${seqStr}-${suffix}${ext}`
+      : `${basePrefix}${seqStr}${ext}`;
+    const candidate = join(exportDir, fileName);
+    if (_reservedExportPaths.has(candidate)) {
+      seq = Math.max(seq + 1, (_inFlightExportSeq.get(key) ?? 0) + 1);
+      continue;
+    }
+    _reservedExportPaths.add(candidate);
+    _inFlightExportSeq.set(key, Math.max(seq, _inFlightExportSeq.get(key) ?? 0));
+    try {
+      if (!(await fsImpl.exists(candidate))) {
+        return candidate;
+      }
+      _reservedExportPaths.delete(candidate);
+    } catch (err) {
+      _reservedExportPaths.delete(candidate);
+      throw err;
+    }
+    seq = Math.max(seq + 1, (_inFlightExportSeq.get(key) ?? 0) + 1);
+  }
+}
+
 /**
  * Loads locally persisted user metadata (tags, notes, stars, custom titles) from `${dataDir}/library.json`.
  * Returns an empty object when the file does not exist or dataDir is unavailable.
  */
 export async function loadUserData(
-  dataDirOverride?: string | null,
+  dataDirOrOptions?: string | null | PersistenceOptions,
 ): Promise<UserData> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return {};
+  const opts: PersistenceOptions | undefined =
+    typeof dataDirOrOptions === "object" && dataDirOrOptions !== null
+      ? dataDirOrOptions
+      : undefined;
+  const target = resolveTarget(
+    typeof dataDirOrOptions === "string" || dataDirOrOptions === null
+      ? dataDirOrOptions
+      : undefined,
+    opts,
+  );
+  if (!target) return {};
 
+  const { dir, fsImpl } = target;
   const filePath = join(dir, LIBRARY_FILE);
   try {
-    const text = await fs.readFile(filePath, "utf8");
+    const text = await fsImpl.readFile(filePath, "utf8");
     const parsed = JSON.parse(text) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
@@ -52,67 +474,231 @@ export async function loadUserData(
 }
 
 /**
+ * Atomically saves user metadata to `${dataDir}/library.json` and returns structured success/error metadata.
+ * Existing `library.json` is never truncated or corrupted when disk writes fail (e.g. EACCES / ENOSPC).
+ */
+export async function saveUserDataResult(
+  data: UserData,
+  options?: PersistenceOptions,
+): Promise<PersistResult> {
+  const target = resolveTarget(undefined, options);
+  if (!target) {
+    return { ok: false, error: noDataDirError().toInfo() };
+  }
+
+  const { dir, fsImpl } = target;
+  const filePath = join(dir, LIBRARY_FILE);
+  try {
+    await writeFileAtomic(fsImpl, dir, filePath, JSON.stringify(data, null, 2));
+    return { ok: true, path: filePath };
+  } catch (err) {
+    return { ok: false, error: classifyPersistenceError(err, filePath) };
+  }
+}
+
+/**
  * Saves user metadata to `${dataDir}/library.json`.
  */
 export async function saveUserData(
   data: UserData,
   dataDirOverride?: string | null,
 ): Promise<boolean> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return false;
+  const res = await saveUserDataResult(
+    data,
+    dataDirOverride !== undefined ? { dataDir: dataDirOverride } : undefined,
+  );
+  return res.ok;
+}
 
+/**
+ * Writes exported Netscape HTML into a unique versioned file
+ * `${dataDir}/exports/bookmarks-YYYY-MM-DD_HH-MM-SS-NNN.html`.
+ * Throws `PersistenceError` when dataDir is unavailable or disk write fails.
+ */
+export async function writeExportFile(
+  html: string,
+  optionsOrNow?: Date | WriteExportOptions,
+  dataDirOverride?: string | null,
+): Promise<string> {
+  const isDate = optionsOrNow instanceof Date;
+  const opts: WriteExportOptions | undefined = isDate ? undefined : optionsOrNow;
+  const now = isDate ? optionsOrNow : (opts?.now ?? new Date());
+  const target = resolveTarget(dataDirOverride, opts);
+  if (!target) {
+    throw noDataDirError();
+  }
+
+  const { dir, fsImpl } = target;
+  const exportDir = join(dir, EXPORTS_DIR);
+  const stamp = formatLocalTimestampSlug(now);
+
+  let filePath: string | null = null;
   try {
-    await fs.mkdir(dir, { recursive: true });
-    const filePath = join(dir, LIBRARY_FILE);
-    await fs.writeFile(filePath, JSON.stringify(data, null, 2));
-    return true;
-  } catch {
-    return false;
+    filePath = await allocateUniqueExportPath({
+      fsImpl,
+      exportDir,
+      prefix: "bookmarks",
+      stamp,
+      suffix: "",
+      ext: ".html",
+    });
+    await writeFileAtomic(fsImpl, exportDir, filePath, html);
+    return filePath;
+  } catch (err) {
+    if (err instanceof PersistenceError) throw err;
+    throw new PersistenceError(classifyPersistenceError(err, exportDir));
+  } finally {
+    if (filePath) _reservedExportPaths.delete(filePath);
   }
 }
 
 /**
- * Writes exported Netscape HTML into `${dataDir}/exports/bookmarks-YYYY-MM-DD.html`.
- */
-export async function writeExportFile(
-  html: string,
-  now: Date = new Date(),
-  dataDirOverride?: string | null,
-): Promise<string | null> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return null;
-
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  const exportDir = join(dir, "exports");
-  const filePath = join(exportDir, `bookmarks-${y}-${m}-${d}.html`);
-
-  await fs.mkdir(exportDir, { recursive: true });
-  await fs.writeFile(filePath, html);
-  return filePath;
-}
-
-/**
- * Writes a versioned JSON backup into `${dataDir}/exports/backup-YYYY-MM-DD.json`.
+ * Writes a versioned JSON backup into a unique file
+ * `${dataDir}/exports/backup-YYYY-MM-DD_HH-MM-SS-NNN-<kind>.json`.
+ * Never overwrites prior same-day or same-second backups.
+ * Throws `PersistenceError` when dataDir is unavailable or disk write fails.
  */
 export async function writeBackupFile(
   json: string,
-  now: Date = new Date(),
+  optionsOrNow?: Date | WriteBackupOptions,
   dataDirOverride?: string | null,
-): Promise<string | null> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return null;
+): Promise<string> {
+  const isDate = optionsOrNow instanceof Date;
+  const opts: WriteBackupOptions | undefined = isDate ? undefined : optionsOrNow;
+  const now = isDate ? optionsOrNow : (opts?.now ?? new Date());
+  const kindSlug = sanitizeBackupKindSlug(opts?.kind);
+  const target = resolveTarget(dataDirOverride, opts);
+  if (!target) {
+    throw noDataDirError();
+  }
 
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  const exportDir = join(dir, "exports");
-  const filePath = join(exportDir, `backup-${y}-${m}-${d}.json`);
+  const { dir, fsImpl } = target;
+  const exportDir = join(dir, EXPORTS_DIR);
+  const stamp = formatLocalTimestampSlug(now);
 
-  await fs.mkdir(exportDir, { recursive: true });
-  await fs.writeFile(filePath, json);
-  return filePath;
+  let filePath: string | null = null;
+  try {
+    filePath = await allocateUniqueExportPath({
+      fsImpl,
+      exportDir,
+      prefix: "backup",
+      stamp,
+      suffix: kindSlug,
+      ext: ".json",
+    });
+    await writeFileAtomic(fsImpl, exportDir, filePath, json);
+    return filePath;
+  } catch (err) {
+    if (err instanceof PersistenceError) throw err;
+    throw new PersistenceError(classifyPersistenceError(err, exportDir));
+  } finally {
+    if (filePath) _reservedExportPaths.delete(filePath);
+  }
+}
+
+/**
+ * Lists all valid JSON backup recovery points in `${dataDir}/exports/`,
+ * sorted newest first (including both versioned backups and legacy `backup-YYYY-MM-DD.json` files).
+ */
+export async function listBackupRecords(
+  options?: PersistenceOptions,
+): Promise<BackupRecord[]> {
+  const target = resolveTarget(undefined, options);
+  if (!target) return [];
+
+  const { dir, fsImpl } = target;
+  const exportDir = join(dir, EXPORTS_DIR);
+
+  let entries: string[];
+  try {
+    if (!(await fsImpl.exists(exportDir))) return [];
+    entries = await fsImpl.readdir(exportDir);
+  } catch {
+    return [];
+  }
+
+  const records: BackupRecord[] = [];
+  for (const name of entries) {
+    if (name.startsWith(".") || !/^backup-.*\.json$/i.test(name)) continue;
+    const fullPath = join(exportDir, name);
+    try {
+      const text = await fsImpl.readFile(fullPath, "utf8");
+      const payload = parseBackupJson(text);
+      let sizeBytes = new TextEncoder().encode(text).byteLength;
+      let fallbackMtime = 0;
+      try {
+        const stats = await fsImpl.stat(fullPath);
+        if (typeof stats.size === "number" && stats.size >= 0) {
+          sizeBytes = stats.size;
+        }
+        if (typeof stats.mtimeMs === "number" && stats.mtimeMs > 0) {
+          fallbackMtime = stats.mtimeMs;
+        }
+      } catch {
+        // Optional stat metadata
+      }
+
+      const kind = payload.kind ?? inferBackupKindFromFileName(name);
+      const createdAt = payload.exportedAt > 0 ? payload.exportedAt : fallbackMtime;
+
+      records.push({
+        id: name,
+        path: fullPath,
+        fileName: name,
+        kind,
+        createdAt,
+        ...(payload.label ? { label: payload.label } : {}),
+        sizeBytes,
+        itemCount: Object.keys(payload.userData).length,
+        sourceCount: payload.sources.length,
+      });
+    } catch {
+      // Skip unreadable or non-backup JSON files in exports/
+    }
+  }
+
+  records.sort(
+    (a, b) => b.createdAt - a.createdAt || b.fileName.localeCompare(a.fileName),
+  );
+  return records;
+}
+
+/**
+ * Reads and validates a JSON backup recovery point from disk.
+ */
+export async function readBackupRecord(
+  filePath: string,
+  options?: PersistenceOptions,
+): Promise<BackupPayload> {
+  const fsImpl =
+    filePath.startsWith(`${STORAGE_FS_ROOT}/`) && !options?.fs && !_defaultConfig?.fs
+      ? _storageFs
+      : getFs(options);
+  let text: string;
+  try {
+    text = await fsImpl.readFile(filePath, "utf8");
+  } catch (err) {
+    throw new PersistenceError(classifyPersistenceError(err, filePath));
+  }
+  return parseBackupJson(text);
+}
+
+/**
+ * Checks whether a path currently exists using the active persistence filesystem.
+ */
+export async function persistencePathExists(
+  filePath: string,
+  options?: PersistenceOptions,
+): Promise<boolean> {
+  const fsImpl =
+    filePath.startsWith(`${STORAGE_FS_ROOT}/`) && !options?.fs && !_defaultConfig?.fs
+      ? _storageFs
+      : getFs(options);
+  try {
+    return await fsImpl.exists(filePath);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -121,12 +707,13 @@ export async function writeBackupFile(
 export async function loadProviderInstances(
   dataDirOverride?: string | null,
 ): Promise<AiProviderInstance[]> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return createDefaultProviderInstances();
+  const target = resolveTarget(dataDirOverride);
+  if (!target) return createDefaultProviderInstances();
 
+  const { dir, fsImpl } = target;
   const filePath = join(dir, AI_PROVIDERS_FILE);
   try {
-    const text = await fs.readFile(filePath, "utf8");
+    const text = await fsImpl.readFile(filePath, "utf8");
     return sanitizeProviderInstances(JSON.parse(text) as unknown);
   } catch {
     return createDefaultProviderInstances();
@@ -140,13 +727,18 @@ export async function saveProviderInstances(
   instances: readonly AiProviderInstance[],
   dataDirOverride?: string | null,
 ): Promise<boolean> {
-  const dir = resolveDataDir(dataDirOverride);
-  if (!dir) return false;
+  const target = resolveTarget(dataDirOverride);
+  if (!target) return false;
 
+  const { dir, fsImpl } = target;
+  const filePath = join(dir, AI_PROVIDERS_FILE);
   try {
-    await fs.mkdir(dir, { recursive: true });
-    const filePath = join(dir, AI_PROVIDERS_FILE);
-    await fs.writeFile(filePath, JSON.stringify(instances, null, 2));
+    await writeFileAtomic(
+      fsImpl,
+      dir,
+      filePath,
+      JSON.stringify(instances, null, 2),
+    );
     return true;
   } catch {
     return false;

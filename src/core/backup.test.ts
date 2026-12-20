@@ -46,6 +46,8 @@ describe("backup export & parse", () => {
   test("round-trips a full versioned backup payload", () => {
     const json = exportBackupJson({
       exportedAt: 1700001234567,
+      kind: "ai-organize",
+      label: "Codex",
       sources: sampleSources,
       userData: sampleUserData,
       collections: sampleCollections,
@@ -55,10 +57,45 @@ describe("backup export & parse", () => {
     const parsed = parseBackupJson(json);
     expect(parsed.schemaVersion).toBe(BACKUP_SCHEMA_VERSION);
     expect(parsed.exportedAt).toBe(1700001234567);
+    expect(parsed.kind).toBe("ai-organize");
+    expect(parsed.label).toBe("Codex");
     expect(parsed.sources).toEqual(sampleSources);
     expect(parsed.userData).toEqual(sampleUserData);
     expect(parsed.collections).toEqual(sampleCollections);
     expect(parsed.rules).toEqual(sampleRules);
+  });
+
+  test("rejects unsupported backup kind or non-string label", () => {
+    const badKind = JSON.stringify({
+      schemaVersion: 1,
+      exportedAt: 100,
+      kind: "unknown-kind",
+      sources: [],
+      userData: {},
+      collections: [],
+      rules: [],
+    });
+    const badLabel = JSON.stringify({
+      schemaVersion: 1,
+      exportedAt: 100,
+      kind: "manual",
+      label: 123,
+      sources: [],
+      userData: {},
+      collections: [],
+      rules: [],
+    });
+
+    for (const payload of [badKind, badLabel]) {
+      let caught: unknown;
+      try {
+        parseBackupJson(payload);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught instanceof BackupParseError).toBe(true);
+      expect((caught as BackupParseError).code).toBe("E_BACKUP_PARSE");
+    }
   });
 
   test("throws typed BackupParseError (E_BACKUP_PARSE) on corrupt or unsupported payloads", () => {

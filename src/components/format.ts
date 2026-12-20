@@ -15,6 +15,13 @@ export function formatRelativeTime(timestampMs: number, nowMs: number = Date.now
   return t("time.years", { count: Math.floor(diffMonth / 12) });
 }
 
+export function formatDateTime(timestampMs: number): string {
+  if (!timestampMs || timestampMs <= 0) return "";
+  const d = new Date(timestampMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export function compactUrl(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");
 }
