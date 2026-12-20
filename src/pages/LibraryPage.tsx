@@ -2,6 +2,10 @@ import { t } from "nsh/i18n";
 import { Text, token, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BookmarkList } from "../components/BookmarkList";
+import {
+  ImportConflictDialog,
+  ImportReportOverlay,
+} from "../components/ImportConflictModal";
 import { Inspector } from "../components/Inspector";
 import { Sidebar } from "../components/Sidebar";
 import { StatusBar } from "../components/StatusBar";
@@ -77,6 +81,9 @@ export function LibraryPage() {
           </View>
         </View>
       </If>
+
+      <ImportConflictDialog />
+      <ImportReportOverlay />
 
       <If when={toastMessage()}>
         {(msg) => (

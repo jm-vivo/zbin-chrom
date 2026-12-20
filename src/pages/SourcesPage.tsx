@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
+import { ImportReportSection } from "../components/ImportConflictModal";
 import { getBrowserMeta } from "../core/browsers";
 import type { SourceOrigin } from "../core/types";
 import {
@@ -12,6 +13,7 @@ import {
   extensionDir,
   openSystemPrivacySettings,
   pickAndImportFiles,
+  pickAndUpdateImportedSource,
   prepareExtensionInstall,
   removeSavedSource,
   setActivePage,
@@ -286,6 +288,17 @@ export function SourcesPage() {
                               trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
                               thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
                             />
+                            <If when={src().origin === "imported"}>
+                              <Button
+                                testID={`source-update-${src().id}`}
+                                size="sm"
+                                variant="secondary"
+                                label={t("sources.updateFile")}
+                                onPress={() => {
+                                  void pickAndUpdateImportedSource(src().id);
+                                }}
+                              />
+                            </If>
                             <If when={canRemove()}>
                               <Button
                                 size="sm"
@@ -317,6 +330,8 @@ export function SourcesPage() {
             </View>
           </If>
         </View>
+
+        <ImportReportSection />
       </Scroll>
     </View>
   );

@@ -23,6 +23,12 @@ export interface Source {
   enabled: boolean;
   lastSyncedAt?: number;
   mtimeMs?: number;
+  /** Full-content SHA-256 hex digest for manually imported bookmark files. */
+  contentHash?: string;
+  /** Original base filename of a manually imported bookmark file (e.g. "bookmarks.html"). */
+  importFileName?: string;
+  /** Original file path or folder-relative path when known at import time. */
+  importFilePath?: string;
 }
 
 export interface RawBookmark {
