@@ -1,6 +1,7 @@
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
+import { formatDateTime, formatRelativeTime } from "../components/format";
 import {
   AI_PROVIDER_KIND_META,
   AI_PROVIDER_KINDS,
@@ -18,14 +19,27 @@ import {
   aiProvidersCheckedAt,
   aiProviderStatuses,
   appLocale,
+  autoTagError,
+  backupRecords,
+  backupRecordsLoading,
+  batchApplying,
   copyProviderLoginCommand,
+  describePersistenceError,
+  dismissAutoTagError,
+  dismissRestoreError,
   exportBackup,
+  formatBackupKindLabel,
   loginGoogleProvider,
   normalizeOptions,
   openExportDialog,
   refreshAiProviders,
+  refreshBackupRecords,
   removeAiProviderInstance,
   resetAiProviderInstance,
+  restoreBackupRecord,
+  restoreError,
+  retryAutoTagRules,
+  retryRestoreBackup,
   runAutoTagRules,
   selectedProviderId,
   setActivePage,
@@ -54,6 +68,7 @@ const SECTION_LABELS = {
 
 export function SettingsPage() {
   const showAddPicker = signal(false);
+  const confirmingRestoreId = signal<string | null>(null);
 
   effect(() => {
     untracked(() => {
@@ -61,6 +76,14 @@ export function SettingsPage() {
         void refreshAiProviders();
       }
     });
+  });
+
+  effect(() => {
+    if (settingsSection() === "general") {
+      untracked(() => {
+        void refreshBackupRecords();
+      });
+    }
   });
 
   const selectedProvider = computed<AiProviderInstance | null>(() => {
@@ -810,14 +833,17 @@ export function SettingsPage() {
                 </Text>
                 <View class="flex-row flex-wrap gap-2 pt-1">
                   <Button
+                    testID="settings-apply-tags-btn"
                     size="sm"
                     variant="primary"
+                    disabled={batchApplying()}
                     label={t("settings.applyTags")}
                     onPress={() => {
-                      runAutoTagRules();
+                      void runAutoTagRules();
                     }}
                   />
                   <Button
+                    testID="settings-export-json-btn"
                     size="sm"
                     variant="secondary"
                     label={t("settings.exportJson")}
@@ -835,6 +861,215 @@ export function SettingsPage() {
                     }}
                   />
                 </View>
+
+                <If when={autoTagError()}>
+                  {(err) => (
+                    <View
+                      testID="auto-tag-error-banner"
+                      class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-destructive/45 bg-background p-3"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-xs font-semibold text-destructive">
+                          ⚠ {t("settings.autoTagAbortedTitle")}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {t("settings.autoTagAbortedHint", {
+                            reason: describePersistenceError(err().error),
+                          })}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label={t("organize.dismiss")}
+                          onPress={() => dismissAutoTagError()}
+                        />
+                        <Button
+                          testID="retry-auto-tag-btn"
+                          size="sm"
+                          variant="destructive"
+                          disabled={batchApplying()}
+                          label={t("settings.retryAutoTag")}
+                          onPress={() => {
+                            void retryAutoTagRules();
+                          }}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </If>
+              </View>
+
+              {/* Time-Ordered Backup Recovery Points */}
+              <View
+                testID="backup-records-section"
+                class="gap-3 rounded-(--radius) border border-border bg-card p-4"
+              >
+                <View class="flex-row flex-wrap items-center justify-between gap-2">
+                  <View class="min-w-0 flex-1 gap-1">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-xs font-semibold text-primary">
+                        {t("backup.heading")}
+                      </Text>
+                      <Badge
+                        label={String(backupRecords().length)}
+                        variant={backupRecords().length > 0 ? "accent" : "default"}
+                      />
+                    </View>
+                    <View class="h-px w-5 bg-primary/45" />
+                  </View>
+                  <Button
+                    testID="refresh-backups-btn"
+                    size="sm"
+                    variant="ghost"
+                    disabled={backupRecordsLoading()}
+                    label={
+                      backupRecordsLoading()
+                        ? t("backup.loading")
+                        : t("backup.refresh")
+                    }
+                    onPress={() => {
+                      void refreshBackupRecords();
+                    }}
+                  />
+                </View>
+
+                <Text class="text-xs text-muted-foreground">
+                  {t("backup.hint")}
+                </Text>
+
+                <If when={restoreError()}>
+                  {(err) => (
+                    <View
+                      testID="restore-error-banner"
+                      class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-destructive/45 bg-background p-3"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-xs font-semibold text-destructive">
+                          ⚠ {t("backup.restoreFailedTitle")}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {describePersistenceError(err().error)}
+                        </Text>
+                      </View>
+                      <View class="flex-row items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          label={t("organize.dismiss")}
+                          onPress={() => dismissRestoreError()}
+                        />
+                        <Button
+                          testID="retry-restore-btn"
+                          size="sm"
+                          variant="destructive"
+                          disabled={batchApplying()}
+                          label={t("backup.retryRestore")}
+                          onPress={() => {
+                            void retryRestoreBackup();
+                          }}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </If>
+
+                <If
+                  when={backupRecords().length > 0}
+                  else={
+                    <Text class="text-xs text-muted-foreground">
+                      {t("backup.empty")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-2">
+                    <Each of={backupRecords()}>
+                      {(rec) => {
+                        const isConfirming = () =>
+                          confirmingRestoreId() === rec().id;
+                        const kindVariant = () =>
+                          rec().kind === "manual"
+                            ? "accent"
+                            : rec().kind === "pre-restore"
+                              ? "warning"
+                              : "default";
+
+                        return (
+                          <View
+                            testID={`backup-record-${rec().id}`}
+                            class="gap-2 rounded-(--radius) border border-border bg-background p-3"
+                          >
+                            <View class="flex-row flex-wrap items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 gap-1">
+                                <View class="flex-row flex-wrap items-center gap-1.5">
+                                  <Badge
+                                    label={formatBackupKindLabel(rec().kind)}
+                                    variant={kindVariant()}
+                                  />
+                                  <Text class="font-mono text-xs font-medium text-foreground">
+                                    {formatDateTime(rec().createdAt)}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    · {formatRelativeTime(rec().createdAt)}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    · {t("backup.itemsCount", { count: rec().itemCount })}
+                                  </Text>
+                                </View>
+                                <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                                  {rec().label
+                                    ? `${rec().label} · ${rec().fileName}`
+                                    : rec().fileName}
+                                </Text>
+                              </View>
+
+                              <If
+                                when={isConfirming()}
+                                else={
+                                  <Button
+                                    testID={`restore-backup-btn-${rec().id}`}
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={batchApplying()}
+                                    label={t("backup.restore")}
+                                    onPress={() =>
+                                      confirmingRestoreId.set(rec().id)
+                                    }
+                                  />
+                                }
+                              >
+                                <View class="flex-row flex-wrap items-center gap-1.5">
+                                  <Text class="text-xs text-muted-foreground">
+                                    {t("backup.confirmHint")}
+                                  </Text>
+                                  <Button
+                                    testID={`cancel-restore-btn-${rec().id}`}
+                                    size="sm"
+                                    variant="ghost"
+                                    label={t("backup.cancelRestore")}
+                                    onPress={() => confirmingRestoreId.set(null)}
+                                  />
+                                  <Button
+                                    testID={`confirm-restore-btn-${rec().id}`}
+                                    size="sm"
+                                    variant="primary"
+                                    disabled={batchApplying()}
+                                    label={t("backup.confirmRestore")}
+                                    onPress={() => {
+                                      confirmingRestoreId.set(null);
+                                      void restoreBackupRecord(rec().id);
+                                    }}
+                                  />
+                                </View>
+                              </If>
+                            </View>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
               </View>
             </View>
           </If>

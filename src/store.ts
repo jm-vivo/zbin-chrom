@@ -1,4 +1,5 @@
 import fs from "fs/promises";
+import { basename } from "path";
 import { batch, Clipboard, computed, openUrl, Picker, signal, untracked } from "nsh";
 import { openPath, revealPath, Window } from "nsh/desktop";
 import { setLocale, t } from "nsh/i18n";
@@ -48,7 +49,13 @@ import {
   type AiRunHandle,
   type AiRunProgress,
 } from "./core/ai-runner";
-import { exportBackupJson, mergeUserData } from "./core/backup";
+import {
+  BackupParseError,
+  cloneUserData,
+  exportBackupJson,
+  mergeUserData,
+  type BackupKind,
+} from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
@@ -100,12 +107,19 @@ import {
 } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
+  classifyPersistenceError,
+  listBackupRecords,
   loadProviderInstances,
   loadUserData,
+  persistencePathExists,
+  readBackupRecord,
   saveProviderInstances,
-  saveUserData,
+  saveUserDataResult,
   writeBackupFile,
   writeExportFile,
+  type BackupRecord,
+  type PersistenceErrorInfo,
+  type PersistResult,
 } from "./core/persistence";
 import {
   analyzeOrganizePlan,
@@ -168,12 +182,86 @@ export interface LaunchDialogState {
   copied?: boolean;
 }
 
+export type UserDataSaveState = "idle" | "pending" | "saving" | "saved" | "error";
+export type BatchFailureOperation =
+  | "rule-organize"
+  | "ai-organize"
+  | "auto-tag-rules"
+  | "restore-backup"
+  | "undo-organize";
+
+export interface BatchWriteError {
+  operation: BatchFailureOperation;
+  error: PersistenceErrorInfo;
+  failedAt: number;
+  targetId?: string;
+}
+
+export interface BackupWriteResult {
+  ok: boolean;
+  path?: string;
+  error?: PersistenceErrorInfo;
+}
+
+export interface ExportWriteResult {
+  ok: boolean;
+  path?: string;
+  count: number;
+  error?: PersistenceErrorInfo;
+}
+
+export interface OrganizeRunResult {
+  ok: boolean;
+  applied: boolean;
+  summary: OrganizeSummary;
+  backupPath?: string | null;
+  error?: PersistenceErrorInfo;
+}
+
+export interface RestoreBackupResult {
+  ok: boolean;
+  restoredCount: number;
+  backupPath?: string | null;
+  restoredFrom?: string;
+  error?: PersistenceErrorInfo;
+}
+
 export interface OrganizeReport {
   summary: OrganizeSummary;
   appliedAt: number;
   backupPath?: string | null;
   mode?: "rule" | "ai";
   providerLabel?: string;
+}
+
+export function describePersistenceError(error: PersistenceErrorInfo): string {
+  switch (error.code) {
+    case "E_PERMISSION_DENIED":
+      return t("persistence.permissionDenied");
+    case "E_NO_SPACE":
+      return t("persistence.noSpace");
+    case "E_NO_DATA_DIR":
+      return t("persistence.noDataDir");
+    case "E_IO":
+    default:
+      return t("persistence.ioFailed");
+  }
+}
+
+export function formatBackupKindLabel(kind: BackupKind): string {
+  switch (kind) {
+    case "manual":
+      return t("backup.kindManual");
+    case "rule-organize":
+      return t("backup.kindRule");
+    case "ai-organize":
+      return t("backup.kindAi");
+    case "pre-restore":
+      return t("backup.kindPreRestore");
+    case "legacy":
+    default:
+      return t("backup.kindLegacy");
+  }
 }
 
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
@@ -248,6 +336,17 @@ const _pendingImportPlan = signal<ImportPlan | null>(null);
 const _lastImportReport = signal<ImportBatchReport | null>(null);
 const _importReportOpen = signal<boolean>(false);
 const _importRecoveryPoints = signal<ImportRecoveryPoint[]>([]);
+const _saveState = signal<UserDataSaveState>("idle");
+const _saveError = signal<PersistenceErrorInfo | null>(null);
+const _unsavedItemRevisions = signal<Record<string, number>>({});
+const _lastSavedAt = signal<number | null>(null);
+const _batchApplying = signal<boolean>(false);
+const _ruleOrganizeError = signal<BatchWriteError | null>(null);
+const _aiApplyError = signal<BatchWriteError | null>(null);
+const _autoTagError = signal<BatchWriteError | null>(null);
+const _restoreError = signal<BatchWriteError | null>(null);
+const _backupRecords = signal<BackupRecord[]>([]);
+const _backupRecordsLoading = signal<boolean>(false);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
@@ -258,6 +357,16 @@ let _launchSeq = 0;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
 let _activeAiHandle: AiRunHandle | null = null;
+let _userDataRevision = 0;
+let _lastSavedRevision = 0;
+let _persistDebounceMs = 300;
+let _persistInFlight: Promise<PersistResult> | null = null;
+let _pendingSuccessToast: { revision: number; message: () => string } | null = null;
+let _pendingRuleBackup: { revision: number; path: string } | null = null;
+let _pendingAiBackup: { plan: AiOrganizePlan; revision: number; path: string } | null = null;
+let _pendingAutoTagBackup: { revision: number; path: string } | null = null;
+let _pendingRestoreBackup: { targetPath: string; revision: number; path: string } | null = null;
+const _appliedAiPlans = new WeakSet<AiOrganizePlan>();
 
 export function sources(): Source[] {
   return _sources();
@@ -372,6 +481,103 @@ export function openProviderSettings(id?: string): void {
   });
   if (untracked(() => _aiProvidersCheckedAt()) === null) {
     void refreshAiProviders();
+  }
+}
+
+export function openBackupRecoverySettings(): void {
+  batch(() => {
+    _settingsSection.set("general");
+    _activePage.set("settings");
+  });
+  void refreshBackupRecords();
+}
+
+export function saveState(): UserDataSaveState {
+  return _saveState();
+}
+
+export function saveError(): PersistenceErrorInfo | null {
+  return _saveError();
+}
+
+export function hasSaveError(): boolean {
+  return _saveError() !== null;
+}
+
+export function hasUnsavedChanges(): boolean {
+  return (
+    _saveError() !== null ||
+    _saveState() === "error" ||
+    _saveState() === "pending" ||
+    _saveState() === "saving" ||
+    Object.keys(_unsavedItemRevisions()).length > 0
+  );
+}
+
+export function isItemUnsaved(id: string): boolean {
+  return id in _unsavedItemRevisions();
+}
+
+export function unsavedItemIds(): string[] {
+  return Object.keys(_unsavedItemRevisions());
+}
+
+export function lastSavedAt(): number | null {
+  return _lastSavedAt();
+}
+
+export function batchApplying(): boolean {
+  return _batchApplying();
+}
+
+export function ruleOrganizeError(): BatchWriteError | null {
+  return _ruleOrganizeError();
+}
+
+export function dismissRuleOrganizeError(): void {
+  _ruleOrganizeError.set(null);
+}
+
+export function aiApplyError(): BatchWriteError | null {
+  return _aiApplyError();
+}
+
+export function dismissAiApplyError(): void {
+  _aiApplyError.set(null);
+}
+
+export function autoTagError(): BatchWriteError | null {
+  return _autoTagError();
+}
+
+export function dismissAutoTagError(): void {
+  _autoTagError.set(null);
+}
+
+export function restoreError(): BatchWriteError | null {
+  return _restoreError();
+}
+
+export function dismissRestoreError(): void {
+  _restoreError.set(null);
+}
+
+export function backupRecords(): BackupRecord[] {
+  return _backupRecords();
+}
+
+export function backupRecordsLoading(): boolean {
+  return _backupRecordsLoading();
+}
+
+export async function refreshBackupRecords(): Promise<BackupRecord[]> {
+  _backupRecordsLoading.set(true);
+  try {
+    const records = await listBackupRecords();
+    _backupRecords.set(records);
+    return records;
+  } finally {
+    _backupRecordsLoading.set(false);
   }
 }
 
@@ -891,20 +1097,166 @@ export function showToast(message: string): void {
   }, 2600);
 }
 
-function schedulePersist(): void {
+function clearPersistTimer(): void {
   if (_persistTimer !== undefined) {
     clearTimeout(_persistTimer);
+    _persistTimer = undefined;
   }
+}
+
+async function runPersistLoop(showSavedToast: boolean): Promise<PersistResult> {
+  let lastResult: PersistResult = { ok: true, path: "" };
+
+  while (true) {
+    const targetRevision = _userDataRevision;
+    const hadError = untracked(() => _saveError() !== null);
+    if (targetRevision <= _lastSavedRevision && !hadError) {
+      if (untracked(() => _saveState()) !== "idle") {
+        _saveState.set("saved");
+      }
+      return lastResult;
+    }
+
+    const snapshot = cloneUserData(untracked(() => _userData()));
+    _saveState.set("saving");
+
+    const res = await saveUserDataResult(snapshot);
+    lastResult = res;
+
+    if (!res.ok) {
+      _pendingSuccessToast = null;
+      batch(() => {
+        _saveState.set("error");
+        _saveError.set(res.error);
+      });
+      showToast(
+        t("toast.saveFailed", { reason: describePersistenceError(res.error) }),
+      );
+      return res;
+    }
+
+    _lastSavedRevision = Math.max(_lastSavedRevision, targetRevision);
+    const savedAt = Date.now();
+    batch(() => {
+      _unsavedItemRevisions.update((prev) => {
+        const next: Record<string, number> = {};
+        for (const [id, rev] of Object.entries(prev)) {
+          if (rev > _lastSavedRevision) next[id] = rev;
+        }
+        return next;
+      });
+      _lastSavedAt.set(savedAt);
+      if (_userDataRevision <= _lastSavedRevision) {
+        _saveState.set("saved");
+        _saveError.set(null);
+      }
+    });
+
+    if (_userDataRevision > _lastSavedRevision) {
+      // Newer edits arrived while writing; immediately persist the latest state.
+      clearPersistTimer();
+      continue;
+    }
+
+    const pendingToast = _pendingSuccessToast;
+    _pendingSuccessToast = null;
+    if (showSavedToast) {
+      showToast(t("toast.changesSaved"));
+    } else if (pendingToast && pendingToast.revision <= _lastSavedRevision) {
+      showToast(pendingToast.message());
+    }
+    return res;
+  }
+}
+
+/**
+ * Flushes any pending or previously failed normal-edit writes to `library.json` immediately.
+ * Serializes concurrent writes so disk state always matches the latest committed revision.
+ */
+export async function flushUserDataSave(options?: {
+  showSavedToast?: boolean;
+}): Promise<PersistResult> {
+  if (untracked(() => _batchApplying())) {
+    return new Promise((resolve) => {
+      deferredEdits.push(() => resolve(flushUserDataSave(options)));
+    });
+  }
+  clearPersistTimer();
+  const showSavedToast = options?.showSavedToast ?? false;
+
+  while (_persistInFlight) {
+    const first = await _persistInFlight;
+    const needsAnother =
+      _userDataRevision > _lastSavedRevision ||
+      untracked(() => _saveError() !== null);
+    if (!needsAnother) return first;
+  }
+
+  const promise = runPersistLoop(showSavedToast);
+  _persistInFlight = promise;
+  try {
+    return await promise;
+  } finally {
+    if (_persistInFlight === promise) {
+      _persistInFlight = null;
+    }
+  }
+}
+
+/**
+ * Direct retry entry for failed star/note/tag/title edits.
+ */
+export async function retrySaveUserData(): Promise<PersistResult> {
+  return flushUserDataSave({ showSavedToast: true });
+}
+
+function schedulePersist(options?: {
+  immediate?: boolean;
+  itemIds?: readonly string[];
+  successToast?: () => string;
+}): void {
+  _userDataRevision += 1;
+  const rev = _userDataRevision;
+
+  if (options?.itemIds && options.itemIds.length > 0) {
+    _unsavedItemRevisions.update((prev) => {
+      const next = { ...prev };
+      for (const id of options.itemIds!) {
+        next[id] = rev;
+      }
+      return next;
+    });
+  }
+
+  if (options?.successToast) {
+    _pendingSuccessToast = { revision: rev, message: options.successToast };
+  }
+
+  if (untracked(() => _saveState()) !== "saving") {
+    _saveState.set(untracked(() => _saveError() !== null) ? "error" : "pending");
+  }
+
+  if (options?.immediate) {
+    void flushUserDataSave();
+    return;
+  }
+
+  clearPersistTimer();
   _persistTimer = setTimeout(() => {
     _persistTimer = undefined;
-    void saveUserData(_userData());
-  }, 500);
+    void flushUserDataSave();
+  }, _persistDebounceMs) as unknown as number;
 }
 
 function updateItemMeta(
   id: string,
   updater: (prev: UserItemMeta) => UserItemMeta,
+  options?: { immediate?: boolean; successToast?: () => string },
 ): void {
+  if (untracked(() => _batchApplying())) {
+    deferredEdits.push(() => updateItemMeta(id, updater, options));
+    return;
+  }
   _userData.update((prev) => {
     const curr = prev[id] ?? {};
     return {
@@ -912,7 +1264,11 @@ function updateItemMeta(
       [id]: updater(curr),
     };
   });
-  schedulePersist();
+  schedulePersist({
+    immediate: options?.immediate,
+    itemIds: [id],
+    successToast: options?.successToast,
+  });
 }
 
 export function setQuery(value: string): void {
@@ -1097,20 +1453,36 @@ export function toggleSource(sourceId: string): void {
 }
 
 export function toggleStar(id: string): void {
+  if (untracked(() => _batchApplying())) {
+    deferredEdits.push(() => toggleStar(id));
+    return;
+  }
   const item = _items().find((i) => i.id === id);
   const next = !(item?.starred ?? false);
-  updateItemMeta(id, (prev) => ({ ...prev, starred: next }));
-  showToast(next ? t("toast.starred") : t("toast.unstarred"));
+  updateItemMeta(
+    id,
+    (prev) => ({ ...prev, starred: next }),
+    {
+      immediate: true,
+      successToast: () => (next ? t("toast.starred") : t("toast.unstarred")),
+    },
+  );
 }
 
 export function setTags(id: string, tags: string[]): void {
   const cleaned = Array.from(
     new Set(tags.map((t) => t.trim().replace(/^#/, "")).filter((t) => t.length > 0)),
   );
-  updateItemMeta(id, (prev) => ({ ...prev, tags: cleaned }));
+  updateItemMeta(id, (prev) => ({ ...prev, tags: cleaned }), {
+    immediate: true,
+  });
 }
 
 export function addTag(id: string, rawTag: string): void {
+  if (untracked(() => _batchApplying())) {
+    deferredEdits.push(() => addTag(id, rawTag));
+    return;
+  }
   const tag = rawTag.trim().replace(/^#/, "");
   if (!tag) return;
   const current = _items().find((i) => i.id === id)?.tags ?? [];
@@ -1119,6 +1491,10 @@ export function addTag(id: string, rawTag: string): void {
 }
 
 export function removeTag(id: string, tag: string): void {
+  if (untracked(() => _batchApplying())) {
+    deferredEdits.push(() => removeTag(id, tag));
+    return;
+  }
   const current = _items().find((i) => i.id === id)?.tags ?? [];
   setTags(
     id,
@@ -1133,7 +1509,7 @@ export function deleteTagGlobal(rawTag: string): number {
   const target = rawTag.trim().toLowerCase();
   if (!target) return 0;
   const allItems = untracked(() => _items());
-  let touched = 0;
+  const touchedIds: string[] = [];
 
   _userData.update((prev) => {
     const next: UserData = { ...prev };
@@ -1141,12 +1517,12 @@ export function deleteTagGlobal(rawTag: string): number {
       if (!item.tags.some((t) => t.toLowerCase() === target)) continue;
       const filtered = item.tags.filter((t) => t.toLowerCase() !== target);
       next[item.id] = { ...(next[item.id] ?? {}), tags: filtered };
-      touched += 1;
+      touchedIds.push(item.id);
     }
     return next;
   });
 
-  if (touched > 0) {
+  if (touchedIds.length > 0) {
     const currView = untracked(() => _activeView());
     if (
       currView.startsWith("tag:") &&
@@ -1154,10 +1530,14 @@ export function deleteTagGlobal(rawTag: string): number {
     ) {
       _activeView.set("all");
     }
-    schedulePersist();
-    showToast(t("toast.tagRemoved", { count: touched, tag: rawTag }));
+    schedulePersist({
+      immediate: true,
+      itemIds: touchedIds,
+      successToast: () =>
+        t("toast.tagRemoved", { count: touchedIds.length, tag: rawTag }),
+    });
   }
-  return touched;
+  return touchedIds.length;
 }
 
 /**
@@ -1169,6 +1549,9 @@ export function renameTagGlobal(oldTag: string, newTag: string): number {
   const res = renameTagInUserData(allItems, prevData, oldTag, newTag);
   if (res.touched === 0) return 0;
 
+  const touchedIds = Object.keys(res.nextUserData).filter(
+    (id) => res.nextUserData[id] !== prevData[id],
+  );
   batch(() => {
     _userData.set(res.nextUserData);
     const currView = untracked(() => _activeView());
@@ -1179,12 +1562,14 @@ export function renameTagGlobal(oldTag: string, newTag: string): number {
       _activeView.set(`tag:${res.normalizedNewTag}`);
     }
   });
-  schedulePersist();
-  showToast(
-    res.merged
-      ? t("toast.merged", { old: oldTag, next: res.normalizedNewTag, count: res.touched })
-      : t("toast.renamed", { old: oldTag, next: res.normalizedNewTag, count: res.touched }),
-  );
+  schedulePersist({
+    immediate: true,
+    itemIds: touchedIds,
+    successToast: () =>
+      res.merged
+        ? t("toast.merged", { old: oldTag, next: res.normalizedNewTag, count: res.touched })
+        : t("toast.renamed", { old: oldTag, next: res.normalizedNewTag, count: res.touched }),
+  });
   return res.touched;
 }
 
@@ -1200,6 +1585,9 @@ export function renameTagGroupGlobal(
   const res = renameTagGroupInUserData(allItems, prevData, oldPrimary, newPrimary);
   if (res.touched === 0) return 0;
 
+  const touchedIds = Object.keys(res.nextUserData).filter(
+    (id) => res.nextUserData[id] !== prevData[id],
+  );
   batch(() => {
     _userData.set(res.nextUserData);
     const currView = untracked(() => _activeView());
@@ -1211,10 +1599,16 @@ export function renameTagGroupGlobal(
       _activeView.set(`tag-group:${res.normalizedPrimary}`);
     }
   });
-  schedulePersist();
-  showToast(
-    t("toast.groupRenamed", { old: oldPrimary, next: res.normalizedPrimary, count: res.touched }),
-  );
+  schedulePersist({
+    immediate: true,
+    itemIds: touchedIds,
+    successToast: () =>
+      t("toast.groupRenamed", {
+        old: oldPrimary,
+        next: res.normalizedPrimary,
+        count: res.touched,
+      }),
+  });
   return res.touched;
 }
 
@@ -1231,11 +1625,17 @@ export function setCustomTitle(id: string, title: string): void {
 }
 
 export function hideItem(id: string): void {
-  updateItemMeta(id, (prev) => ({ ...prev, hidden: true }));
+  updateItemMeta(
+    id,
+    (prev) => ({ ...prev, hidden: true }),
+    {
+      immediate: true,
+      successToast: () => t("toast.hidden"),
+    },
+  );
   if (_selectedId() === id) {
     setSelectedId(null);
   }
-  showToast(t("toast.hidden"));
 }
 
 export function setSyncIntervalSec(sec: number): void {
@@ -1269,6 +1669,7 @@ export async function syncAll(options?: {
         _userData.update((prev) => ({ ...loaded, ...prev }));
       }
     }
+    void refreshBackupRecords();
     if (!_initializedProviders) {
       const loadedProviders = await loadProviderInstances();
       _initializedProviders = true;
@@ -1874,7 +2275,7 @@ async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
   });
 
   if (userDataDirty) {
-    schedulePersist();
+    schedulePersist({ immediate: true });
   }
 
   // Emit clear, situation-specific toast feedback
@@ -2734,59 +3135,222 @@ export async function exportHtml(
   });
 }
 
-export async function exportBackup(): Promise<void> {
+export async function exportBackup(options?: {
+  label?: string;
+  now?: Date;
+}): Promise<BackupWriteResult> {
+  const now = options?.now ?? new Date();
   try {
     const json = exportBackupJson({
+      kind: "manual",
+      label: options?.label,
+      exportedAt: now.getTime(),
       sources: untracked(() => _sources()),
       userData: untracked(() => _userData()),
       rules: [...DEFAULT_AUTO_TAG_RULES],
     });
-    const outPath = await writeBackupFile(json);
-    if (outPath) {
-      showToast(t("toast.json"));
-      try {
-        await revealPath(outPath);
-      } catch {
-        // Ignore if revealPath is unavailable headless
-      }
-    } else {
-      showToast(t("toast.backupFailed"));
+    const outPath = await writeBackupFile(json, { kind: "manual", now });
+    await refreshBackupRecords();
+    showToast(t("toast.json"));
+    try {
+      await revealPath(outPath);
+    } catch {
+      // Ignore if revealPath is unavailable headless
     }
-  } catch {
-    showToast(t("toast.jsonFailed"));
+    return { ok: true, path: outPath };
+  } catch (err) {
+    const info = classifyPersistenceError(err);
+    showToast(
+      t("toast.jsonFailedReason", { reason: describePersistenceError(info) }),
+    );
+    return { ok: false, error: info };
   }
 }
 
-export function runAutoTagRules(): number {
+// Reapply edits received during a batch against the committed (or unchanged)
+// library. A failed batch must also release any pending debounced note save.
+const deferredEdits: Array<() => void> = [];
+
+function finishBatch(): void {
+  _batchApplying.set(false);
+  for (const edit of deferredEdits.splice(0)) edit();
+  if (untracked(() => _saveState()) === "pending") void flushUserDataSave();
+}
+
+async function waitForInFlightPersist(): Promise<void> {
+  clearPersistTimer();
+  if (_persistInFlight) {
+    try {
+      await _persistInFlight;
+    } catch {
+      // Ignore; batch operation will write the authoritative snapshot next
+    }
+  }
+}
+
+export async function runAutoTagRules(options?: {
+  now?: Date;
+}): Promise<number> {
+  if (untracked(() => _batchApplying())) return 0;
+
+  const currentUserData = cloneUserData(untracked(() => _userData()));
   const res = applyRulesToLibrary(
     untracked(() => _items()),
     DEFAULT_AUTO_TAG_RULES,
-    untracked(() => _userData()),
+    currentUserData,
     untracked(() => _sources()),
   );
-  if (res.tagsAdded > 0) {
-    _userData.set(res.userData);
-    schedulePersist();
-    showToast(t("toast.tagged", { count: res.taggedCount, tags: res.tagsAdded }));
-  } else {
+  if (res.tagsAdded === 0) {
+    _autoTagError.set(null);
     showToast(t("toast.complete"));
+    return 0;
   }
-  return res.tagsAdded;
+
+  _batchApplying.set(true);
+  const now = options?.now ?? new Date();
+  const baseRevision = _userDataRevision;
+  try {
+    let backupPath: string;
+    if (
+      _pendingAutoTagBackup &&
+      _pendingAutoTagBackup.revision === baseRevision &&
+      (await persistencePathExists(_pendingAutoTagBackup.path))
+    ) {
+      backupPath = _pendingAutoTagBackup.path;
+    } else {
+      try {
+        const backupJson = exportBackupJson({
+          kind: "rule-organize",
+          label: "auto-tag-rules",
+          exportedAt: now.getTime(),
+          sources: untracked(() => _sources()),
+          userData: currentUserData,
+          rules: [...DEFAULT_AUTO_TAG_RULES],
+        });
+        backupPath = await writeBackupFile(backupJson, {
+          kind: "rule-organize",
+          now,
+        });
+        _pendingAutoTagBackup = { revision: baseRevision, path: backupPath };
+      } catch (err) {
+        const errInfo = classifyPersistenceError(err);
+        _autoTagError.set({
+          operation: "auto-tag-rules",
+          error: errInfo,
+          failedAt: Date.now(),
+        });
+        showToast(
+          t("toast.batchAborted", { reason: describePersistenceError(errInfo) }),
+        );
+        return 0;
+      }
+    }
+
+    await waitForInFlightPersist();
+    const saveRes = await saveUserDataResult(res.userData);
+    if (!saveRes.ok) {
+      _autoTagError.set({
+        operation: "auto-tag-rules",
+        error: saveRes.error,
+        failedAt: Date.now(),
+      });
+      await refreshBackupRecords();
+      showToast(
+        t("toast.batchAborted", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return 0;
+    }
+
+    _pendingAutoTagBackup = null;
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+    batch(() => {
+      _userData.set(res.userData);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+      _autoTagError.set(null);
+    });
+    await refreshBackupRecords();
+    showToast(t("toast.tagged", { count: res.taggedCount, tags: res.tagsAdded }));
+    return res.tagsAdded;
+  } finally {
+    finishBatch();
+  }
 }
 
-export function mergeDuplicateTitles(
+export async function retryAutoTagRules(options?: {
+  now?: Date;
+}): Promise<number> {
+  if (!untracked(() => _autoTagError())) return 0;
+  return runAutoTagRules(options);
+}
+
+export async function mergeDuplicateTitles(
   choices?: Record<string, string>,
-): number {
+  options?: { now?: Date },
+): Promise<number> {
+  if (untracked(() => _batchApplying())) return 0;
   const groups = untracked(() => _duplicateGroups());
   if (groups.length === 0) return 0;
-  const current = untracked(() => _userData());
+  const current = cloneUserData(untracked(() => _userData()));
   const plan = buildMergePlan(groups, choices, current);
-  if (plan.mergedCount > 0) {
-    _userData.set(applyMergePlan(current, plan));
-    schedulePersist();
+  if (plan.mergedCount === 0) return 0;
+
+  _batchApplying.set(true);
+  const now = options?.now ?? new Date();
+  try {
+    try {
+      const backupJson = exportBackupJson({
+        kind: "rule-organize",
+        label: "merge-duplicates",
+        exportedAt: now.getTime(),
+        sources: untracked(() => _sources()),
+        userData: current,
+        rules: [...DEFAULT_AUTO_TAG_RULES],
+      });
+      await writeBackupFile(backupJson, { kind: "rule-organize", now });
+    } catch (err) {
+      const errInfo = classifyPersistenceError(err);
+      showToast(
+        t("toast.batchAborted", { reason: describePersistenceError(errInfo) }),
+      );
+      return 0;
+    }
+
+    await waitForInFlightPersist();
+    const nextData = applyMergePlan(current, plan);
+    const saveRes = await saveUserDataResult(nextData);
+    if (!saveRes.ok) {
+      await refreshBackupRecords();
+      showToast(
+        t("toast.batchAborted", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return 0;
+    }
+
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+    batch(() => {
+      _userData.set(nextData);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+    });
+    await refreshBackupRecords();
     showToast(t("toast.duplicates", { count: plan.mergedCount }));
+    return plan.mergedCount;
+  } finally {
+    finishBatch();
   }
-  return plan.mergedCount;
 }
 
 export function setOrganizeOption<K extends keyof OrganizeOptions>(
@@ -2802,59 +3366,147 @@ export function setDuplicateTitleChoice(itemId: string, title: string): void {
 
 /**
  * Executes the current one-click automated organization plan:
- * automatically writes a safety JSON backup snapshot first, applies all enabled
- * optimizations (auto-tagging, duplicate title merging, title cleanup, stale triage),
- * and stores a complete rollback plan for one-click undo.
+ * strictly writes a versioned safety JSON backup snapshot and persists `library.json`
+ * BEFORE committing any in-memory changes. On write failure, aborts cleanly, keeps
+ * existing data untouched, preserves the preview, and exposes an idempotent retry entry.
  */
-export async function runAutoOrganize(): Promise<OrganizeSummary> {
+export async function runAutoOrganize(options?: {
+  now?: Date;
+}): Promise<OrganizeRunResult> {
   const plan = untracked(() => _organizePlan());
   const summary = plan.summary;
 
+  if (untracked(() => _batchApplying())) {
+    return { ok: false, applied: false, summary };
+  }
+
   if (summary.totalAffectedItems === 0) {
+    _ruleOrganizeError.set(null);
     showToast(t("toast.clean"));
-    return summary;
+    return { ok: true, applied: false, summary };
   }
 
-  let backupPath: string | null = null;
+  _batchApplying.set(true);
+  const now = options?.now ?? new Date();
+  const baseRevision = _userDataRevision;
+  const currentUserData = cloneUserData(untracked(() => _userData()));
+
   try {
-    const backupJson = exportBackupJson({
-      sources: untracked(() => _sources()),
-      userData: untracked(() => _userData()),
-      rules: [...DEFAULT_AUTO_TAG_RULES],
+    let backupPath: string;
+    if (
+      _pendingRuleBackup &&
+      _pendingRuleBackup.revision === baseRevision &&
+      (await persistencePathExists(_pendingRuleBackup.path))
+    ) {
+      backupPath = _pendingRuleBackup.path;
+    } else {
+      try {
+        const backupJson = exportBackupJson({
+          kind: "rule-organize",
+          exportedAt: now.getTime(),
+          sources: untracked(() => _sources()),
+          userData: currentUserData,
+          rules: [...DEFAULT_AUTO_TAG_RULES],
+        });
+        backupPath = await writeBackupFile(backupJson, {
+          kind: "rule-organize",
+          now,
+        });
+        _pendingRuleBackup = { revision: baseRevision, path: backupPath };
+      } catch (err) {
+        const errInfo = classifyPersistenceError(err);
+        _ruleOrganizeError.set({
+          operation: "rule-organize",
+          error: errInfo,
+          failedAt: Date.now(),
+        });
+        showToast(
+          t("toast.batchAborted", { reason: describePersistenceError(errInfo) }),
+        );
+        return { ok: false, applied: false, summary, error: errInfo };
+      }
+    }
+
+    await waitForInFlightPersist();
+    const nextData = applyOrganizePlan(currentUserData, plan);
+    const saveRes = await saveUserDataResult(nextData);
+    if (!saveRes.ok) {
+      _ruleOrganizeError.set({
+        operation: "rule-organize",
+        error: saveRes.error,
+        failedAt: Date.now(),
+      });
+      await refreshBackupRecords();
+      showToast(
+        t("toast.batchAborted", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return {
+        ok: false,
+        applied: false,
+        summary,
+        backupPath,
+        error: saveRes.error,
+      };
+    }
+
+    _pendingRuleBackup = null;
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+
+    batch(() => {
+      _userData.set(nextData);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+      _ruleOrganizeError.set(null);
+      _lastOrganizePlan.set(plan);
+      _lastAiPlan.set(null);
+      _lastUndoKind.set("rule");
+      _lastOrganizeReport.set({
+        summary,
+        appliedAt: now.getTime(),
+        backupPath,
+        mode: "rule",
+      });
+      _duplicateChoices.set({});
     });
-    backupPath = await writeBackupFile(backupJson);
-  } catch {
-    // Non-fatal in headless tests or restricted environments
+    await refreshBackupRecords();
+
+    const parts: string[] = [];
+    if (summary.tagsAddedCount > 0) parts.push(t("toast.tags", { count: summary.tagsAddedCount }));
+    if (summary.duplicateMergeCount > 0)
+      parts.push(t("toast.groups", { count: summary.duplicateMergeCount }));
+    if (summary.titleCleanCount > 0)
+      parts.push(t("toast.titles", { count: summary.titleCleanCount }));
+    if (summary.staleCount > 0) parts.push(t("toast.archived", { count: summary.staleCount }));
+
+    showToast(
+      t("toast.organized", { count: summary.totalAffectedItems, details: parts.join(" · ") }),
+    );
+    return { ok: true, applied: true, summary, backupPath };
+  } finally {
+    finishBatch();
   }
+}
 
-  const nextData = applyOrganizePlan(untracked(() => _userData()), plan);
-  batch(() => {
-    _userData.set(nextData);
-    _lastOrganizePlan.set(plan);
-    _lastAiPlan.set(null);
-    _lastUndoKind.set("rule");
-    _lastOrganizeReport.set({
-      summary,
-      appliedAt: Date.now(),
-      backupPath,
-      mode: "rule",
-    });
-    _duplicateChoices.set({});
-  });
-  schedulePersist();
-
-  const parts: string[] = [];
-  if (summary.tagsAddedCount > 0) parts.push(t("toast.tags", { count: summary.tagsAddedCount }));
-  if (summary.duplicateMergeCount > 0)
-    parts.push(t("toast.groups", { count: summary.duplicateMergeCount }));
-  if (summary.titleCleanCount > 0)
-    parts.push(t("toast.titles", { count: summary.titleCleanCount }));
-  if (summary.staleCount > 0) parts.push(t("toast.archived", { count: summary.staleCount }));
-
-  showToast(
-    t("toast.organized", { count: summary.totalAffectedItems, details: parts.join(" · ") }),
-  );
-  return summary;
+/**
+ * Idempotent retry entry after a failed rule-based organize attempt.
+ */
+export async function retryRuleOrganize(options?: {
+  now?: Date;
+}): Promise<OrganizeRunResult> {
+  if (!untracked(() => _ruleOrganizeError())) {
+    return {
+      ok: true,
+      applied: false,
+      summary: untracked(() => _organizePlan()).summary,
+    };
+  }
+  return runAutoOrganize(options);
 }
 
 function schedulePersistProviders(): void {
@@ -3079,9 +3731,11 @@ export async function startAiOrganize(): Promise<void> {
     return;
   }
 
+  _pendingAiBackup = null;
   batch(() => {
     _aiRunning.set(true);
     _aiError.set(null);
+    _aiApplyError.set(null);
     _aiPendingPlan.set(null);
     _aiProgress.set({
       phase: untracked(() => _aiFetchSiteInfo()) ? "fetching" : "analyzing",
@@ -3160,37 +3814,31 @@ export function cancelAiOrganize(): void {
 }
 
 export function discardPendingAiPlan(): void {
-  _aiPendingPlan.set(null);
-  _aiProgress.set(null);
+  _pendingAiBackup = null;
+  batch(() => {
+    _aiPendingPlan.set(null);
+    _aiProgress.set(null);
+    _aiApplyError.set(null);
+  });
 }
 
 /**
- * Applies the generated AI organization preview plan with automatic safety JSON backup & full undo support.
+ * Applies the generated AI organization preview plan:
+ * strictly requires both the versioned `"ai-organize"` safety backup AND `library.json`
+ * persistence to succeed before mutating state or discarding the preview.
+ * On failure, existing data is untouched, the preview stays open, and retry applies only once.
  */
-export async function applyPendingAiPlan(): Promise<boolean> {
+export async function applyPendingAiPlan(options?: {
+  now?: Date;
+}): Promise<boolean> {
+  if (untracked(() => _batchApplying())) return false;
   const plan = untracked(() => _aiPendingPlan());
-  if (!plan || plan.items.length === 0) return false;
+  if (!plan || plan.items.length === 0 || _appliedAiPlans.has(plan)) return false;
 
-  let backupPath: string | null = null;
-  try {
-    const backupJson = exportBackupJson({
-      sources: untracked(() => _sources()),
-      userData: untracked(() => _userData()),
-      rules: [...DEFAULT_AUTO_TAG_RULES],
-    });
-    backupPath = await writeBackupFile(backupJson);
-  } catch {
-    // Non-fatal
-  }
-
-  const nextData = applyAiOrganizePlan(untracked(() => _userData()), plan);
-  const tagsAddedCount = plan.items.reduce(
-    (acc, item) => acc + item.addedTags.length,
-    0,
-  );
-  const titleCleanCount = plan.items.filter(
-    (item) => item.afterTitle !== item.beforeTitle,
-  ).length;
+  _batchApplying.set(true);
+  const now = options?.now ?? new Date();
+  const baseRevision = _userDataRevision;
+  const currentUserData = cloneUserData(untracked(() => _userData()));
   const provLabel =
     plan.providerDisplayName ||
     (plan.providerUsed === "google"
@@ -3199,82 +3847,356 @@ export async function applyPendingAiPlan(): Promise<boolean> {
         ? t("toast.claudeName")
         : t("toast.codexName"));
 
-  batch(() => {
-    _userData.set(nextData);
-    if (plan.deadCanonicalUrls.length > 0) {
-      _healthMap.update((prev) => {
-        const next = { ...prev };
-        for (const canon of plan.deadCanonicalUrls) {
-          next[canon] = "dead";
-        }
-        return next;
-      });
+  try {
+    let backupPath: string;
+    if (
+      _pendingAiBackup &&
+      _pendingAiBackup.plan === plan &&
+      _pendingAiBackup.revision === baseRevision &&
+      (await persistencePathExists(_pendingAiBackup.path))
+    ) {
+      backupPath = _pendingAiBackup.path;
+    } else {
+      try {
+        const backupJson = exportBackupJson({
+          kind: "ai-organize",
+          label: provLabel,
+          exportedAt: now.getTime(),
+          sources: untracked(() => _sources()),
+          userData: currentUserData,
+          rules: [...DEFAULT_AUTO_TAG_RULES],
+        });
+        backupPath = await writeBackupFile(backupJson, {
+          kind: "ai-organize",
+          now,
+        });
+        _pendingAiBackup = { plan, revision: baseRevision, path: backupPath };
+      } catch (err) {
+        const errInfo = classifyPersistenceError(err);
+        _aiApplyError.set({
+          operation: "ai-organize",
+          error: errInfo,
+          failedAt: Date.now(),
+        });
+        showToast(
+          t("toast.batchAborted", { reason: describePersistenceError(errInfo) }),
+        );
+        return false;
+      }
     }
-    _lastAiPlan.set(plan);
-    _lastOrganizePlan.set(null);
-    _lastUndoKind.set("ai");
-    _aiPendingPlan.set(null);
-    _aiProgress.set(null);
-    _lastOrganizeReport.set({
-      summary: {
-        totalAffectedItems: plan.items.length,
-        autoTagCount: plan.items.length,
-        tagsAddedCount,
-        duplicateMergeCount: 0,
-        titleCleanCount,
-        staleCount: plan.deadCanonicalUrls.length,
-        healthBefore: 0,
-        healthAfter: 100,
-      },
-      appliedAt: Date.now(),
-      backupPath,
-      mode: "ai",
-      providerLabel: provLabel,
-    });
-  });
-  schedulePersist();
 
-  showToast(
-    t("toast.applied", { name: provLabel, count: plan.items.length }),
-  );
-  return true;
+    await waitForInFlightPersist();
+    const nextData = applyAiOrganizePlan(currentUserData, plan);
+    const saveRes = await saveUserDataResult(nextData);
+    if (!saveRes.ok) {
+      _aiApplyError.set({
+        operation: "ai-organize",
+        error: saveRes.error,
+        failedAt: Date.now(),
+      });
+      await refreshBackupRecords();
+      showToast(
+        t("toast.batchAborted", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return false;
+    }
+
+    const tagsAddedCount = plan.items.reduce(
+      (acc, item) => acc + item.addedTags.length,
+      0,
+    );
+    const titleCleanCount = plan.items.filter(
+      (item) => item.afterTitle !== item.beforeTitle,
+    ).length;
+
+    _appliedAiPlans.add(plan);
+    _pendingAiBackup = null;
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+
+    batch(() => {
+      _userData.set(nextData);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+      _aiApplyError.set(null);
+      if (plan.deadCanonicalUrls.length > 0) {
+        _healthMap.update((prev) => {
+          const next = { ...prev };
+          for (const canon of plan.deadCanonicalUrls) {
+            next[canon] = "dead";
+          }
+          return next;
+        });
+      }
+      _lastAiPlan.set(plan);
+      _lastOrganizePlan.set(null);
+      _lastUndoKind.set("ai");
+      _aiPendingPlan.set(null);
+      _aiProgress.set(null);
+      _lastOrganizeReport.set({
+        summary: {
+          totalAffectedItems: plan.items.length,
+          autoTagCount: plan.items.length,
+          tagsAddedCount,
+          duplicateMergeCount: 0,
+          titleCleanCount,
+          staleCount: plan.deadCanonicalUrls.length,
+          healthBefore: 0,
+          healthAfter: 100,
+        },
+        appliedAt: now.getTime(),
+        backupPath,
+        mode: "ai",
+        providerLabel: provLabel,
+      });
+    });
+    await refreshBackupRecords();
+
+    showToast(
+      t("toast.applied", { name: provLabel, count: plan.items.length }),
+    );
+    return true;
+  } finally {
+    finishBatch();
+  }
 }
 
 /**
- * Reverts the most recent one-click organization (either rule-based or AI-generated) back to its exact prior state.
+ * Idempotent retry entry after a failed AI organize apply attempt.
  */
-export function undoLastOrganize(): boolean {
-  const kind = untracked(() => _lastUndoKind());
-  if (!kind) return false;
+export async function retryApplyPendingAiPlan(options?: {
+  now?: Date;
+}): Promise<boolean> {
+  if (!untracked(() => _aiApplyError()) || !untracked(() => _aiPendingPlan())) {
+    return false;
+  }
+  return applyPendingAiPlan(options);
+}
 
-  if (kind === "ai") {
-    const plan = untracked(() => _lastAiPlan());
-    if (!plan) return false;
-    const restored = revertAiOrganizePlan(untracked(() => _userData()), plan);
+/**
+ * Restores library metadata (`userData`) from a selected time-ordered backup recovery point.
+ * Creates a `"pre-restore"` safety snapshot by default and persists `library.json` BEFORE
+ * mutating in-memory state so failed restores never corrupt existing data.
+ */
+export async function restoreBackupRecord(
+  recordIdOrPath: string,
+  options?: { createSafetyBackup?: boolean; now?: Date },
+): Promise<RestoreBackupResult> {
+  if (untracked(() => _batchApplying())) {
+    return { ok: false, restoredCount: 0 };
+  }
+
+  const existingRecord = untracked(() => _backupRecords()).find(
+    (r) => r.id === recordIdOrPath || r.path === recordIdOrPath,
+  );
+  const filePath = existingRecord?.path ?? recordIdOrPath;
+
+  _batchApplying.set(true);
+  let payload;
+  try {
+    payload = await readBackupRecord(filePath);
+  } catch (err) {
+    const errInfo = classifyPersistenceError(err, filePath);
+    _restoreError.set({
+      operation: "restore-backup",
+      error: errInfo,
+      failedAt: Date.now(),
+      targetId: recordIdOrPath,
+    });
+    showToast(
+      err instanceof BackupParseError
+        ? t("importFile.invalidBackup")
+        : t("toast.restoreFailed", { reason: describePersistenceError(errInfo) }),
+    );
+    finishBatch();
+    return { ok: false, restoredCount: 0, error: errInfo };
+  }
+
+  const now = options?.now ?? new Date();
+  const createSafetyBackup = options?.createSafetyBackup ?? true;
+  const baseRevision = _userDataRevision;
+  const currentUserData = cloneUserData(untracked(() => _userData()));
+
+  try {
+    let safetyBackupPath: string | null = null;
+    if (createSafetyBackup) {
+      if (
+        _pendingRestoreBackup &&
+        _pendingRestoreBackup.targetPath === filePath &&
+        _pendingRestoreBackup.revision === baseRevision &&
+        (await persistencePathExists(_pendingRestoreBackup.path))
+      ) {
+        safetyBackupPath = _pendingRestoreBackup.path;
+      } else {
+        try {
+          const safetyJson = exportBackupJson({
+            kind: "pre-restore",
+            label: basename(filePath),
+            exportedAt: now.getTime(),
+            sources: untracked(() => _sources()),
+            userData: currentUserData,
+            rules: [...DEFAULT_AUTO_TAG_RULES],
+          });
+          safetyBackupPath = await writeBackupFile(safetyJson, {
+            kind: "pre-restore",
+            now,
+          });
+          _pendingRestoreBackup = {
+            targetPath: filePath,
+            revision: baseRevision,
+            path: safetyBackupPath,
+          };
+        } catch (err) {
+          const errInfo = classifyPersistenceError(err);
+          _restoreError.set({
+            operation: "restore-backup",
+            error: errInfo,
+            failedAt: Date.now(),
+            targetId: recordIdOrPath,
+          });
+          showToast(
+            t("toast.restoreFailed", { reason: describePersistenceError(errInfo) }),
+          );
+          return { ok: false, restoredCount: 0, error: errInfo };
+        }
+      }
+    }
+
+    await waitForInFlightPersist();
+    const restoredData = cloneUserData(payload.userData);
+    const saveRes = await saveUserDataResult(restoredData);
+    if (!saveRes.ok) {
+      _restoreError.set({
+        operation: "restore-backup",
+        error: saveRes.error,
+        failedAt: Date.now(),
+        targetId: recordIdOrPath,
+      });
+      await refreshBackupRecords();
+      showToast(
+        t("toast.restoreFailed", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return {
+        ok: false,
+        restoredCount: 0,
+        backupPath: safetyBackupPath,
+        error: saveRes.error,
+      };
+    }
+
+    _pendingRuleBackup = null;
+    _pendingAiBackup = null;
+    _pendingAutoTagBackup = null;
+    _pendingRestoreBackup = null;
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+
     batch(() => {
-      _userData.set(restored);
+      _userData.set(restoredData);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+      _restoreError.set(null);
+      _ruleOrganizeError.set(null);
+      _aiApplyError.set(null);
+      _autoTagError.set(null);
+      _lastOrganizePlan.set(null);
       _lastAiPlan.set(null);
       _lastUndoKind.set(null);
       _lastOrganizeReport.set(null);
     });
-    schedulePersist();
-    showToast(t("toast.undoAI"));
-    return true;
+    await refreshBackupRecords();
+
+    const restoredCount = Object.keys(restoredData).length;
+    showToast(t("toast.backupRestored", { count: restoredCount }));
+    return {
+      ok: true,
+      restoredCount,
+      backupPath: safetyBackupPath,
+      restoredFrom: filePath,
+    };
+  } finally {
+    finishBatch();
+  }
+}
+
+export async function retryRestoreBackup(options?: {
+  createSafetyBackup?: boolean;
+  now?: Date;
+}): Promise<RestoreBackupResult> {
+  const err = untracked(() => _restoreError());
+  if (!err?.targetId) return { ok: false, restoredCount: 0 };
+  return restoreBackupRecord(err.targetId, options);
+}
+
+/**
+ * Reverts the most recent one-click organization (either rule-based or AI-generated) back to its exact prior state.
+ * Persists `library.json` BEFORE mutating state or clearing the undo handle.
+ */
+export async function undoLastOrganize(): Promise<boolean> {
+  if (untracked(() => _batchApplying())) return false;
+  const kind = untracked(() => _lastUndoKind());
+  if (!kind) return false;
+
+  const currentUserData = cloneUserData(untracked(() => _userData()));
+  let restored: UserData;
+  if (kind === "ai") {
+    const plan = untracked(() => _lastAiPlan());
+    if (!plan) return false;
+    restored = revertAiOrganizePlan(currentUserData, plan);
+  } else {
+    const plan = untracked(() => _lastOrganizePlan());
+    if (!plan) return false;
+    restored = revertOrganizePlan(currentUserData, plan);
   }
 
-  const plan = untracked(() => _lastOrganizePlan());
-  if (!plan) return false;
+  _batchApplying.set(true);
+  try {
+    await waitForInFlightPersist();
+    const saveRes = await saveUserDataResult(restored);
+    if (!saveRes.ok) {
+      _ruleOrganizeError.set({
+        operation: "undo-organize",
+        error: saveRes.error,
+        failedAt: Date.now(),
+      });
+      showToast(
+        t("toast.undoFailed", {
+          reason: describePersistenceError(saveRes.error),
+        }),
+      );
+      return false;
+    }
 
-  const restored = revertOrganizePlan(untracked(() => _userData()), plan);
-  batch(() => {
-    _userData.set(restored);
-    _lastOrganizePlan.set(null);
-    _lastUndoKind.set(null);
-    _lastOrganizeReport.set(null);
-  });
-  schedulePersist();
-  showToast(t("toast.undo"));
-  return true;
+    _userDataRevision += 1;
+    _lastSavedRevision = _userDataRevision;
+    _pendingSuccessToast = null;
+    batch(() => {
+      _userData.set(restored);
+      _unsavedItemRevisions.set({});
+      _saveState.set("saved");
+      _saveError.set(null);
+      _lastSavedAt.set(Date.now());
+      _ruleOrganizeError.set(null);
+      _lastAiPlan.set(null);
+      _lastOrganizePlan.set(null);
+      _lastUndoKind.set(null);
+      _lastOrganizeReport.set(null);
+    });
+    showToast(kind === "ai" ? t("toast.undoAI") : t("toast.undo"));
+    return true;
+  } finally {
+    finishBatch();
+  }
 }
 
 export function importNetscapeHtml(
@@ -3332,7 +4254,136 @@ export function importNetscapeHtml(
       });
     }
   });
-  schedulePersist();
+  schedulePersist({ immediate: true });
   showToast(t("toast.html", { count: parsed.bookmarks.length, source: sourceName }));
   return parsed.bookmarks.length;
+}
+
+export function userDataSnapshot(): UserData {
+  return cloneUserData(untracked(() => _userData()));
+}
+
+export function setPersistDebounceMsForTesting(ms: number): void {
+  _persistDebounceMs = Math.max(0, ms);
+}
+
+export function seedLibraryForTesting(params: {
+  sources: readonly Source[];
+  rawBookmarks: readonly RawBookmark[];
+  userData?: UserData;
+  healthMap?: Record<string, HealthState>;
+}): void {
+  clearPersistTimer();
+  _pendingSuccessToast = null;
+  _pendingRuleBackup = null;
+  _pendingAiBackup = null;
+  _pendingAutoTagBackup = null;
+  _pendingRestoreBackup = null;
+  _initializedUserData = true;
+  _userDataRevision = 0;
+  _lastSavedRevision = 0;
+  batch(() => {
+    _sources.set(params.sources.map((s) => ({ ...s })));
+    _rawBookmarks.set(
+      params.rawBookmarks.map((b) => ({
+        ...b,
+        folderPath: [...b.folderPath],
+      })),
+    );
+    _userData.set(cloneUserData(params.userData ?? {}));
+    _healthMap.set({ ...(params.healthMap ?? {}) });
+    _unsavedItemRevisions.set({});
+    _saveState.set("idle");
+    _saveError.set(null);
+    _ruleOrganizeError.set(null);
+    _aiApplyError.set(null);
+    _autoTagError.set(null);
+    _restoreError.set(null);
+    _aiPendingPlan.set(null);
+    _lastOrganizePlan.set(null);
+    _lastAiPlan.set(null);
+    _lastUndoKind.set(null);
+    _lastOrganizeReport.set(null);
+    _duplicateChoices.set({});
+    _backupRecords.set([]);
+    _toast.set(null);
+  });
+}
+
+export function setPendingAiPlanForTesting(plan: AiOrganizePlan | null): void {
+  _pendingAiBackup = null;
+  batch(() => {
+    _aiPendingPlan.set(plan);
+    _aiApplyError.set(null);
+  });
+}
+
+export async function reloadUserDataFromDiskForTesting(): Promise<UserData> {
+  clearPersistTimer();
+  const loaded = await loadUserData();
+  _initializedUserData = true;
+  _userDataRevision = 0;
+  _lastSavedRevision = 0;
+  _pendingSuccessToast = null;
+  batch(() => {
+    _userData.set(cloneUserData(loaded));
+    _unsavedItemRevisions.set({});
+    _saveState.set("idle");
+    _saveError.set(null);
+  });
+  return cloneUserData(loaded);
+}
+
+export function resetStoreForTesting(): void {
+  clearPersistTimer();
+  if (_toastTimer !== undefined) {
+    clearTimeout(_toastTimer);
+    _toastTimer = undefined;
+  }
+  deferredEdits.length = 0;
+  _initializedUserData = false;
+  _initializedProviders = false;
+  _userDataRevision = 0;
+  _lastSavedRevision = 0;
+  _persistDebounceMs = 300;
+  _persistInFlight = null;
+  _pendingSuccessToast = null;
+  _pendingRuleBackup = null;
+  _pendingAiBackup = null;
+  _pendingAutoTagBackup = null;
+  _pendingRestoreBackup = null;
+  batch(() => {
+    _sources.set([]);
+    _rawBookmarks.set([]);
+    _userData.set({});
+    _healthMap.set({});
+    _query.set("");
+    _quickQuery.set("");
+    _activeView.set("all");
+    _sourceFilter.set(null);
+    _activePage.set("library");
+    _selectedId.set(null);
+    _toast.set(null);
+    _organizeOptions.set({ ...DEFAULT_ORGANIZE_OPTIONS });
+    _duplicateChoices.set({});
+    _lastOrganizePlan.set(null);
+    _lastAiPlan.set(null);
+    _lastUndoKind.set(null);
+    _lastOrganizeReport.set(null);
+    _aiPendingPlan.set(null);
+    _aiProgress.set(null);
+    _aiError.set(null);
+    _aiRunning.set(false);
+    _saveState.set("idle");
+    _saveError.set(null);
+    _unsavedItemRevisions.set({});
+    _lastSavedAt.set(null);
+    _batchApplying.set(false);
+    _ruleOrganizeError.set(null);
+    _aiApplyError.set(null);
+    _autoTagError.set(null);
+    _restoreError.set(null);
+    _backupRecords.set([]);
+    _backupRecordsLoading.set(false);
+  });
 }

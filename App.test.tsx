@@ -1313,6 +1313,7 @@ describe("Issue #20 / D01 · 导出前确认", () => {
     await app.press("id:nav-settings-page");
     await app.press("id:settings-tab-general");
     await app.press("id:settings-export-html-btn");
+    await app.press("id:export-confirm-btn");
     await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
     expect(app.texts()).toContain("将导出 2 条书签");
 
@@ -1334,6 +1335,7 @@ describe("Issue #20 / D01 · 导出前确认", () => {
 
     // Reopen, switch to Specific Source (Personal), verify switches toggle tags/notes fields, then close without writing
     await app.press("id:settings-export-html-btn");
+    await app.press("id:export-confirm-btn");
     await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
     await app.press("id:export-scope-source");
     await app.waitUntil(() => app.shows("id:export-source-picker"));
@@ -1458,5 +1460,178 @@ describe("Issue #20 / D01 · 导出前确认", () => {
         box.y + box.height <= 520,
       ]).toEqual([id, false, true, true, true, true]);
     }
+  });
+});
+
+describe("Issue #22 (D04) · 备份版本化与写入失败保护 E2E", () => {
+  test("keeps distinct same-day backups and HTML exports, lists recovery points by time, and restores earliest version", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+
+    // 1. Manual backup + 2 HTML exports on the same day
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-general");
+    await app.waitUntil(() => app.shows("id:backup-records-section"));
+
+    await app.press("id:settings-export-json-btn");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("手动备份")),
+      { timeout: 5000 },
+    );
+
+    await app.press("id:settings-export-html-btn");
+    await app.press("id:export-confirm-btn");
+    await app.press("id:settings-export-html-btn");
+    await app.press("id:export-confirm-btn");
+    const htmlKeys = Object.keys(app.storage()).filter((k) =>
+      /bookmarks-\d{4}-\d{2}-\d{2}_.*\.html$/.test(k),
+    );
+    expect(htmlKeys.length).toBe(2);
+
+    // 2. Run rule organize on the same day -> creates distinct rule-organize recovery point
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:run-auto-organize-btn"));
+    await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:organize-report-banner"));
+    expect(app.texts().some((t) => t.includes("rule-organize.json"))).toBe(true);
+
+    // 3. Jump to Recovery Points from OrganizePage -> both distinct recovery points are listed
+    await app.press("id:organize-open-backups-btn");
+    await app.waitUntil(() => app.shows("id:backup-records-section"));
+    const backupKeys = Object.keys(app.storage())
+      .filter((k) => /backup-.*\.json$/.test(k))
+      .sort();
+    expect(backupKeys.length).toBe(2);
+    const manualFileName = backupKeys.find((k) => k.endsWith("-manual.json"))!.split("/").pop()!;
+    const ruleFileName = backupKeys.find((k) => k.endsWith("-rule-organize.json"))!.split("/").pop()!;
+    expect(app.shows(`id:backup-record-${manualFileName}`)).toBe(true);
+    expect(app.shows(`id:backup-record-${ruleFileName}`)).toBe(true);
+    expect(app.texts()).toContain("手动备份");
+    expect(app.texts()).toContain("规则整理前");
+
+    // 4. Restore earliest manual backup (2-step confirm) and verify rule organize items return
+    await app.press(`id:restore-backup-btn-${manualFileName}`);
+    await app.waitUntil(() => app.shows(`id:confirm-restore-btn-${manualFileName}`));
+    await app.press(`id:confirm-restore-btn-${manualFileName}`);
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("还原前快照")),
+      { timeout: 5000 },
+    );
+
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:run-auto-organize-btn"));
+    expect(app.enabled("id:run-auto-organize-btn")).toBe(true);
+  });
+
+  test("shows unsaved and batch-aborted UI with direct retry on write failure, and persists after restart", async () => {
+    const store = new Map<string, string>();
+    let failWritesWith: string | null = null;
+
+    const storageModules = {
+      nsh: {
+        "Storage.getItem": async (key: string) => store.get(key) ?? null,
+        "Storage.setItem": async (key: string, value: string) => {
+          if (failWritesWith) {
+            const err = new Error(`${failWritesWith}: write blocked`) as Error & { code: string };
+            err.code = failWritesWith;
+            throw err;
+          }
+          store.set(key, value);
+        },
+        "Storage.removeItem": async (key: string) => {
+          store.delete(key);
+        },
+        "Storage.keys": async () => Array.from(store.keys()).sort(),
+        "Storage.clear": async () => {
+          store.clear();
+        },
+      },
+    };
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules: storageModules,
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+
+    // Select a bookmark and wait for initial import persist to settle
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(() => app.texts().includes("https://github.com/longbridge/nsh"));
+
+    // 1. Simulate unwritable directory (EACCES) during star + note edit
+    const expectedStarred = !app.accessibility("id:inspector-star")?.selected;
+    failWritesWith = "EACCES";
+    await app.press("id:inspector-star");
+    await app.waitUntil(() => app.shows("id:unsaved-changes-banner"), { timeout: 5000 });
+    expect(app.shows("id:inspector-unsaved-badge")).toBe(true);
+    expect(app.shows("id:inspector-save-error")).toBe(true);
+    expect(app.shows("id:retry-save-btn")).toBe(true);
+    expect(app.texts().some((t) => t.includes("目录不可写（权限不足）"))).toBe(true);
+
+    await app.type("id:inspector-note", "离线重试验证备注");
+
+    // 2. Simulate ENOSPC during batch rule organize -> aborts, preserves preview, shows retry
+    failWritesWith = "ENOSPC";
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:run-auto-organize-btn"));
+    await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:rule-organize-error-banner"), { timeout: 5000 });
+    expect(app.shows("id:organize-report-banner")).toBe(false);
+    expect(app.shows("id:retry-rule-organize-btn")).toBe(true);
+    expect(app.texts().some((t) => t.includes("磁盘空间不足"))).toBe(true);
+
+    // 3. Restore writable storage and retry rule organize -> succeeds once
+    failWritesWith = null;
+    await app.press("id:retry-rule-organize-btn");
+    await app.waitUntil(() => app.shows("id:organize-report-banner"), { timeout: 5000 });
+    expect(app.shows("id:rule-organize-error-banner")).toBe(false);
+    expect(app.shows("id:unsaved-changes-banner")).toBe(false);
+
+    // 4. Test direct retry button on a fresh note edit failure under ENOSPC
+    await app.press("id:nav-all");
+    await app.press("GitHub · longbridge/nsh");
+    failWritesWith = "ENOSPC";
+    await app.clear("id:inspector-note");
+    await app.type("id:inspector-note", "重启后应保留的备注");
+    await app.waitUntil(() => app.shows("id:unsaved-changes-banner"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes("磁盘空间不足"))).toBe(true);
+
+    failWritesWith = null;
+    await app.press("id:retry-save-btn");
+    await app.waitUntil(() => !app.shows("id:unsaved-changes-banner"), { timeout: 5000 });
+
+    // 5. Simulate full app restart with the same persisted storage and verify state consistency
+    const restartedApp = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      storage: Object.fromEntries(store.entries()),
+    });
+    await restartedApp.waitUntil(() => restartedApp.shows("id:pick-import-btn"));
+    restartedApp.onPick(() => buildSampleImportFiles().filter((f) => f.name !== "sample-backup.json"));
+    await restartedApp.press("id:pick-import-btn");
+    await restartedApp.waitUntil(() => restartedApp.shows("id:inspector-open-btn"));
+    await restartedApp.press("GitHub · longbridge/nsh");
+    await restartedApp.waitUntil(
+      () => restartedApp.value("id:inspector-note") === "重启后应保留的备注",
+      { timeout: 5000 },
+    );
+    expect(restartedApp.value("id:inspector-note")).toBe("重启后应保留的备注");
+    expect(restartedApp.accessibility("id:inspector-star")?.selected).toBe(expectedStarred);
   });
 });

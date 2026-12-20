@@ -26,6 +26,7 @@ import {
   sourceFilter,
   sources,
   toggleStar,
+  describePersistenceError, isItemUnsaved, retrySaveUserData, saveError, saveState,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Badge } from "../ui/Badge";
@@ -221,12 +222,19 @@ export function Inspector() {
         </Text>
         <If when={selectedItem()}>
           {(item) => (
-            <View testID="inspector-star" role="button" accessibilityLabel={t("rail.toggleStar")}
-              accessibilityState={{ selected: item().starred }}
-              onPress={() => toggleStar(item().id)} class="h-7 w-7 items-center justify-center rounded-lg hover:bg-secondary">
-              <Text class="text-lg" classList={{
-                "text-star": item().starred, "text-muted-foreground": !item().starred,
-              }}>{item().starred ? "★" : "☆"}</Text>
+            <View class="flex-row items-center gap-1.5">
+              <If when={saveError() && isItemUnsaved(item().id)}>
+                <View testID="inspector-unsaved-badge">
+                  <Badge label={t("persistence.unsavedBadge")} variant="destructive" />
+                </View>
+              </If>
+              <View testID="inspector-star" role="button" accessibilityLabel={t("rail.toggleStar")}
+                accessibilityState={{ selected: item().starred }}
+                onPress={() => toggleStar(item().id)} class="h-7 w-7 items-center justify-center rounded-lg hover:bg-secondary">
+                <Text class="text-lg" classList={{
+                  "text-star": item().starred, "text-muted-foreground": !item().starred,
+                }}>{item().starred ? "★" : "☆"}</Text>
+              </View>
             </View>
           )}
         </If>
@@ -260,6 +268,40 @@ export function Inspector() {
           return (
             <View class="min-h-0 flex-1">
               <Scroll ref={(ref) => { content = ref; }} class="min-h-0 flex-1" contentClass="gap-4 px-4 py-2">
+              <If when={saveError()}>
+                {(err) => (
+                  <View
+                    testID="inspector-save-error"
+                    class="gap-2 rounded-xl border border-destructive/45 bg-destructive/5 p-2.5"
+                  >
+                    <Text class="text-xs font-medium text-destructive">
+                      ⚠ {isItemUnsaved(item().id)
+                        ? t("persistence.itemUnsavedHint", {
+                            reason: describePersistenceError(err()),
+                          })
+                        : t("persistence.unsavedHint", {
+                            reason: describePersistenceError(err()),
+                          })}
+                    </Text>
+                    <View class="flex-row">
+                      <Button
+                        testID="inspector-retry-save-btn"
+                        size="sm"
+                        variant="destructive"
+                        disabled={saveState() === "saving"}
+                        label={
+                          saveState() === "saving"
+                            ? t("persistence.retrying")
+                            : t("persistence.retrySave")
+                        }
+                        onPress={() => {
+                          void retrySaveUserData();
+                        }}
+                      />
+                    </View>
+                  </View>
+                )}
+              </If>
                 <View class="gap-1.5">
                   <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
                     {item().title}

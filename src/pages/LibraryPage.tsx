@@ -13,11 +13,16 @@ import { Sidebar } from "../components/Sidebar";
 import { StatusBar } from "../components/StatusBar";
 import {
   activePage,
+  describePersistenceError,
   importDroppedFiles,
   isDragOver,
+  retrySaveUserData,
+  saveError,
+  saveState,
   setDragOver,
   toastMessage,
 } from "../store";
+import { Button } from "../ui/Button";
 import { OrganizePage } from "./OrganizePage";
 import { SettingsPage } from "./SettingsPage";
 import { SourcesPage } from "./SourcesPage";
@@ -37,6 +42,39 @@ export function LibraryPage() {
       }}
     >
       <StatusBar />
+      <If when={saveError()}>
+        {(err) => (
+          <View
+            testID="unsaved-changes-banner"
+            class="mx-3 mb-2 flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/45 bg-card px-3.5 py-2"
+          >
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-xs font-semibold text-destructive">
+                ⚠ {t("persistence.unsavedTitle")}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("persistence.unsavedHint", {
+                  reason: describePersistenceError(err()),
+                })}
+              </Text>
+            </View>
+            <Button
+              testID="retry-save-btn"
+              size="sm"
+              variant="destructive"
+              disabled={saveState() === "saving"}
+              label={
+                saveState() === "saving"
+                  ? t("persistence.retrying")
+                  : t("persistence.retrySave")
+              }
+              onPress={() => {
+                void retrySaveUserData();
+              }}
+            />
+          </View>
+        )}
+      </If>
       <View class="min-h-0 flex-1 flex-row gap-3 px-3 pb-3">
         <Sidebar />
         <If
