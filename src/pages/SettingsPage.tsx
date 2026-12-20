@@ -18,15 +18,24 @@ import {
   aiProvidersCheckedAt,
   aiProviderStatuses,
   appLocale,
+  clearCredentialSaveError,
   copyProviderLoginCommand,
+  credentialAvailability,
+  credentialSaveError,
+  credentialSaving,
+  deleteProviderApiKey,
   exportBackup,
   exportHtml,
   loginGoogleProvider,
   normalizeOptions,
+  pendingLegacyMigrationProviders,
+  providerCredentialState,
   refreshAiProviders,
   removeAiProviderInstance,
   resetAiProviderInstance,
+  retryMigrateProviderApiKey,
   runAutoTagRules,
+  saveProviderApiKey,
   selectedProviderId,
   setActivePage,
   setAppLocale,
@@ -38,8 +47,10 @@ import {
   syncIntervalSec,
   toggleAiProviderEnabled,
   updateAiProviderInstance,
+  usePendingLegacyKeyForSession,
   type SettingsSection,
 } from "../store";
+import type { CredentialBackendKind } from "../core/credential-store";
 import { Badge, Kbd } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { ProviderLogo } from "../ui/ProviderLogo";
@@ -52,8 +63,42 @@ const SECTION_LABELS = {
   general: "settings.general",
 } as const;
 
+function credentialBackendLabel(backend: CredentialBackendKind): string {
+  if (backend === "macos-keychain") return t("settings.backendMacos");
+  if (backend === "windows-credential-manager") {
+    return t("settings.backendWindows");
+  }
+  if (backend === "linux-secret-service") return t("settings.backendLinux");
+  return t("settings.backendGeneric");
+}
+
+function credentialBadgeLabel(
+  mode: ReturnType<typeof providerCredentialState>["mode"],
+  backend: CredentialBackendKind,
+): string {
+  if (mode === "keychain") return credentialBackendLabel(backend);
+  if (mode === "session") return t("settings.keyBadgeSession");
+  if (mode === "keychain-missing") return t("settings.keyBadgeMissing");
+  if (mode === "legacy-failed") return t("settings.keyBadgeMigrationFailed");
+  return t("settings.keyBadgeNone");
+}
+
+function credentialBadgeVariant(
+  mode: ReturnType<typeof providerCredentialState>["mode"],
+): "default" | "accent" | "warning" | "destructive" {
+  if (mode === "keychain") return "accent";
+  if (mode === "session") return "warning";
+  if (mode === "keychain-missing" || mode === "legacy-failed") {
+    return "destructive";
+  }
+  return "default";
+}
+
 export function SettingsPage() {
   const showAddPicker = signal(false);
+  const apiKeyDraft = signal("");
+  const editingApiKey = signal(false);
+  const revealApiKeyDraft = signal(false);
 
   effect(() => {
     untracked(() => {
@@ -68,6 +113,31 @@ export function SettingsPage() {
     const sel = selectedProviderId();
     return list.find((p) => p.id === sel) ?? list[0] ?? null;
   });
+
+  // Always clear unsaved secret drafts and reset masking when switching providers.
+  effect(() => {
+    selectedProvider()?.id;
+    untracked(() => {
+      apiKeyDraft.set("");
+      editingApiKey.set(false);
+      revealApiKeyDraft.set(false);
+      clearCredentialSaveError();
+    });
+  });
+
+  const handleSaveApiKey = async (
+    providerId: string,
+    mode: "keychain" | "session",
+  ) => {
+    const raw = apiKeyDraft().trim();
+    if (!raw) return;
+    const res = await saveProviderApiKey(providerId, raw, mode);
+    if (res.ok) {
+      apiKeyDraft.set("");
+      editingApiKey.set(false);
+      revealApiKeyDraft.set(false);
+    }
+  };
 
   const readyProviderCount = computed<number>(() => {
     const statuses = aiProviderStatuses();
@@ -222,6 +292,38 @@ export function SettingsPage() {
                   </Text>
                 </View>
               </View>
+
+              {/* Global warning when legacy plaintext API keys could not migrate on startup */}
+              <If when={pendingLegacyMigrationProviders().length > 0}>
+                <View
+                  testID="credential-migration-warning"
+                  class="gap-2 rounded-(--radius) border border-destructive/40 bg-destructive/10 px-4 py-3"
+                >
+                  <Text class="text-xs font-semibold text-destructive">
+                    {t("settings.keyMigrationBannerTitle", {
+                      count: pendingLegacyMigrationProviders().length,
+                    })}
+                  </Text>
+                  <Text class="text-xs text-foreground/85">
+                    {t("settings.keyMigrationBannerBody")}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-1.5">
+                    <Each of={pendingLegacyMigrationProviders()}>
+                      {(failedInst) => (
+                        <Button
+                          testID={`jump-failed-migration-${failedInst().id}`}
+                          size="sm"
+                          variant="secondary"
+                          label={t("settings.keyReviewProvider", {
+                            name: failedInst().displayName,
+                          })}
+                          onPress={() => setSelectedProviderId(failedInst().id)}
+                        />
+                      )}
+                    </Each>
+                  </View>
+                </View>
+              </If>
 
               {/* Unified Provider Instance List Card */}
               <View class="overflow-hidden rounded-(--radius) border border-border bg-card">
@@ -404,7 +506,13 @@ export function SettingsPage() {
                             size="sm"
                             variant="ghost"
                             label={t("settings.reset")}
-                            onPress={() => resetAiProviderInstance(prov().id)}
+                            onPress={() => {
+                              apiKeyDraft.set("");
+                              editingApiKey.set(false);
+                              revealApiKeyDraft.set(false);
+                              clearCredentialSaveError();
+                              resetAiProviderInstance(prov().id);
+                            }}
                           />
                           <If
                             when={
@@ -597,26 +705,381 @@ export function SettingsPage() {
                                   class="flex-1 rounded-(--radius) border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
                                 />
                               </View>
-                              <View class="flex-row items-center justify-between gap-4">
-                                <View class="w-44 shrink-0 gap-0.5">
+                              <View
+                                testID="provider-api-key-section"
+                                class="flex-row items-start justify-between gap-4"
+                              >
+                                <View class="w-44 shrink-0 gap-1">
                                   <Text class="text-xs font-semibold text-foreground">
                                     {t("settings.apiKey")}
                                   </Text>
+                                  <View
+                                    testID="provider-api-key-status"
+                                    class="flex-row flex-wrap items-center gap-1"
+                                  >
+                                    <Badge
+                                      label={credentialBadgeLabel(
+                                        providerCredentialState(prov().id).mode,
+                                        providerCredentialState(prov().id)
+                                          .backend,
+                                      )}
+                                      variant={credentialBadgeVariant(
+                                        providerCredentialState(prov().id).mode,
+                                      )}
+                                    />
+                                  </View>
                                   <Text class="text-xs text-muted-foreground">
                                     {t("settings.keyHint")}
                                   </Text>
                                 </View>
-                                <Input
-                                  testID="provider-api-key-input"
-                                  value={prov().apiKey ?? ""}
-                                  placeholder="sk-…"
-                                  onChange={(e) =>
-                                    updateAiProviderInstance(prov().id, {
-                                      apiKey: e.value.trim() || undefined,
-                                    })
-                                  }
-                                  class="flex-1 rounded-(--radius) border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
-                                />
+
+                                <View class="min-w-0 flex-1 gap-2">
+                                  {/* Case 1: Legacy plaintext key failed migration */}
+                                  <If
+                                    when={
+                                      providerCredentialState(prov().id).mode ===
+                                        "legacy-failed" && !editingApiKey()
+                                    }
+                                  >
+                                    <View
+                                      testID="provider-key-migration-banner"
+                                      class="gap-2 rounded-(--radius) border border-destructive/40 bg-destructive/10 p-3"
+                                    >
+                                      <Text class="text-xs font-medium text-destructive">
+                                        {t("settings.keyMigrationFailedDesc")}
+                                      </Text>
+                                      <View class="flex-row flex-wrap items-center gap-1.5">
+                                        <View class="rounded-(--radius) border border-border bg-background px-2.5 py-1">
+                                          <Text class="font-mono text-xs text-muted-foreground">
+                                            ••••••••••••
+                                          </Text>
+                                        </View>
+                                        <Button
+                                          testID="retry-migrate-api-key-btn"
+                                          size="sm"
+                                          variant="primary"
+                                          disabled={credentialSaving()}
+                                          label={t("settings.keyRetryMigrate")}
+                                          onPress={() => {
+                                            void retryMigrateProviderApiKey(
+                                              prov().id,
+                                            );
+                                          }}
+                                        />
+                                        <Button
+                                          testID="use-legacy-session-btn"
+                                          size="sm"
+                                          variant="secondary"
+                                          disabled={credentialSaving()}
+                                          label={t("settings.keyUseSessionOnly")}
+                                          onPress={() => {
+                                            void usePendingLegacyKeyForSession(
+                                              prov().id,
+                                            );
+                                          }}
+                                        />
+                                        <Button
+                                          testID="replace-api-key-btn"
+                                          size="sm"
+                                          variant="secondary"
+                                          disabled={credentialSaving()}
+                                          label={t("settings.keyReplace")}
+                                          onPress={() => {
+                                            apiKeyDraft.set("");
+                                            revealApiKeyDraft.set(false);
+                                            editingApiKey.set(true);
+                                          }}
+                                        />
+                                        <Button
+                                          testID="delete-api-key-btn"
+                                          size="sm"
+                                          variant="destructive"
+                                          disabled={credentialSaving()}
+                                          label={t("settings.keyDelete")}
+                                          onPress={() => {
+                                            void deleteProviderApiKey(prov().id);
+                                          }}
+                                        />
+                                      </View>
+                                    </View>
+                                  </If>
+
+                                  {/* Case 2: Key stored in OS credential store or session memory (masked summary) */}
+                                  <If
+                                    when={
+                                      (providerCredentialState(prov().id).mode ===
+                                        "keychain" ||
+                                        providerCredentialState(prov().id)
+                                          .mode === "session") &&
+                                      !editingApiKey()
+                                    }
+                                  >
+                                    <View class="gap-1.5">
+                                      <View
+                                        testID="provider-api-key-masked"
+                                        class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-background px-2.5 py-1.5"
+                                      >
+                                        <Text class="font-mono text-xs text-foreground">
+                                          ••••••••••••
+                                        </Text>
+                                        <View class="flex-row items-center gap-1.5">
+                                          <Button
+                                            testID="replace-api-key-btn"
+                                            size="sm"
+                                            variant="secondary"
+                                            disabled={credentialSaving()}
+                                            label={t("settings.keyReplace")}
+                                            onPress={() => {
+                                              apiKeyDraft.set("");
+                                              revealApiKeyDraft.set(false);
+                                              clearCredentialSaveError();
+                                              editingApiKey.set(true);
+                                            }}
+                                          />
+                                          <Button
+                                            testID="delete-api-key-btn"
+                                            size="sm"
+                                            variant="destructive"
+                                            disabled={credentialSaving()}
+                                            label={t("settings.keyDelete")}
+                                            onPress={() => {
+                                              void deleteProviderApiKey(
+                                                prov().id,
+                                              );
+                                            }}
+                                          />
+                                        </View>
+                                      </View>
+                                      <Text class="text-xs text-muted-foreground">
+                                        {providerCredentialState(prov().id)
+                                          .mode === "keychain"
+                                          ? t("settings.keyDescKeychain", {
+                                              backend: credentialBackendLabel(
+                                                providerCredentialState(
+                                                  prov().id,
+                                                ).backend,
+                                              ),
+                                            })
+                                          : t("settings.keyDescSession")}
+                                      </Text>
+                                    </View>
+                                  </If>
+
+                                  {/* Case 3: Enter or replace API key (default masked, never prefilled with saved secret) */}
+                                  <If
+                                    when={
+                                      providerCredentialState(prov().id).mode ===
+                                        "none" ||
+                                      providerCredentialState(prov().id).mode ===
+                                        "keychain-missing" ||
+                                      editingApiKey()
+                                    }
+                                  >
+                                    <View class="gap-2">
+                                      <If
+                                        when={
+                                          providerCredentialState(prov().id)
+                                            .mode === "keychain-missing" &&
+                                          !editingApiKey()
+                                        }
+                                      >
+                                        <Text class="text-xs text-destructive">
+                                          {t("settings.keyMissingDesc")}
+                                        </Text>
+                                      </If>
+
+                                      <View class="flex-row items-center gap-1.5">
+                                        <Input
+                                          testID="provider-api-key-input"
+                                          masked={!revealApiKeyDraft()}
+                                          autoComplete="off"
+                                          autoCorrect={false}
+                                          value={apiKeyDraft()}
+                                          placeholder={t(
+                                            "settings.keyPlaceholder",
+                                          )}
+                                          onChange={(e) => {
+                                            apiKeyDraft.set(e.value);
+                                            clearCredentialSaveError();
+                                          }}
+                                          onSubmit={() => {
+                                            const targetMode =
+                                              credentialAvailability().available
+                                                ? "keychain"
+                                                : "session";
+                                            void handleSaveApiKey(
+                                              prov().id,
+                                              targetMode,
+                                            );
+                                          }}
+                                          class="min-w-0 flex-1 rounded-(--radius) border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
+                                        />
+                                        <Button
+                                          testID="toggle-api-key-visibility-btn"
+                                          size="sm"
+                                          variant="ghost"
+                                          label={
+                                            revealApiKeyDraft()
+                                              ? t("settings.keyHide")
+                                              : t("settings.keyShow")
+                                          }
+                                          onPress={() =>
+                                            revealApiKeyDraft.set(
+                                              !revealApiKeyDraft(),
+                                            )
+                                          }
+                                        />
+                                      </View>
+
+                                      <If
+                                        when={
+                                          Boolean(credentialSaveError()) ||
+                                          !credentialAvailability().available
+                                        }
+                                      >
+                                        <Text
+                                          testID="provider-api-key-unavailable-notice"
+                                          class="text-xs text-warning"
+                                        >
+                                          {credentialSaveError()
+                                            ? t("settings.keySaveFallbackHint")
+                                            : t(
+                                                "settings.keyUnavailableHint",
+                                              )}
+                                        </Text>
+                                      </If>
+
+                                      <View class="flex-row flex-wrap items-center gap-1.5">
+                                        <If
+                                          when={
+                                            credentialAvailability().available
+                                          }
+                                          else={
+                                            <View class="flex-row flex-wrap items-center gap-1.5">
+                                              <Button
+                                                testID="save-api-key-session-btn"
+                                                size="sm"
+                                                variant="primary"
+                                                disabled={
+                                                  !apiKeyDraft().trim() ||
+                                                  credentialSaving()
+                                                }
+                                                label={t(
+                                                  "settings.keySaveSession",
+                                                )}
+                                                onPress={() => {
+                                                  void handleSaveApiKey(
+                                                    prov().id,
+                                                    "session",
+                                                  );
+                                                }}
+                                              />
+                                              <Button
+                                                testID="save-api-key-btn"
+                                                size="sm"
+                                                variant="secondary"
+                                                disabled={
+                                                  !apiKeyDraft().trim() ||
+                                                  credentialSaving()
+                                                }
+                                                label={t(
+                                                  "settings.keyRetrySystem",
+                                                )}
+                                                onPress={() => {
+                                                  void handleSaveApiKey(
+                                                    prov().id,
+                                                    "keychain",
+                                                  );
+                                                }}
+                                              />
+                                            </View>
+                                          }
+                                        >
+                                          <View class="flex-row flex-wrap items-center gap-1.5">
+                                            <Button
+                                              testID="save-api-key-btn"
+                                              size="sm"
+                                              variant="primary"
+                                              disabled={
+                                                !apiKeyDraft().trim() ||
+                                                credentialSaving()
+                                              }
+                                              label={t("settings.keySaveSystem")}
+                                              onPress={() => {
+                                                void handleSaveApiKey(
+                                                  prov().id,
+                                                  "keychain",
+                                                );
+                                              }}
+                                            />
+                                            <Button
+                                              testID="save-api-key-session-btn"
+                                              size="sm"
+                                              variant="secondary"
+                                              disabled={
+                                                !apiKeyDraft().trim() ||
+                                                credentialSaving()
+                                              }
+                                              label={t(
+                                                "settings.keySaveSession",
+                                              )}
+                                              onPress={() => {
+                                                void handleSaveApiKey(
+                                                  prov().id,
+                                                  "session",
+                                                );
+                                              }}
+                                            />
+                                          </View>
+                                        </If>
+
+                                        <If when={editingApiKey()}>
+                                          <Button
+                                            testID="cancel-api-key-btn"
+                                            size="sm"
+                                            variant="ghost"
+                                            label={t("tags.cancel")}
+                                            onPress={() => {
+                                              apiKeyDraft.set("");
+                                              revealApiKeyDraft.set(false);
+                                              editingApiKey.set(false);
+                                              clearCredentialSaveError();
+                                            }}
+                                          />
+                                        </If>
+
+                                        <If
+                                          when={
+                                            providerCredentialState(prov().id)
+                                              .mode === "keychain-missing" &&
+                                            !editingApiKey()
+                                          }
+                                        >
+                                          <Button
+                                            testID="delete-api-key-btn"
+                                            size="sm"
+                                            variant="destructive"
+                                            disabled={credentialSaving()}
+                                            label={t("settings.keyDeleteRef")}
+                                            onPress={() => {
+                                              void deleteProviderApiKey(
+                                                prov().id,
+                                              );
+                                            }}
+                                          />
+                                        </If>
+                                      </View>
+
+                                      <Text class="text-xs text-muted-foreground">
+                                        {t("settings.keyStorageExplain", {
+                                          backend: credentialBackendLabel(
+                                            credentialAvailability().backend,
+                                          ),
+                                        })}
+                                      </Text>
+                                    </View>
+                                  </If>
+                                </View>
                               </View>
                             </View>
                           }

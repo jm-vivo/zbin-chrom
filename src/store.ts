@@ -25,6 +25,7 @@ import {
 } from "./core/ai-organize";
 import {
   AI_PROVIDER_KIND_META,
+  buildProviderDiagnosticsText,
   createDefaultProviderInstances,
   createProviderInstance,
   googleConfigIssue,
@@ -46,6 +47,14 @@ import { BackupParseError, exportBackupJson, mergeUserData } from "./core/backup
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
+  defaultCredentialManager,
+  redactSecrets,
+  type CredentialAvailability,
+  type CredentialManager,
+  type ProviderCredentialState,
+  type SaveCredentialResult,
+} from "./core/credential-store";
+import {
   analyzeDuplicates,
   applyMergePlan,
   buildMergePlan,
@@ -60,7 +69,7 @@ import { openInSource } from "./core/launcher";
 import { buildLibrary, findDuplicates } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
-  loadProviderInstances,
+  loadAndMigrateProviderInstances,
   loadUserData,
   saveProviderInstances,
   saveUserData,
@@ -171,7 +180,14 @@ const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
+const _credentialRevision = signal<number>(0);
+const _credentialAvailability = signal<CredentialAvailability>(
+  defaultCredentialManager.getCachedAvailability(),
+);
+const _credentialSaving = signal<boolean>(false);
+const _credentialSaveError = signal<string | null>(null);
 
+let _credentialManager: CredentialManager = defaultCredentialManager;
 let _initializedUserData = false;
 let _initializedProviders = false;
 let _persistTimer: number | undefined;
@@ -231,6 +247,67 @@ export function aiProviderStatuses(): Record<string, AiProviderProbeStatus> {
 
 export function aiProvidersCheckedAt(): number | null {
   return _aiProvidersCheckedAt();
+}
+
+export function credentialAvailability(): CredentialAvailability {
+  _credentialRevision();
+  return _credentialAvailability();
+}
+
+export function credentialSaving(): boolean {
+  return _credentialSaving();
+}
+
+export function credentialSaveError(): string | null {
+  return _credentialSaveError();
+}
+
+export function clearCredentialSaveError(): void {
+  _credentialSaveError.set(null);
+}
+
+export function providerCredentialState(id: string): ProviderCredentialState {
+  _credentialRevision();
+  const inst = _aiProviderInstances().find((p) => p.id === id);
+  return _credentialManager.getStorageState(id, inst?.credentialRef);
+}
+
+export function pendingLegacyMigrationProviders(): AiProviderInstance[] {
+  _credentialRevision();
+  return _aiProviderInstances().filter(
+    (inst) =>
+      inst.kind === "openai-compatible" &&
+      _credentialManager.hasPendingLegacySecret(inst.id),
+  );
+}
+
+export function getProviderDiagnosticsText(): string {
+  const instances = untracked(() => _aiProviderInstances());
+  const statuses = untracked(() => _aiProviderStatuses());
+  const credStates: Record<string, ProviderCredentialState> = {};
+  for (const inst of instances) {
+    if (inst.kind === "openai-compatible") {
+      credStates[inst.id] = _credentialManager.getStorageState(
+        inst.id,
+        inst.credentialRef,
+      );
+    }
+  }
+  const err = untracked(() => _aiError());
+  const errText = err ? (err instanceof AiRunError ? err.describe() : err) : null;
+  return buildProviderDiagnosticsText({
+    instances,
+    statuses,
+    credentialStates: credStates,
+    availability: untracked(() => _credentialAvailability()),
+    lastError: errText,
+    extraSecrets: _credentialManager.collectKnownSecretsForRedaction(),
+  });
+}
+
+function bumpCredentialState(): void {
+  _credentialAvailability.set(_credentialManager.getCachedAvailability());
+  _credentialRevision.update((n) => n + 1);
 }
 
 export function selectedProviderId(): string {
@@ -965,11 +1042,28 @@ export async function syncAll(options?: {
       }
     }
     if (!_initializedProviders) {
-      const loadedProviders = await loadProviderInstances();
+      const loaded = await loadAndMigrateProviderInstances({
+        credentialManager: _credentialManager,
+      });
       _initializedProviders = true;
-      _aiProviderInstances.set(loadedProviders);
-      if (loadedProviders.length > 0) {
-        _selectedProviderId.set(loadedProviders[0]!.id);
+      batch(() => {
+        _aiProviderInstances.set(loaded.instances);
+        _credentialAvailability.set(loaded.availability);
+        _credentialRevision.update((n) => n + 1);
+        if (loaded.instances.length > 0) {
+          _selectedProviderId.set(loaded.instances[0]!.id);
+        }
+      });
+      if (loaded.failedMigrations.length > 0) {
+        showToast(
+          t("toast.keysMigrationFailed", {
+            count: loaded.failedMigrations.length,
+          }),
+        );
+      } else if (loaded.migratedIds.length > 0) {
+        showToast(
+          t("toast.keysMigrated", { count: loaded.migratedIds.length }),
+        );
       }
     }
 
@@ -1535,13 +1629,25 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
   return summary;
 }
 
+async function persistProvidersNow(): Promise<boolean> {
+  if (_persistProvidersTimer !== undefined) {
+    clearTimeout(_persistProvidersTimer);
+    _persistProvidersTimer = undefined;
+  }
+  return saveProviderInstances(
+    untracked(() => _aiProviderInstances()),
+    undefined,
+    { preserveLegacyKeys: _credentialManager.getPendingLegacyMap() },
+  );
+}
+
 function schedulePersistProviders(): void {
   if (_persistProvidersTimer !== undefined) {
     clearTimeout(_persistProvidersTimer);
   }
   _persistProvidersTimer = setTimeout(() => {
     _persistProvidersTimer = undefined;
-    void saveProviderInstances(untracked(() => _aiProviderInstances()));
+    void persistProvidersNow();
   }, 200) as unknown as number;
 }
 
@@ -1569,8 +1675,24 @@ export async function refreshAiProviders(
 
   _aiProbing.set(true);
   currentProbe = (async () => {
+    const availability = await _credentialManager.checkAvailability(true);
+    const credStates: Record<string, ProviderCredentialState> = {};
+    for (const inst of targets) {
+      if (inst.kind === "openai-compatible") {
+        if (inst.credentialRef) {
+          await _credentialManager.verifyStoredRef(inst.credentialRef);
+        }
+        credStates[inst.id] = _credentialManager.getStorageState(
+          inst.id,
+          inst.credentialRef,
+        );
+      }
+    }
+
     const valid = targets.filter((i) => !googleConfigIssue(i, all));
-    const probed = valid.length ? await probeAiProviderInstances(valid) : {};
+    const probed = valid.length
+      ? await probeAiProviderInstances(valid, credStates)
+      : {};
     const now = Date.now();
     const latest = untracked(() => _aiProviderInstances());
     const updates: Record<string, AiProviderProbeStatus> = {};
@@ -1590,6 +1712,8 @@ export async function refreshAiProviders(
     batch(() => {
       _aiProviderStatuses.update((prev) => ({ ...prev, ...updates }));
       _aiProvidersCheckedAt.set(now);
+      _credentialAvailability.set(availability);
+      _credentialRevision.update((n) => n + 1);
       const selected = untracked(() => _aiProviderChoice());
       if (updates[selected]?.kind === "google" && updates[selected]?.ready) _aiError.set(null);
     });
@@ -1637,10 +1761,187 @@ export function updateAiProviderInstance(
   patch: Partial<AiProviderInstance>,
 ): void {
   if ("binaryPath" in patch || "configDir" in patch) invalidateProvider(id);
+  // Defensively ensure no plaintext apiKey can ever be attached via untyped callers.
+  const safePatch = { ...patch } as Record<string, unknown>;
+  delete safePatch.apiKey;
   _aiProviderInstances.update((list) =>
-    list.map((inst) => (inst.id === id ? { ...inst, ...patch, id } : inst)),
+    list.map((inst) =>
+      inst.id === id ? { ...inst, ...(safePatch as Partial<AiProviderInstance>), id } : inst,
+    ),
   );
   schedulePersistProviders();
+}
+
+export async function saveProviderApiKey(
+  id: string,
+  rawSecret: string,
+  mode: "keychain" | "session" = "keychain",
+): Promise<SaveCredentialResult> {
+  const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+  if (!target || target.kind !== "openai-compatible") {
+    return {
+      ok: false,
+      mode: "none",
+      backend: untracked(() => _credentialAvailability()).backend,
+      errorCode: "invalid_provider",
+    };
+  }
+
+  _credentialSaving.set(true);
+  _credentialSaveError.set(null);
+  try {
+    const res = await _credentialManager.saveSecret(id, rawSecret, {
+      existingRef: target.credentialRef,
+      mode,
+    });
+    if (!res.ok) {
+      batch(() => {
+        _credentialSaveError.set(res.errorCode ?? "keychain_write_failed");
+        bumpCredentialState();
+      });
+      showToast(t("toast.keySaveFailed"));
+      return res;
+    }
+
+    batch(() => {
+      _aiProviderInstances.update((list) =>
+        list.map((inst) =>
+          inst.id === id
+            ? {
+                ...inst,
+                credentialRef:
+                  res.mode === "keychain" ? res.credentialRef : undefined,
+              }
+            : inst,
+        ),
+      );
+      _credentialSaveError.set(null);
+      bumpCredentialState();
+    });
+    await persistProvidersNow();
+    showToast(
+      res.mode === "keychain"
+        ? t("toast.keySavedSystem")
+        : t("toast.keySavedSession"),
+    );
+    void refreshAiProviders(id);
+    return res;
+  } finally {
+    _credentialSaving.set(false);
+  }
+}
+
+export async function deleteProviderApiKey(id: string): Promise<boolean> {
+  const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+  if (!target || target.kind !== "openai-compatible") return false;
+
+  _credentialSaving.set(true);
+  _credentialSaveError.set(null);
+  try {
+    const del = await _credentialManager.deleteSecret(id, target.credentialRef);
+    batch(() => {
+      _aiProviderInstances.update((list) =>
+        list.map((inst) =>
+          inst.id === id ? { ...inst, credentialRef: undefined } : inst,
+        ),
+      );
+      bumpCredentialState();
+    });
+    await persistProvidersNow();
+    showToast(
+      del.keychainDeleted
+        ? t("toast.keyDeleted")
+        : t("toast.keyDeletedPartial"),
+    );
+    void refreshAiProviders(id);
+    return true;
+  } finally {
+    _credentialSaving.set(false);
+  }
+}
+
+export async function retryMigrateProviderApiKey(id: string): Promise<boolean> {
+  const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+  const legacySecret = _credentialManager.getPendingLegacySecret(id);
+  if (!target || target.kind !== "openai-compatible" || !legacySecret) {
+    return false;
+  }
+
+  _credentialSaving.set(true);
+  _credentialSaveError.set(null);
+  try {
+    await _credentialManager.checkAvailability(true);
+    const res = await _credentialManager.migrateLegacyKey(
+      id,
+      legacySecret,
+      target.credentialRef,
+    );
+    if (!res.ok || !res.credentialRef) {
+      batch(() => {
+        _credentialSaveError.set(res.errorCode ?? "migration_failed");
+        bumpCredentialState();
+      });
+      showToast(t("toast.keyMigrationRetryFailed"));
+      return false;
+    }
+
+    const prevRef = target.credentialRef;
+    _aiProviderInstances.update((list) =>
+      list.map((inst) =>
+        inst.id === id ? { ...inst, credentialRef: res.credentialRef } : inst,
+      ),
+    );
+    const persisted = await persistProvidersNow();
+    if (!persisted) {
+      await _credentialManager.rollbackMigratedKey(
+        id,
+        legacySecret,
+        res.credentialRef,
+        "config_save_failed",
+      );
+      batch(() => {
+        _aiProviderInstances.update((list) =>
+          list.map((inst) =>
+            inst.id === id ? { ...inst, credentialRef: prevRef } : inst,
+          ),
+        );
+        _credentialSaveError.set("config_save_failed");
+        bumpCredentialState();
+      });
+      showToast(t("toast.keyMigrationRetryFailed"));
+      return false;
+    }
+
+    bumpCredentialState();
+    showToast(t("toast.keyMigrated"));
+    void refreshAiProviders(id);
+    return true;
+  } finally {
+    _credentialSaving.set(false);
+  }
+}
+
+export async function usePendingLegacyKeyForSession(
+  id: string,
+): Promise<boolean> {
+  const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+  if (!target || target.kind !== "openai-compatible") return false;
+  const converted = _credentialManager.convertPendingLegacyToSession(id);
+  if (!converted) return false;
+
+  batch(() => {
+    _aiProviderInstances.update((list) =>
+      list.map((inst) =>
+        inst.id === id ? { ...inst, credentialRef: undefined } : inst,
+      ),
+    );
+    _credentialSaveError.set(null);
+    bumpCredentialState();
+  });
+  await persistProvidersNow();
+  showToast(t("toast.keyConvertedSession"));
+  void refreshAiProviders(id);
+  return true;
 }
 
 export function addAiProviderInstance(
@@ -1668,6 +1969,11 @@ export function removeAiProviderInstance(id: string): boolean {
   const target = existing.find((i) => i.id === id);
   if (!target) return false;
   const remaining = existing.filter((i) => i.id !== id);
+  if (target.kind === "openai-compatible") {
+    void _credentialManager.deleteSecret(id, target.credentialRef).then(() => {
+      bumpCredentialState();
+    });
+  }
   batch(() => {
     _aiProviderInstances.set(remaining);
     _aiProviderStatuses.update((prev) => {
@@ -1691,6 +1997,11 @@ export function resetAiProviderInstance(id: string): void {
   const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
   if (!target) return;
   const meta = AI_PROVIDER_KIND_META[target.kind];
+  if (target.kind === "openai-compatible") {
+    void _credentialManager.deleteSecret(id, target.credentialRef).then(() => {
+      bumpCredentialState();
+    });
+  }
   invalidateProvider(id);
   _aiProviderInstances.update((list) =>
     list.map((inst) =>
@@ -1775,6 +2086,7 @@ export async function startAiOrganize(): Promise<void> {
     instruction: untracked(aiInstruction),
     instances: orderedInstances,
     fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
+    credentialManager: _credentialManager,
     onProgress: (p) => _aiProgress.set(p),
     onGoogleAuthError: (id, hint) => {
       const original = orderedInstances.find((i) => i.id === id);
@@ -1810,15 +2122,21 @@ export async function startAiOrganize(): Promise<void> {
       t("toast.preview", { name: provName, count: plan.items.length, time: secStr }),
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const knownSecrets = _credentialManager.collectKnownSecretsForRedaction();
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const safeMsg = redactSecrets(rawMsg, knownSecrets);
     batch(() => {
       _aiRunning.set(false);
       _aiProgress.set(null);
-      if (msg !== "worker.cancelled") {
-        _aiError.set(err instanceof AiRunError ? err : msg);
+      if (rawMsg !== "worker.cancelled") {
+        _aiError.set(
+          err instanceof AiRunError
+            ? new AiRunError(() => redactSecrets(err.describe(), knownSecrets))
+            : safeMsg,
+        );
       }
     });
-    showToast(providerText(msg));
+    showToast(redactSecrets(providerText(safeMsg), knownSecrets));
   } finally {
     if (_activeAiHandle === handle) {
       _activeAiHandle = null;

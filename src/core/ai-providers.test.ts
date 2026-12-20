@@ -199,3 +199,29 @@ test("Issue #12: cached provider diagnostics follow the active language", () => 
   expect(providerText(code)).toContain("Google 授权");
   expect(formatCheckedAgo(1, 120001)).toBe("检查于 2 分钟前");
 });
+
+test("Issue #24: sanitizeProviderInstances strips plaintext apiKey and validates credentialRef", () => {
+  const clean = sanitizeProviderInstances([
+    {
+      id: "api",
+      kind: "openai-compatible",
+      displayName: "Compat",
+      enabled: true,
+      apiBaseUrl: "https://mock.example.test/v1",
+      defaultModel: "gpt-4o-mini",
+      apiKey: "sk-mock-plaintext-should-not-stick",
+      credentialRef: "ai-provider:api:mocktoken_1",
+    },
+    {
+      id: "api-2",
+      kind: "openai-compatible",
+      displayName: "Bad Ref",
+      enabled: true,
+      credentialRef: "sk-mock-not-a-ref",
+    },
+  ]);
+  expect(clean).toHaveLength(2);
+  expect("apiKey" in clean[0]!).toBe(false);
+  expect(clean[0]!.credentialRef).toBe("ai-provider:api:mocktoken_1");
+  expect(clean[1]!.credentialRef).toBeUndefined();
+});

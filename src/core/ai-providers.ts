@@ -1,6 +1,13 @@
 import { t, type TranslationKey } from "nsh/i18n";
 import os from "os";
 import { normalize } from "path";
+import {
+  isValidCredentialRef,
+  redactSecrets,
+  sanitizeUrlForDisplay,
+  type CredentialAvailability,
+  type ProviderCredentialState,
+} from "./credential-store";
 
 // Translate worker codes at render time. Preserve external errors and product names.
 const WORKER_MESSAGES = [
@@ -40,6 +47,9 @@ const WORKER_MESSAGES = [
   "worker.cancelled",
   "worker.noSuggestions",
   "worker.signIn",
+  "worker.credentialMissing",
+  "worker.credentialMigrationFailed",
+  "worker.credentialReadFailed",
 ] as const satisfies readonly TranslationKey[];
 
 export function providerText(value: string): string {
@@ -103,8 +113,8 @@ export interface AiProviderInstance {
   defaultModel?: string;
   /** Only for `openai-compatible`: API base URL (e.g. `https://api.openai.com/v1` or local Ollama). */
   apiBaseUrl?: string;
-  /** Only for `openai-compatible`: bearer API key (optional for local Ollama). */
-  apiKey?: string;
+  /** Only for `openai-compatible`: opaque reference to a secret stored in the OS credential store (never plaintext). */
+  credentialRef?: string;
 }
 
 export interface AiProviderProbeStatus {
@@ -266,19 +276,27 @@ export function createProviderInstance(
   return base;
 }
 
+export interface ParsedProviderConfig {
+  instances: AiProviderInstance[];
+  /** Legacy plaintext API keys detected in pre-migration JSON, keyed by provider ID. */
+  legacyApiKeys: Record<string, string>;
+}
+
 /**
- * Sanitizes persisted provider instances, preserving user customizations while guaranteeing
- * valid kinds, non-empty IDs, and fallback defaults if empty/corrupt.
+ * Parses persisted provider JSON into clean `AiProviderInstance[]` (never carrying plaintext secrets)
+ * while extracting any legacy `apiKey` fields separately so startup migration can safely move them
+ * into the OS credential store before clearing the old fields on disk.
  */
-export function sanitizeProviderInstances(
+export function parsePersistedProviderInstances(
   raw: unknown,
-): AiProviderInstance[] {
+): ParsedProviderConfig {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return createDefaultProviderInstances();
+    return { instances: createDefaultProviderInstances(), legacyApiKeys: {} };
   }
   const validKinds = new Set<string>(AI_PROVIDER_KINDS);
   const seen = new Set<string>();
   const out: AiProviderInstance[] = [];
+  const legacyApiKeys: Record<string, string> = {};
 
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
@@ -294,6 +312,19 @@ export function sanitizeProviderInstances(
       typeof rec.displayName === "string" && rec.displayName.trim()
         ? rec.displayName.trim()
         : meta.defaultName;
+
+    const credentialRef =
+      k === "openai-compatible" && isValidCredentialRef(rec.credentialRef)
+        ? rec.credentialRef
+        : undefined;
+
+    if (
+      k === "openai-compatible" &&
+      typeof rec.apiKey === "string" &&
+      rec.apiKey.trim()
+    ) {
+      legacyApiKeys[id] = rec.apiKey.trim();
+    }
 
     out.push({
       id,
@@ -313,13 +344,120 @@ export function sanitizeProviderInstances(
       ...(typeof rec.apiBaseUrl === "string" && rec.apiBaseUrl.trim()
         ? { apiBaseUrl: rec.apiBaseUrl.trim() }
         : {}),
-      ...(typeof rec.apiKey === "string" && rec.apiKey.trim()
-        ? { apiKey: rec.apiKey.trim() }
-        : {}),
+      ...(credentialRef ? { credentialRef } : {}),
     });
   }
 
-  return out.length > 0 ? out : createDefaultProviderInstances();
+  return out.length > 0
+    ? { instances: out, legacyApiKeys }
+    : { instances: createDefaultProviderInstances(), legacyApiKeys: {} };
+}
+
+/**
+ * Sanitizes persisted provider instances, preserving user customizations while guaranteeing
+ * valid kinds, non-empty IDs, zero plaintext `apiKey` fields, and fallback defaults if empty/corrupt.
+ */
+export function sanitizeProviderInstances(
+  raw: unknown,
+): AiProviderInstance[] {
+  return parsePersistedProviderInstances(raw).instances;
+}
+
+/**
+ * Strips any accidental secret properties from provider instances before serialization
+ * or passing into worker metadata files.
+ */
+export function stripProviderSecrets(
+  instances: readonly AiProviderInstance[],
+): AiProviderInstance[] {
+  return instances.map((inst) => {
+    const clean: AiProviderInstance = {
+      id: inst.id,
+      kind: inst.kind,
+      displayName: inst.displayName,
+      enabled: inst.enabled,
+      ...(inst.builtIn ? { builtIn: true } : {}),
+      ...(inst.binaryPath?.trim() ? { binaryPath: inst.binaryPath.trim() } : {}),
+      ...(inst.configDir?.trim() ? { configDir: inst.configDir.trim() } : {}),
+      ...(inst.defaultModel?.trim()
+        ? { defaultModel: inst.defaultModel.trim() }
+        : {}),
+      ...(inst.apiBaseUrl?.trim() ? { apiBaseUrl: inst.apiBaseUrl.trim() } : {}),
+      ...(inst.kind === "openai-compatible" &&
+      isValidCredentialRef(inst.credentialRef)
+        ? { credentialRef: inst.credentialRef }
+        : {}),
+    };
+    return clean;
+  });
+}
+
+/**
+ * Prepares provider instances for persisting to `ai-providers.json`:
+ * - Normal configs store ONLY opaque `credentialRef`, never plaintext API keys.
+ * - Only providers with an explicitly preserved failed legacy migration retain
+ *   their old recoverable `apiKey` field until migration succeeds or the user deletes/replaces it.
+ */
+export function serializeProviderInstancesForDisk(
+  instances: readonly AiProviderInstance[],
+  preserveLegacyKeys?: ReadonlyMap<string, string>,
+): Array<AiProviderInstance & { apiKey?: string }> {
+  return stripProviderSecrets(instances).map((clean) => {
+    const legacy =
+      clean.kind === "openai-compatible" && !clean.credentialRef
+        ? preserveLegacyKeys?.get(clean.id)?.trim()
+        : undefined;
+    return legacy ? { ...clean, apiKey: legacy } : clean;
+  });
+}
+
+/**
+ * Builds a sanitized, support-safe diagnostic summary of AI providers and credential
+ * storage modes. Guarantees zero plaintext API keys or credentials appear in output.
+ */
+export function buildProviderDiagnosticsText(params: {
+  instances: readonly AiProviderInstance[];
+  statuses?: Readonly<Record<string, AiProviderProbeStatus>>;
+  credentialStates?: Readonly<Record<string, ProviderCredentialState>>;
+  availability?: CredentialAvailability;
+  lastError?: string | null;
+  extraSecrets?: readonly (string | null | undefined)[];
+}): string {
+  const lines: string[] = [
+    `credentialStore: available=${Boolean(params.availability?.available)} backend=${params.availability?.backend ?? "unknown"}${params.availability?.reason ? ` reason=${params.availability.reason}` : ""}`,
+  ];
+
+  for (const inst of stripProviderSecrets(params.instances)) {
+    const st = params.statuses?.[inst.id];
+    const cred = params.credentialStates?.[inst.id];
+    const parts: string[] = [
+      `id=${inst.id}`,
+      `kind=${inst.kind}`,
+      `enabled=${inst.enabled}`,
+    ];
+    if (inst.defaultModel) parts.push(`model=${inst.defaultModel}`);
+    if (inst.apiBaseUrl) {
+      parts.push(`apiBaseUrl=${sanitizeUrlForDisplay(inst.apiBaseUrl) ?? ""}`);
+    }
+    if (inst.kind === "openai-compatible") {
+      const mode = cred?.mode ?? (inst.credentialRef ? "keychain" : "none");
+      parts.push(`credentialMode=${mode}`);
+      if (inst.credentialRef) parts.push(`credentialRef=${inst.credentialRef}`);
+      if (cred?.migrationError) parts.push(`migrationError=${cred.migrationError}`);
+    }
+    if (st) {
+      parts.push(`authStatus=${st.authStatus}`);
+      parts.push(`ready=${st.ready}`);
+      if (st.hint) parts.push(`hint=${providerText(st.hint)}`);
+    }
+    lines.push(parts.join(" "));
+  }
+
+  if (params.lastError) {
+    lines.push(`lastError: ${params.lastError}`);
+  }
+
+  return redactSecrets(lines.join("\n"), params.extraSecrets);
 }
 
 /**
