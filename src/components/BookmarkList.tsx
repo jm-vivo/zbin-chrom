@@ -1,11 +1,12 @@
-import { effect, List, signal, Text, View, type ListRef } from "nsh";
+import { computed, effect, List, signal, Text, View, type ListRef } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { TAG_TONE_LABELS, type TagTone } from "../core/tag-tone";
-import type { SortField } from "../core/types";
+import type { LibraryItem, Occurrence, SearchHit, SortField } from "../core/types";
 import {
   activeView,
   openItem,
   query,
+  resolveLibraryItem,
   results,
   searchFocusTick,
   selectedItem,
@@ -15,15 +16,31 @@ import {
   setSortBy,
   setSourceFilter,
   sortBy,
+  sourceFilter,
   sources,
   viewCounts,
 } from "../store";
 import { Button } from "../ui/Button";
 import { SearchField } from "../ui/SearchField";
 import { TagPill } from "../ui/TagPill";
-import { BookmarkRow, ROW_HEIGHT } from "./BookmarkRow";
+import {
+  BookmarkRow,
+  BookmarkVariantRow,
+  ROW_HEIGHT,
+  VARIANT_ROW_HEIGHT,
+} from "./BookmarkRow";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
+
+type LibraryListRow =
+  | { kind: "item"; key: string; hit: SearchHit; expanded: boolean }
+  | {
+      kind: "variant";
+      key: string;
+      item: LibraryItem;
+      occurrence: Occurrence;
+      singleSource: boolean;
+    };
 
 const SORT_OPTIONS: readonly { field: SortField; label: TranslationKey }[] = [
   { field: "dateAdded", label: "nav.recent" },
@@ -47,17 +64,69 @@ const EXTRA_VIEWS = [
 
 export function BookmarkList() {
   const filtersOpen = signal(false);
+  const expandedVariantIds = signal<ReadonlySet<string>>(new Set());
   const extraView = () => EXTRA_VIEWS.find((view) => activeView() === view.id);
   let list: ListRef | undefined;
   let offset = 0;
   let height = 0;
 
+  effect(() => {
+    sourceFilter();
+    expandedVariantIds.set(new Set());
+  });
+
+  const toggleExpandedVariants = (itemId: string) => {
+    expandedVariantIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const displayRows = computed<LibraryListRow[]>(() => {
+    const expanded = expandedVariantIds();
+    const rows: LibraryListRow[] = [];
+    for (const hit of results()) {
+      const resolved = resolveLibraryItem(hit.item);
+      const isExpanded =
+        resolved.hasMultipleVariants && expanded.has(hit.item.id);
+      rows.push({
+        kind: "item",
+        key: `item:${hit.item.id}`,
+        hit,
+        expanded: isExpanded,
+      });
+      if (isExpanded) {
+        const singleSource =
+          new Set(resolved.variants.map((v) => v.sourceId)).size === 1;
+        for (const occ of resolved.variants) {
+          rows.push({
+            kind: "variant",
+            key: `variant:${hit.item.id}:${occ.sourceId}:${occ.guid}`,
+            item: hit.item,
+            occurrence: occ,
+            singleSource,
+          });
+        }
+      }
+    }
+    return rows;
+  });
+
   // Keep keyboard navigation and the fixed inspector in agreement as the list scrolls.
   effect(() => {
     const selected = selectedItem()?.id;
     if (!list || !selected) return;
-    const index = results().findIndex((hit) => hit.item.id === selected);
-    const top = index * ROW_HEIGHT;
+    const rows = displayRows();
+    const index = rows.findIndex(
+      (row) => row.kind === "item" && row.hit.item.id === selected,
+    );
+    if (index < 0) return;
+    let top = 0;
+    for (let i = 0; i < index; i += 1) {
+      top += rows[i]!.kind === "item" ? ROW_HEIGHT : VARIANT_ROW_HEIGHT;
+    }
     if (top < offset || (height && top + ROW_HEIGHT > offset + height)) {
       list.scrollToIndex({ index, animated: false, viewPosition: top < offset ? 0 : 1 });
     }
@@ -189,12 +258,12 @@ export function BookmarkList() {
       <List
         testID="bookmark-list"
         class="flex-1"
-        each={results()}
+        each={displayRows()}
         ref={(node) => { list = node; }}
         onLayout={(e) => { height = e.bounds.size.height; }}
         onScroll={(e) => { offset = e.offset.y; }}
         estimatedItemSize={ROW_HEIGHT}
-        keyExtractor={(hit) => hit.item.id}
+        keyExtractor={(row) => row.key}
         empty={
           <If when={sources().length > 0} else={<PermissionNotice />}>
             <View class="flex-1 items-center justify-center gap-3 p-8">
@@ -213,7 +282,43 @@ export function BookmarkList() {
           </If>
         }
       >
-        {(hit) => <BookmarkRow hit={hit} />}
+        {(row) => (
+          <If
+            when={row().kind === "item"}
+            else={
+              <BookmarkVariantRow
+                item={() => {
+                  const r = row();
+                  return r.kind === "variant" ? r.item : r.hit.item;
+                }}
+                occurrence={() => {
+                  const r = row();
+                  return r.kind === "variant"
+                    ? r.occurrence
+                    : r.hit.item.occurrences[0]!;
+                }}
+                singleSource={() => {
+                  const r = row();
+                  return r.kind === "variant" ? r.singleSource : true;
+                }}
+              />
+            }
+          >
+            <BookmarkRow
+              hit={() => {
+                const r = row();
+                return r.kind === "item"
+                  ? r.hit
+                  : { item: r.item, score: 0, titleRanges: [], urlRanges: [] };
+              }}
+              expanded={() => {
+                const r = row();
+                return r.kind === "item" ? r.expanded : false;
+              }}
+              onToggleExpand={toggleExpandedVariants}
+            />
+          </If>
+        )}
       </List>
       <View testID="sort-bar" class="flex-row flex-wrap items-center gap-1">
         <Text class="px-1.5 text-xs text-muted-foreground">{t("rail.sort")}</Text>

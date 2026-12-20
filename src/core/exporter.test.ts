@@ -27,4 +27,57 @@ describe("toNetscapeHtml", () => {
     );
     expect(html).toContain("Docs &amp; &quot;Guides&quot; &lt;NSH&gt;</A>");
   });
+
+  test("uses source-specific verbatim URLs and preserves multiple anchors when exporting by source", () => {
+    const raw: RawBookmark[] = [
+      {
+        sourceId: "chrome:work",
+        guid: "w1",
+        title: "Spec",
+        url: "https://docs.example.com/document#work",
+        folderPath: ["书签栏", "工作"],
+        dateAdded: 1797604000000,
+      },
+      {
+        sourceId: "chrome:personal",
+        guid: "p1",
+        title: "Spec",
+        url: "https://docs.example.com/document#personal",
+        folderPath: ["书签栏", "个人"],
+        dateAdded: 1797605000000,
+      },
+      {
+        sourceId: "chrome:work",
+        guid: "w2",
+        title: "Guide - Intro",
+        url: "https://docs.example.com/guide#intro",
+        folderPath: ["书签栏", "工作"],
+        dateAdded: 1797604100000,
+      },
+      {
+        sourceId: "chrome:work",
+        guid: "w3",
+        title: "Guide - API",
+        url: "https://docs.example.com/guide#api",
+        folderPath: ["书签栏", "工作"],
+        dateAdded: 1797604200000,
+      },
+    ];
+    const items = buildLibrary(raw);
+
+    const workHtml = toNetscapeHtml(items, { sourceId: "chrome:work" });
+    expect(workHtml).toContain('HREF="https://docs.example.com/document#work"');
+    expect(workHtml).not.toContain("#personal");
+    expect(workHtml).toContain('HREF="https://docs.example.com/guide#intro"');
+    expect(workHtml).toContain('HREF="https://docs.example.com/guide#api"');
+    expect(workHtml).toContain("<DT><H3>工作</H3>");
+
+    const personalHtml = toNetscapeHtml(items, { sourceId: "chrome:personal" });
+    expect(personalHtml).toContain(
+      'HREF="https://docs.example.com/document#personal"',
+    );
+    expect(personalHtml).not.toContain("#work");
+    expect(personalHtml).not.toContain("/guide#");
+    expect(personalHtml).toContain("<DT><H3>个人</H3>");
+  });
 });

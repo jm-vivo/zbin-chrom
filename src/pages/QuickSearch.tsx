@@ -1,32 +1,106 @@
-import { computed, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { Command, type CommandItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { compactUrl } from "../components/format";
+import { extractUrlFragment, type ResolvedOccurrence } from "../core/library";
+import type { LibraryItem, Occurrence } from "../core/types";
 import {
+  copyLink,
   formatSourceLabel,
   openItem,
-  preferredSourceId,
+  quickOpen,
   quickQuery,
   quickResults,
+  resolveQuickItem,
   setQuickOpen,
   setQuickQuery,
   sourceById,
 } from "../store";
 import { Badge, Kbd } from "../ui/Badge";
+import { Hint } from "../ui/Hint";
+
+type QuickEntry =
+  | {
+      id: string;
+      kind: "item";
+      item: LibraryItem;
+      resolved: ResolvedOccurrence;
+      expanded: boolean;
+      group?: string;
+    }
+  | {
+      id: string;
+      kind: "variant";
+      item: LibraryItem;
+      occurrence: Occurrence;
+      group?: string;
+    };
 
 export function QuickSearch() {
-  const commandItems = computed<CommandItem[]>(() => {
-    const empty = quickQuery().trim().length === 0;
-    const groupLabel = empty ? t("search.recentOpened") : undefined;
-    return quickResults().map((hit) => ({
-      id: hit.item.id,
-      label: hit.item.title,
-      group: groupLabel,
-    }));
+  const expandedIds = signal<ReadonlySet<string>>(new Set());
+
+  effect(() => {
+    if (!quickOpen()) {
+      expandedIds.set(new Set());
+    }
   });
 
-  const itemById = (id: string) =>
-    quickResults().find((h) => h.item.id === id)?.item;
+  const toggleExpanded = (itemId: string) => {
+    expandedIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const quickEntries = computed<QuickEntry[]>(() => {
+    const empty = quickQuery().trim().length === 0;
+    const groupLabel = empty ? t("search.recentOpened") : undefined;
+    const expanded = expandedIds();
+    const out: QuickEntry[] = [];
+
+    for (const hit of quickResults()) {
+      const resolved = resolveQuickItem(hit.item);
+      const isExpanded =
+        resolved.hasMultipleVariants && expanded.has(hit.item.id);
+      out.push({
+        id: `item:${hit.item.id}`,
+        kind: "item",
+        item: hit.item,
+        resolved,
+        expanded: isExpanded,
+        group: groupLabel,
+      });
+
+      if (isExpanded) {
+        for (const occ of resolved.variants) {
+          out.push({
+            id: `variant:${hit.item.id}:${occ.sourceId}:${occ.guid}`,
+            kind: "variant",
+            item: hit.item,
+            occurrence: occ,
+            group: groupLabel,
+          });
+        }
+      }
+    }
+
+    return out;
+  });
+
+  const commandItems = computed<CommandItem[]>(() =>
+    quickEntries().map((entry) => ({
+      id: entry.id,
+      label:
+        entry.kind === "item"
+          ? entry.item.title
+          : entry.occurrence.title || entry.item.title,
+      group: entry.group,
+    })),
+  );
+
+  const entryById = (id: string) => quickEntries().find((e) => e.id === id);
 
   return (
     <View
@@ -42,9 +116,20 @@ export function QuickSearch() {
         accessibilityLabel={t("actions.quickSearch")}
         onQueryChange={(e) => setQuickQuery(e.query)}
         onSelect={(e) => {
-          const item = itemById(e.id);
+          const entry = entryById(e.id);
+          if (!entry) return;
           setQuickOpen(false);
-          if (item) void openItem(e.id, preferredSourceId(item, null));
+          if (entry.kind === "variant") {
+            void openItem(entry.item.id, {
+              sourceId: entry.occurrence.sourceId,
+              occurrence: entry.occurrence,
+            });
+          } else {
+            void openItem(entry.item.id, {
+              sourceId: entry.resolved.sourceId,
+              occurrence: entry.resolved.occurrence,
+            });
+          }
         }}
         onCancel={() => setQuickOpen(false)}
         class="flex-1"
@@ -65,41 +150,143 @@ export function QuickSearch() {
             </Text>
           </View>
         }
-        renderItem={(entry) => {
-          const item = () => itemById(entry.id);
-          const primarySourceId = () => {
-            const current = item();
-            return current ? preferredSourceId(current, null) : undefined;
-          };
-          const primarySource = () => {
-            const sid = primarySourceId();
-            return sid ? sourceById(sid) : undefined;
-          };
+        renderItem={(cmdEntry) => {
+          const current = () => entryById(cmdEntry.id);
 
           return (
-            <View class="flex-1 flex-row items-center justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Text class="line-clamp-1 text-sm font-semibold text-popover-foreground">
-                  {entry.label}
-                </Text>
-                <If when={item()}>
-                  {(it) => (
-                    <Text class="line-clamp-1 font-mono text-xs text-popover-foreground/70">
-                      {compactUrl(it().url)}
-                    </Text>
-                  )}
+            <If when={current()}>
+              {(entry) => (
+                <If
+                  when={entry().kind === "variant"}
+                  else={
+                    <View
+                      testID={`quick-item-${entry().item.id}`}
+                      class="flex-1 flex-row items-center justify-between gap-2.5"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="line-clamp-1 text-sm font-semibold text-popover-foreground">
+                          {entry().item.title}
+                        </Text>
+                        <Text class="line-clamp-1 font-mono text-xs text-popover-foreground/70">
+                          {compactUrl(
+                            entry().kind === "item"
+                              ? (entry() as Extract<QuickEntry, { kind: "item" }>).resolved.url
+                              : entry().item.url,
+                          )}
+                        </Text>
+                      </View>
+                      <View class="shrink-0 flex-row items-center gap-1.5">
+                        <If
+                          when={
+                            entry().kind === "item" &&
+                            (entry() as Extract<QuickEntry, { kind: "item" }>).resolved
+                              .hasMultipleVariants
+                          }
+                        >
+                          {() => {
+                            const itemEntry = () =>
+                              entry() as Extract<QuickEntry, { kind: "item" }>;
+                            const count = () => itemEntry().resolved.variants.length;
+                            const isExp = () => itemEntry().expanded;
+                            return (
+                              <View
+                                testID={`quick-variants-toggle-${itemEntry().item.id}`}
+                                role="button"
+                                accessibilityState={{ expanded: isExp() }}
+                                accessibilityLabel={
+                                  isExp()
+                                    ? t("rail.collapseVariants")
+                                    : t("rail.expandVariants", { count: count() })
+                                }
+                                tooltip={
+                                  <Hint
+                                    text={
+                                      isExp()
+                                        ? t("rail.collapseVariants")
+                                        : t("rail.expandVariants", { count: count() })
+                                    }
+                                  />
+                                }
+                                onPress={() => toggleExpanded(itemEntry().item.id)}
+                                class="rounded-md bg-popover-foreground/15 px-1.5 py-0.5 hover:bg-popover-foreground/25"
+                              >
+                                <Text class="text-[11px] font-medium text-popover-foreground">
+                                  {t("rail.urlVariants", { count: count() })} {isExp() ? "▴" : "▾"}
+                                </Text>
+                              </View>
+                            );
+                          }}
+                        </If>
+                        <If
+                          when={
+                            entry().kind === "item"
+                              ? (entry() as Extract<QuickEntry, { kind: "item" }>).resolved
+                                  .sourceId
+                              : undefined
+                          }
+                        >
+                          {(sid) => (
+                            <Badge
+                              variant="popover"
+                              browser={sourceById(sid())?.browser}
+                              label={formatSourceLabel(sid())}
+                            />
+                          )}
+                        </If>
+                      </View>
+                    </View>
+                  }
+                >
+                  {() => {
+                    const variantEntry = () =>
+                      entry() as Extract<QuickEntry, { kind: "variant" }>;
+                    const occ = () => variantEntry().occurrence;
+                    const frag = () => extractUrlFragment(occ().url);
+                    return (
+                      <View
+                        testID={`quick-variant-${variantEntry().item.id}-${occ().sourceId}-${occ().guid}`}
+                        class="flex-1 flex-row items-center justify-between gap-2 pl-4"
+                      >
+                        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                          <If when={frag()}>
+                            {(f) => (
+                              <Text class="shrink-0 rounded bg-primary/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                                {f()}
+                              </Text>
+                            )}
+                          </If>
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-xs text-popover-foreground/85">
+                            {compactUrl(occ().url)}
+                          </Text>
+                        </View>
+                        <View class="shrink-0 flex-row items-center gap-1.5">
+                          <View
+                            testID={`quick-variant-copy-${variantEntry().item.id}-${occ().sourceId}-${occ().guid}`}
+                            role="button"
+                            accessibilityLabel={t("inspector.copyOccurrence")}
+                            tooltip={<Hint text={t("inspector.copyOccurrence")} />}
+                            onPress={() =>
+                              void copyLink(variantEntry().item.id, "url", {
+                                sourceId: occ().sourceId,
+                                occurrence: occ(),
+                              })
+                            }
+                            class="h-6 w-6 items-center justify-center rounded-md hover:bg-popover-foreground/15"
+                          >
+                            <Text class="text-xs text-popover-foreground/80">⧉</Text>
+                          </View>
+                          <Badge
+                            variant="popover"
+                            browser={sourceById(occ().sourceId)?.browser}
+                            label={formatSourceLabel(occ().sourceId)}
+                          />
+                        </View>
+                      </View>
+                    );
+                  }}
                 </If>
-              </View>
-              <If when={primarySourceId()}>
-                {(sid) => (
-                  <Badge
-                    variant="popover"
-                    browser={primarySource()?.browser}
-                    label={formatSourceLabel(sid())}
-                  />
-                )}
-              </If>
-            </View>
+              )}
+            </If>
           );
         }}
         footer={

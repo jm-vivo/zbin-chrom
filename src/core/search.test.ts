@@ -1,7 +1,12 @@
 import { describe, expect, test } from "nsh/test";
 import { buildLibrary } from "./library";
 import { loadSampleLibraryFixture } from "../../tests/sample-fixture";
-import { createIndex, search } from "./search";
+import {
+  createIndex,
+  highlightTextRanges,
+  matchSourceIdsForQuery,
+  search,
+} from "./search";
 
 describe("search engine", () => {
   const demo = loadSampleLibraryFixture();
@@ -92,5 +97,33 @@ describe("search engine", () => {
         h.item.occurrences.some((o) => o.sourceId === "chrome:Default"),
       ).toBe(true);
     }
+  });
+
+  test("resolves matching source IDs for in: queries and indexes occurrence URL fragments", () => {
+    expect(matchSourceIdsForQuery("github", demo.sources)).toBeNull();
+    expect(matchSourceIdsForQuery("in:工作 document", demo.sources)).toEqual([
+      "chrome:Profile 1",
+    ]);
+    expect(
+      matchSourceIdsForQuery("in:zbin.personal@gmail.com", demo.sources),
+    ).toEqual(["chrome:Default"]);
+    expect(matchSourceIdsForQuery("in:chrome in:个人", demo.sources)).toEqual([
+      "chrome:Default",
+    ]);
+
+    // Fragment on a non-primary occurrence (#guides on edge:Default, #readme on chrome:Default) is searchable
+    const guidesHits = search(index, "#guides");
+    expect(
+      guidesHits.some((h) => h.item.canonicalUrl.includes("CSS_flexible_box_layout")),
+    ).toBe(true);
+    const readmeHits = search(index, "#readme");
+    expect(
+      readmeHits.some((h) => h.item.canonicalUrl.includes("longbridge/nsh")),
+    ).toBe(true);
+
+    // highlightTextRanges works against resolved verbatim URLs
+    expect(
+      highlightTextRanges("docs.example.com/document#work", ["#work"]),
+    ).toEqual([[25, 30]]);
   });
 });

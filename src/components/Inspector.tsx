@@ -2,17 +2,36 @@ import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } f
 import { Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { getBrowserMeta } from "../core/browsers";
-import type { LibraryItem, Source } from "../core/types";
 import {
-  addTag, copyLink, formatSourceLabel, hideItem, openItem, preferredSourceId, removeTag,
-  selectedItem, setActiveView, setNote, sourceById, sources, toggleStar,
+  compareOccurrences,
+  extractUrlFragment,
+  occurrenceKey,
+  resolveItemOccurrence,
+} from "../core/library";
+import type { LibraryItem, Occurrence, Source } from "../core/types";
+import {
+  addTag,
+  copyLink,
+  formatSourceLabel,
+  hideItem,
+  openItem,
+  removeTag,
+  resolveLibraryItem,
+  selectedItem,
+  setActiveView,
+  setNote,
+  setSelectedOccurrence,
+  sourceById,
+  sourceFilter,
+  sources,
+  toggleStar,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
 import { TagPill } from "../ui/TagPill";
-import { formatRelativeTime } from "./format";
+import { compactUrl, formatRelativeTime } from "./format";
 import { ExtensionGuide } from "./PermissionNotice";
 import { syncLabel } from "./StatusBar";
 
@@ -23,22 +42,55 @@ function launchLabel(src: Source) {
     : formatSourceLabel(src.id);
 }
 
+interface OpenMenuOption {
+  key: string;
+  source: Source;
+  label: string;
+  occurrence?: Occurrence;
+}
+
 function OpenActions(props: { item: LibraryItem }) {
+  const resolved = computed(() => resolveLibraryItem(props.item));
   const target = computed(() => {
-    const id = preferredSourceId(props.item);
+    const id = resolved().sourceId;
     return id ? sourceById(id) : undefined;
   });
   const action = () => {
     const src = target();
     return src ? t("rail.openWith", { browser: launchLabel(src) }) : t("actions.openDefault");
   };
+  const menuOptions = computed<OpenMenuOption[]>(() => {
+    const out: OpenMenuOption[] = [];
+    for (const src of sources().filter((s) => s.enabled)) {
+      const srcResolved = resolveItemOccurrence(props.item, { sourceId: src.id });
+      if (srcResolved.occurrence?.sourceId === src.id && srcResolved.hasMultipleVariants) {
+        for (const occ of srcResolved.variants) {
+          const suffix = extractUrlFragment(occ.url) ?? compactUrl(occ.url);
+          out.push({
+            key: `${src.id}:${occ.guid}`,
+            source: src,
+            label: `${formatSourceLabel(src.id)} · ${suffix}`,
+            occurrence: occ,
+          });
+        }
+      } else {
+        out.push({
+          key: src.id,
+          source: src,
+          label: formatSourceLabel(src.id),
+        });
+      }
+    }
+    return out;
+  });
+
   return (
     <View testID="inspector-actions" class="shrink-0 flex-row items-center gap-2 px-3.5 pb-4 pt-2">
       <View class="h-10 min-w-0 flex-1 flex-row items-center rounded-xl bg-primary"
         style={{ boxShadow: `0 3px 10px ${token("button-shadow")}` }}>
-        <View testID="inspector-open-btn" role="button" tooltip={<Hint text={action()} />} accessibilityLabel={action()}
+        <View testID="inspector-open-btn" role="button" tooltip={<Hint text={`${action()}\n${resolved().url}`} />} accessibilityLabel={action()}
           class="h-full min-w-0 flex-1 items-center justify-center rounded-l-xl px-2 hover:bg-card/10"
-          onPress={() => void openItem(props.item.id, target()?.id)}>
+          onPress={() => void openItem(props.item.id, { sourceId: target()?.id, occurrence: resolved().occurrence })}>
           <Text class="line-clamp-1 text-sm font-semibold text-primary-foreground">{action()}</Text>
         </View>
         <Menu
@@ -51,12 +103,20 @@ function OpenActions(props: { item: LibraryItem }) {
             </View>
           }
         >
-          <Each of={sources().filter((s) => s.enabled)}>
-            {(src) => (
+          <Each of={menuOptions()}>
+            {(opt) => (
               <MenuItem class="flex-row items-center gap-2 rounded-lg px-3 py-2 hover:bg-accent focus:bg-accent"
-                onSelect={() => void openItem(props.item.id, src().id)}>
-                <SourceDot browser={src().browser} />
-                <Text class="max-w-64 text-xs text-popover-foreground">{formatSourceLabel(src().id)}</Text>
+                onSelect={() => {
+                  const occ = opt().occurrence;
+                  if (occ) {
+                    setSelectedOccurrence(props.item.id, occ);
+                    void openItem(props.item.id, { sourceId: opt().source.id, occurrence: occ });
+                  } else {
+                    void openItem(props.item.id, opt().source.id);
+                  }
+                }}>
+                <SourceDot browser={opt().source.browser} />
+                <Text class="max-w-64 text-xs text-popover-foreground">{opt().label}</Text>
               </MenuItem>
             )}
           </Each>
@@ -114,100 +174,176 @@ export function Inspector() {
           <Scroll class="flex-1"><ExtensionGuide /></Scroll>
         </If>
       }>
-        {(item) => (
-          <View class="min-h-0 flex-1">
-            <Scroll ref={(ref) => { content = ref; }} class="min-h-0 flex-1" contentClass="gap-4 px-4 py-2">
-              <View class="gap-1.5">
-                <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
-                  {item().title}
-                </Text>
-                <View selectable tooltip={<Hint text={item().url} />}>
-                  <Text testID="inspector-url" class="line-clamp-3 font-mono text-xs leading-5 text-primary">
-                    {item().url}
+        {(item) => {
+          const resolved = computed(() => resolveLibraryItem(item()));
+          const hasDistinctUrls = computed(
+            () => new Set(item().occurrences.map((o) => o.url)).size >= 2,
+          );
+          const orderedOccurrences = computed(() => {
+            const activeSource = sourceFilter();
+            return [...item().occurrences].sort((a, b) => {
+              if (activeSource) {
+                const aMatch = a.sourceId === activeSource ? 1 : 0;
+                const bMatch = b.sourceId === activeSource ? 1 : 0;
+                if (aMatch !== bMatch) return bMatch - aMatch;
+              }
+              return compareOccurrences(a, b);
+            });
+          });
+
+          return (
+            <View class="min-h-0 flex-1">
+              <Scroll ref={(ref) => { content = ref; }} class="min-h-0 flex-1" contentClass="gap-4 px-4 py-2">
+                <View class="gap-1.5">
+                  <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
+                    {item().title}
                   </Text>
-                </View>
-                <If when={item().health === "dead"}>
-                  <Badge label={t("inspector.dead")} variant="destructive" />
-                </If>
-              </View>
-
-              <View testID="inspector-locations" class="gap-1 rounded-xl bg-mist p-2">
-                <Each of={item().occurrences}>
-                  {(occ) => {
-                    const folder = () => `/${occ().folderPath.join("/")}`;
-                    const label = () => formatSourceLabel(occ().sourceId);
-                    return (
-                      <View role="button" accessibilityLabel={`${t("inspector.open")} ${label()}`}
-                        tooltip={<Hint text={`${label()}  ${folder()}\n${occ().title}`} />}
-                        onPress={() => void openItem(item().id, occ().sourceId)}
-                        class="gap-1 rounded-lg px-1.5 py-1.5 hover:bg-accent">
-                        <View class="flex-row items-center gap-1.5">
-                          <If when={sourceById(occ().sourceId)}>{(s) => <SourceDot browser={s().browser} />}</If>
-                          <Text class="max-w-36 shrink line-clamp-1 text-xs font-medium text-foreground">{label()}</Text>
-                          <Text class="min-w-0 flex-1 line-clamp-1 text-right text-xs text-muted-foreground">{folder()}</Text>
-                        </View>
-                        <If when={occ().title !== item().title}>
-                          <Text class="line-clamp-1 text-xs text-muted-foreground">{t("inspector.original", { title: occ().title })}</Text>
-                        </If>
-                      </View>
-                    );
-                  }}
-                </Each>
-              </View>
-
-              <View class="gap-1.5">
-                <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.note")}</Text>
-                <Input testID="inspector-note" multiline value={item().note ?? ""}
-                  placeholder={t("inspector.notePlaceholder")}
-                  onChange={(e) => setNote(item().id, e.value)}
-                  class="h-20 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
-              </View>
-
-              <View class="gap-2">
-                <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.tags")}</Text>
-                <If when={item().tags.length > 0}>
-                  <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={item().tags}>
-                      {(tag) => (
-                        <TagPill tag={tag()} emphasis="tinted" onPress={() => setActiveView(`tag:${tag()}`)}
-                          onRemove={() => removeTag(item().id, tag())} />
-                      )}
-                    </Each>
-                  </View>
-                </If>
-                <View class="flex-row items-center rounded-xl border border-border px-1 py-1 focus-within:border-primary/40">
-                  <Input testID="inspector-tag-input" value={tagDraft()}
-                    placeholder={t("inspector.addTagPlaceholder")} submitBehavior="submit"
-                    onChange={(e) => tagDraft.set(e.value)} onSubmit={submitTag}
-                    class="min-w-0 flex-1 px-1.5 text-xs text-foreground placeholder:text-muted-foreground" />
-                  <View testID="inspector-tag-add" role="button" onPress={submitTag}
-                    class="rounded-lg bg-accent px-2.5 py-1 hover:bg-primary/15">
-                    <Text class="text-xs font-medium text-accent-foreground">{t("inspector.add")}</Text>
-                  </View>
-                </View>
-              </View>
-
-              <View class="gap-1.5">
-                <Text class="text-xs text-muted-foreground">{t("inspector.added", { time: formatRelativeTime(item().dateAdded) })}</Text>
-                <If when={item().dateLastUsed}>
-                  {(used) => <Text class="text-xs text-muted-foreground">{t("inspector.visited", { time: formatRelativeTime(used()) })}</Text>}
-                </If>
-                <If when={item().canonicalUrl !== item().url}>
-                  <View selectable tooltip={<Hint text={item().canonicalUrl} />}>
-                    <Text class="line-clamp-2 text-xs text-muted-foreground">
-                      {t("inspector.canonicalUrl")} · {item().canonicalUrl}
+                  <View selectable tooltip={<Hint text={resolved().url} />}>
+                    <Text testID="inspector-url" class="line-clamp-3 font-mono text-xs leading-5 text-primary">
+                      {resolved().url}
                     </Text>
                   </View>
-                </If>
-              </View>
-              <View class="flex-row flex-wrap items-center justify-between">
-                <Button size="sm" variant="ghost" label={t("actions.copyMarkdown")} onPress={() => void copyLink(item().id, "markdown")} />
-                <Button size="sm" variant="ghost" label={t("inspector.hide")} onPress={() => hideItem(item().id)} />
-              </View>
-            </Scroll>
-            <OpenActions item={item()} />
-          </View>
-        )}
+                  <If when={item().health === "dead"}>
+                    <Badge label={t("inspector.dead")} variant="destructive" />
+                  </If>
+                </View>
+
+                <View testID="inspector-locations" class="gap-1 rounded-xl bg-mist p-2">
+                  <Each of={orderedOccurrences()}>
+                    {(occ) => {
+                      const folder = () => `/${occ().folderPath.join("/")}`;
+                      const label = () => formatSourceLabel(occ().sourceId);
+                      const fragment = () => extractUrlFragment(occ().url);
+                      const isActive = () =>
+                        Boolean(resolved().occurrence) &&
+                        occurrenceKey(resolved().occurrence!) === occurrenceKey(occ());
+                      return (
+                        <View
+                          testID={`inspector-occurrence-${occ().sourceId}-${occ().guid}`}
+                          role="button"
+                          accessibilityState={{ selected: isActive() }}
+                          accessibilityLabel={`${t("inspector.open")} ${label()} ${fragment() ?? compactUrl(occ().url)}`}
+                          tooltip={<Hint text={`${label()}  ${folder()}\n${occ().title}\n${occ().url}`} />}
+                          onPress={() => {
+                            if (!sourceFilter() || occ().sourceId === sourceFilter()) {
+                              setSelectedOccurrence(item().id, occ());
+                            }
+                            void openItem(item().id, {
+                              sourceId: occ().sourceId,
+                              occurrence: occ(),
+                            });
+                          }}
+                          class="gap-1 rounded-lg border px-1.5 py-1.5 transition-colors"
+                          classList={{
+                            "border-primary/30 bg-card": isActive() && item().occurrences.length >= 2,
+                            "border-transparent hover:bg-accent": !isActive() || item().occurrences.length < 2,
+                          }}
+                        >
+                          <View class="flex-row items-center gap-1.5">
+                            <If when={sourceById(occ().sourceId)}>{(s) => <SourceDot browser={s().browser} />}</If>
+                            <Text class="max-w-36 shrink line-clamp-1 text-xs font-medium text-foreground">{label()}</Text>
+                            <If when={isActive() && item().occurrences.length >= 2}>
+                              <Text class="shrink-0 rounded bg-accent px-1 py-0.5 text-[10px] font-semibold text-primary">
+                                {t("inspector.activeVariant")}
+                              </Text>
+                            </If>
+                            <Text class="min-w-0 flex-1 line-clamp-1 text-right text-xs text-muted-foreground">{folder()}</Text>
+                          </View>
+                          <If when={hasDistinctUrls()}>
+                            <View class="flex-row items-center gap-1.5">
+                              <If when={fragment()}>
+                                {(frag) => (
+                                  <Text class="shrink-0 rounded bg-accent px-1 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                                    {frag()}
+                                  </Text>
+                                )}
+                              </If>
+                              <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-[11px] text-muted-foreground">
+                                {compactUrl(occ().url)}
+                              </Text>
+                              <View
+                                testID={`inspector-occurrence-copy-${occ().sourceId}-${occ().guid}`}
+                                role="button"
+                                accessibilityLabel={t("inspector.copyOccurrence")}
+                                tooltip={<Hint text={t("inspector.copyOccurrence")} />}
+                                onPress={() => {
+                                  if (!sourceFilter() || occ().sourceId === sourceFilter()) {
+                                    setSelectedOccurrence(item().id, occ());
+                                  }
+                                  void copyLink(item().id, "url", {
+                                    sourceId: occ().sourceId,
+                                    occurrence: occ(),
+                                  });
+                                }}
+                                class="h-5 w-5 shrink-0 items-center justify-center rounded hover:bg-secondary"
+                              >
+                                <Text class="text-[11px] text-muted-foreground">⧉</Text>
+                              </View>
+                            </View>
+                          </If>
+                          <If when={occ().title !== item().title}>
+                            <Text class="line-clamp-1 text-xs text-muted-foreground">{t("inspector.original", { title: occ().title })}</Text>
+                          </If>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </View>
+
+                <View class="gap-1.5">
+                  <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.note")}</Text>
+                  <Input testID="inspector-note" multiline value={item().note ?? ""}
+                    placeholder={t("inspector.notePlaceholder")}
+                    onChange={(e) => setNote(item().id, e.value)}
+                    class="h-20 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
+                </View>
+
+                <View class="gap-2">
+                  <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.tags")}</Text>
+                  <If when={item().tags.length > 0}>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Each of={item().tags}>
+                        {(tag) => (
+                          <TagPill tag={tag()} emphasis="tinted" onPress={() => setActiveView(`tag:${tag()}`)}
+                            onRemove={() => removeTag(item().id, tag())} />
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                  <View class="flex-row items-center rounded-xl border border-border px-1 py-1 focus-within:border-primary/40">
+                    <Input testID="inspector-tag-input" value={tagDraft()}
+                      placeholder={t("inspector.addTagPlaceholder")} submitBehavior="submit"
+                      onChange={(e) => tagDraft.set(e.value)} onSubmit={submitTag}
+                      class="min-w-0 flex-1 px-1.5 text-xs text-foreground placeholder:text-muted-foreground" />
+                    <View testID="inspector-tag-add" role="button" onPress={submitTag}
+                      class="rounded-lg bg-accent px-2.5 py-1 hover:bg-primary/15">
+                      <Text class="text-xs font-medium text-accent-foreground">{t("inspector.add")}</Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View class="gap-1.5">
+                  <Text class="text-xs text-muted-foreground">{t("inspector.added", { time: formatRelativeTime(item().dateAdded) })}</Text>
+                  <If when={item().dateLastUsed}>
+                    {(used) => <Text class="text-xs text-muted-foreground">{t("inspector.visited", { time: formatRelativeTime(used()) })}</Text>}
+                  </If>
+                  <If when={item().canonicalUrl !== resolved().url}>
+                    <View selectable tooltip={<Hint text={item().canonicalUrl} />}>
+                      <Text class="line-clamp-2 text-xs text-muted-foreground">
+                        {t("inspector.canonicalUrl")} · {item().canonicalUrl}
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+                <View class="flex-row flex-wrap items-center justify-between">
+                  <Button size="sm" variant="ghost" label={t("actions.copyMarkdown")} onPress={() => void copyLink(item().id, "markdown")} />
+                  <Button size="sm" variant="ghost" label={t("inspector.hide")} onPress={() => hideItem(item().id)} />
+                </View>
+              </Scroll>
+              <OpenActions item={item()} />
+            </View>
+          );
+        }}
       </If>
     </View>
   );

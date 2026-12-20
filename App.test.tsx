@@ -1,5 +1,11 @@
 import { describe, expect, open, test } from "nsh/test";
 import {
+  sanitizeAccountKey,
+  type AccountInjectPayload,
+} from "./src/core/account-bridge";
+import { fnv1aHex } from "./src/core/hash";
+import { normalizeUrl } from "./src/core/normalize";
+import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
 } from "./tests/sample-fixture";
@@ -347,12 +353,16 @@ describe("方案 16 · 书签库", () => {
     await app.type("id:main-search-input", "site:nsh.dev");
     await app.press(`id:source-chip-${CHROME_WORK_ID}`);
     expect(app.texts()).toContain("打开 Chrome");
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe("https://nsh.dev/docs/project-structure/");
     await app.press(`id:source-chip-${EDGE_DEFAULT_ID}`);
     expect(app.value("id:main-search-input")).toBe("site:nsh.dev");
     expect(app.texts()).toContain("打开 Edge");
     expect(app.texts()).toContain("2 来源");
     await app.press("id:inspector-copy-btn");
-    expect(app.clipboard()).toBe("https://nsh.dev/docs/project-structure/");
+    expect(app.clipboard()).toBe(
+      "https://nsh.dev/docs/project-structure?utm_source=hn&utm_campaign=launch",
+    );
     await app.press("id:inspector-star");
     expect(app.shows("id:inspector-open-btn")).toBe(false);
     await app.press("id:nav-all");
@@ -410,5 +420,305 @@ describe("方案 16 · 书签库", () => {
     expect(app.shows("id:inspector-open-btn")).toBe(true);
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
+  });
+});
+
+describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址", () => {
+  const WORK_EMAIL = "work@company.example";
+  const PERSONAL_EMAIL = "personal@gmail.example";
+  const WORK_SOURCE_ID = `ext:${sanitizeAccountKey("chrome", WORK_EMAIL, undefined, "工作")}`;
+  const PERSONAL_SOURCE_ID = `ext:${sanitizeAccountKey("chrome", PERSONAL_EMAIL, undefined, "个人")}`;
+  const DOC_ITEM_ID = fnv1aHex(normalizeUrl("https://docs.example.com/document"));
+  const GUIDE_ITEM_ID = fnv1aHex(normalizeUrl("https://docs.example.com/guide"));
+  const WORK_DOC_URL = "https://docs.example.com/document#work";
+  const PERSONAL_DOC_URL = "https://docs.example.com/document#personal";
+  const GUIDE_ALPHA_URL = "https://docs.example.com/guide#alpha";
+  const GUIDE_BETA_URL = "https://docs.example.com/guide#beta";
+
+  function buildIssue19ImportFiles() {
+    const enc = new TextEncoder();
+    const workPayload: AccountInjectPayload = {
+      schemaVersion: 1,
+      browser: "chrome",
+      profileName: "工作",
+      accountEmail: WORK_EMAIL,
+      syncedAt: 1797673200000,
+      bookmarks: [
+        {
+          id: "0",
+          title: "",
+          children: [
+            {
+              title: "书签栏",
+              children: [
+                {
+                  id: "work-doc",
+                  title: "项目文档",
+                  url: WORK_DOC_URL,
+                  dateAdded: 1797500000000,
+                  dateLastUsed: 1797510000000,
+                },
+                {
+                  id: "guide-alpha",
+                  title: "研发手册 · 第一章",
+                  url: GUIDE_ALPHA_URL,
+                  dateAdded: 1797520000000,
+                  dateLastUsed: 1797530000000,
+                },
+                {
+                  id: "guide-beta",
+                  title: "研发手册 · 第二章",
+                  url: GUIDE_BETA_URL,
+                  dateAdded: 1797540000000,
+                  dateLastUsed: 1797550000000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const personalPayload: AccountInjectPayload = {
+      schemaVersion: 1,
+      browser: "chrome",
+      profileName: "个人",
+      accountEmail: PERSONAL_EMAIL,
+      syncedAt: 1797673200000,
+      bookmarks: [
+        {
+          id: "0",
+          title: "",
+          children: [
+            {
+              title: "书签栏",
+              children: [
+                {
+                  id: "personal-doc",
+                  title: "项目文档（个人）",
+                  url: PERSONAL_DOC_URL,
+                  // Newer than work-doc so aggregated item.url points to #personal
+                  dateAdded: 1797600000000,
+                  dateLastUsed: 1797610000000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    return [
+      {
+        name: "work_account.json",
+        type: "application/json",
+        data: enc.encode(JSON.stringify(workPayload)),
+      },
+      {
+        name: "personal_account.json",
+        type: "application/json",
+        data: enc.encode(JSON.stringify(personalPayload)),
+      },
+    ];
+  }
+
+  async function openIssue19App() {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "linux",
+      locale: "zh-CN",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    app.onPick(() => buildIssue19ImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows(`id:bookmark-row-${DOC_ITEM_ID}`), {
+      timeout: 5000,
+    });
+    return app;
+  }
+
+  test("AC1: filtering Work vs Personal opens and copies verbatim /document#work and /document#personal in Library and Quick Search", async () => {
+    const app = await openIssue19App();
+
+    // 1. Filter Work source -> inspect, copy URL, copy Markdown, and open all match /document#work verbatim
+    await app.press(`id:source-chip-${WORK_SOURCE_ID}`);
+    await app.press(`id:bookmark-row-${DOC_ITEM_ID}`);
+    await app.waitUntil(() => app.texts().includes(WORK_DOC_URL));
+    expect(app.texts()).not.toContain(PERSONAL_DOC_URL);
+
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe(WORK_DOC_URL);
+
+    await app.press("复制 Markdown");
+    expect(app.clipboard()).toContain(`(${WORK_DOC_URL})`);
+
+    await app.press("id:inspector-open-btn");
+    expect(app.openedUrls().at(-1)).toBe(WORK_DOC_URL);
+
+    // 2. Filter Personal source -> inspect, copy URL, and open all match /document#personal verbatim
+    await app.press(`id:source-chip-${PERSONAL_SOURCE_ID}`);
+    await app.press(`id:bookmark-row-${DOC_ITEM_ID}`);
+    await app.waitUntil(() => app.texts().includes(PERSONAL_DOC_URL));
+
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe(PERSONAL_DOC_URL);
+
+    await app.press("id:inspector-open-btn");
+    expect(app.openedUrls().at(-1)).toBe(PERSONAL_DOC_URL);
+
+    // 3. Quick Search narrowed by in:工作 vs in:个人 opens the exact same verbatim URLs
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    await app.type("id:quick-search-panel", "in:工作 document");
+    await app.waitUntil(() => app.shows(`id:quick-item-${DOC_ITEM_ID}`));
+    await app.press(`id:quick-item-${DOC_ITEM_ID}`);
+    await app.waitUntil(() => app.openedUrls().at(-1) === WORK_DOC_URL);
+
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    await app.type("id:quick-search-panel", "in:个人 document");
+    await app.waitUntil(() => app.shows(`id:quick-item-${DOC_ITEM_ID}`));
+    await app.press(`id:quick-item-${DOC_ITEM_ID}`);
+    await app.waitUntil(() => app.openedUrls().at(-1) === PERSONAL_DOC_URL);
+  });
+
+  test("AC2: two anchors in the same source preserve exact fragment across Inspector, Main Library expansion, and Quick Search", async () => {
+    const app = await openIssue19App();
+    const alphaGuid = `ext:${WORK_SOURCE_ID}:guide-alpha`;
+    const betaGuid = `ext:${WORK_SOURCE_ID}:guide-beta`;
+
+    // Filter to Work source (which contains both #alpha and #beta on /guide)
+    await app.press(`id:source-chip-${WORK_SOURCE_ID}`);
+    await app.press(`id:bookmark-row-${GUIDE_ITEM_ID}`);
+
+    // 1. Inspector shows both anchors; clicking either occurrence preserves its exact fragment on open & copy
+    const alphaOccId = `id:inspector-occurrence-${WORK_SOURCE_ID}-${alphaGuid}`;
+    const betaOccId = `id:inspector-occurrence-${WORK_SOURCE_ID}-${betaGuid}`;
+    expect(app.shows(alphaOccId)).toBe(true);
+    expect(app.shows(betaOccId)).toBe(true);
+
+    await app.press(alphaOccId);
+    expect(app.openedUrls().at(-1)).toBe(GUIDE_ALPHA_URL);
+    await app.waitUntil(() => app.texts().includes(GUIDE_ALPHA_URL));
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
+
+    await app.press(betaOccId);
+    expect(app.openedUrls().at(-1)).toBe(GUIDE_BETA_URL);
+    await app.waitUntil(() => app.texts().includes(GUIDE_BETA_URL));
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe(GUIDE_BETA_URL);
+
+    // Inline copy button on an occurrence copies without firing an extra open
+    const opensBeforeCopy = app.openedUrls().length;
+    await app.press(
+      `id:inspector-occurrence-copy-${WORK_SOURCE_ID}-${alphaGuid}`,
+    );
+    expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
+    expect(app.openedUrls().length).toBe(opensBeforeCopy);
+
+    // 2. Main Library row expands multiple variants under the same source and preserves chosen anchor
+    const listToggleId = `id:bookmark-variants-toggle-${GUIDE_ITEM_ID}`;
+    expect(app.shows(listToggleId)).toBe(true);
+    await app.press(listToggleId);
+
+    const alphaVariantRow = `id:bookmark-variant-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`;
+    const alphaVariantOpen = `id:bookmark-variant-open-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`;
+    const betaVariantOpen = `id:bookmark-variant-open-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${betaGuid}`;
+    expect(app.shows(alphaVariantRow)).toBe(true);
+    expect(app.shows(alphaVariantOpen)).toBe(true);
+    expect(app.shows(betaVariantOpen)).toBe(true);
+
+    // Selecting a variant sub-row updates Inspector URL, Copy, and keyboard Enter open
+    await app.press(alphaVariantRow);
+    await app.waitUntil(() => app.texts().includes(GUIDE_ALPHA_URL));
+    await app.press("id:inspector-copy-btn");
+    expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
+
+    await app.press(betaVariantOpen);
+    expect(app.openedUrls().at(-1)).toBe(GUIDE_BETA_URL);
+    await app.press(alphaVariantOpen);
+    expect(app.openedUrls().at(-1)).toBe(GUIDE_ALPHA_URL);
+
+    // 3. Quick Search behaves consistently: expands both anchors and opens/copies each verbatim
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    await app.type("id:quick-search-panel", "guide");
+    const quickToggleId = `id:quick-variants-toggle-${GUIDE_ITEM_ID}`;
+    await app.waitUntil(() => app.shows(quickToggleId));
+    const opensBeforeExpand = app.openedUrls().length;
+    await app.press(quickToggleId);
+
+    const quickAlphaId = `id:quick-variant-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`;
+    const quickBetaId = `id:quick-variant-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${betaGuid}`;
+    const quickAlphaCopyId = `id:quick-variant-copy-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`;
+    await app.waitUntil(() => app.shows(quickAlphaId) && app.shows(quickBetaId));
+    expect(app.openedUrls().length).toBe(opensBeforeExpand);
+
+    await app.press(quickAlphaCopyId);
+    expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
+    expect(app.openedUrls().length).toBe(opensBeforeExpand);
+
+    await app.press(quickAlphaId);
+    await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
+
+    // Re-open Quick Search, expand, and open #beta
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    await app.type("id:quick-search-panel", "guide");
+    await app.waitUntil(() => app.shows(quickToggleId));
+    await app.press(quickToggleId);
+    await app.waitUntil(() => app.shows(quickBetaId));
+    await app.press(quickBetaId);
+    await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_BETA_URL);
+
+    // Direct fragment search in Quick Search resolves matching anchor immediately
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    await app.type("id:quick-search-panel", "guide #alpha");
+    await app.waitUntil(() => app.shows(`id:quick-item-${GUIDE_ITEM_ID}`));
+    await app.press(`id:quick-item-${GUIDE_ITEM_ID}`);
+    await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
+  });
+
+  test("variant controls fit minimum 860x520 viewport in English without clipping or untranslated text", async () => {
+    const app = await open("./App.tsx", {
+      width: 860,
+      height: 520,
+      platform: "linux",
+      locale: "en-US",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    app.onPick(() => buildIssue19ImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows(`id:bookmark-row-${GUIDE_ITEM_ID}`));
+
+    await app.press(`id:source-chip-${WORK_SOURCE_ID}`);
+    await app.press(`id:bookmark-row-${GUIDE_ITEM_ID}`);
+    const toggleId = `id:bookmark-variants-toggle-${GUIDE_ITEM_ID}`;
+    expect(app.shows(toggleId)).toBe(true);
+    expect(app.texts()).toContain("2 URLs ▾");
+    await app.press(toggleId);
+
+    const alphaGuid = `ext:${WORK_SOURCE_ID}:guide-alpha`;
+    for (const id of [
+      toggleId,
+      `id:bookmark-variant-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`,
+      `id:bookmark-variant-copy-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`,
+      `id:bookmark-variant-open-${GUIDE_ITEM_ID}-${WORK_SOURCE_ID}-${alphaGuid}`,
+      `id:inspector-occurrence-${WORK_SOURCE_ID}-${alphaGuid}`,
+      `id:inspector-occurrence-copy-${WORK_SOURCE_ID}-${alphaGuid}`,
+    ]) {
+      const box = app.layout(id)!;
+      expect([id, box.clipped, box.x + box.width <= 860, box.y + box.height <= 520]).toEqual([
+        id,
+        false,
+        true,
+        true,
+      ]);
+    }
   });
 });
