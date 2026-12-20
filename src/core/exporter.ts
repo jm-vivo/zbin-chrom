@@ -1,9 +1,14 @@
+import {
+  resolveExportEntries,
+  type ExportEntry,
+  type ResolveExportOptions,
+} from "./library";
 import type { LibraryItem } from "./types";
 
 interface ExportFolder {
   name: string;
   children: Map<string, ExportFolder>;
-  items: LibraryItem[];
+  items: ExportEntry[];
 }
 
 function escapeHtml(text: string): string {
@@ -25,33 +30,36 @@ function renderFolder(folder: ExportFolder, depth: number, lines: string[]): voi
     lines.push(`${indent}</DL><p>`);
   }
 
-  for (const item of folder.items) {
+  for (const entry of folder.items) {
     const addDate =
-      item.dateAdded > 0 ? Math.floor(item.dateAdded / 1000) : 0;
+      entry.dateAdded > 0 ? Math.floor(entry.dateAdded / 1000) : 0;
     const tagsAttr =
-      item.tags.length > 0
-        ? ` TAGS="${escapeHtml(item.tags.join(","))}"`
+      entry.tags.length > 0
+        ? ` TAGS="${escapeHtml(entry.tags.join(","))}"`
         : "";
     lines.push(
-      `${indent}<DT><A HREF="${escapeHtml(item.url)}" ADD_DATE="${addDate}"${tagsAttr}>${escapeHtml(item.title)}</A>`,
+      `${indent}<DT><A HREF="${escapeHtml(entry.url)}" ADD_DATE="${addDate}"${tagsAttr}>${escapeHtml(entry.title)}</A>`,
     );
   }
 }
 
 /**
  * Exports library items to standard Netscape Bookmark HTML format importable by any browser.
+ * Reuses `resolveExportEntries` so source-scoped exports emit each source's verbatim original URLs.
  */
-export function toNetscapeHtml(items: readonly LibraryItem[]): string {
+export function toNetscapeHtml(
+  items: readonly LibraryItem[],
+  options?: ResolveExportOptions,
+): string {
   const root: ExportFolder = {
     name: "书签中枢",
     children: new Map(),
     items: [],
   };
 
-  for (const item of items) {
-    const folderPath = item.occurrences[0]?.folderPath ?? [];
+  for (const entry of resolveExportEntries(items, options)) {
     let current = root;
-    for (const seg of folderPath) {
+    for (const seg of entry.folderPath) {
       const name = seg.trim();
       if (!name) continue;
       let next = current.children.get(name);
@@ -61,7 +69,7 @@ export function toNetscapeHtml(items: readonly LibraryItem[]): string {
       }
       current = next;
     }
-    current.items.push(item);
+    current.items.push(entry);
   }
 
   const lines: string[] = [

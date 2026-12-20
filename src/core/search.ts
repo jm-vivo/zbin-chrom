@@ -22,9 +22,10 @@ interface IndexedEntry {
   titleLower: string;
   titleTokens: string[];
   titlePinyin: string;
+  occTitlesLower: string[];
   hostLower: string;
   urlLower: string;
-  urlPathLower: string;
+  urlPathsLower: string[];
   tagsLower: string[];
   foldersLower: string[];
   foldersPinyin: string[];
@@ -36,6 +37,61 @@ interface IndexedEntry {
 export interface SearchIndex {
   entries: IndexedEntry[];
   sourceMap: Map<string, Source>;
+}
+
+/**
+ * Collects all searchable lowercase labels associated with a source (browser, profile name, email, etc.).
+ */
+export function sourceSearchLabels(sourceId: string, src?: Source): string[] {
+  return sourceSearchTokens(sourceId, src);
+}
+
+/**
+ * Returns the IDs of sources matching `in:` tokens in a query, or `null` if the query has no `in:` filter.
+ */
+export function matchSourceIdsForQuery(
+  queryInput: string | ParsedQuery,
+  sources: readonly Source[],
+): string[] | null {
+  const q = typeof queryInput === "string" ? parseQuery(queryInput) : queryInput;
+  if (q.sources.length === 0) return null;
+
+  const active = sources.filter((s) => s.enabled);
+  const candidates = active.length > 0 ? active : sources;
+  const withLabels = candidates.map((src) => ({
+    id: src.id,
+    labels: sourceSearchLabels(src.id, src),
+  }));
+
+  const exactMatches = withLabels
+    .filter((entry) =>
+      q.sources.every((token) =>
+        entry.labels.some((label) => label.includes(token)),
+      ),
+    )
+    .map((entry) => entry.id);
+
+  if (exactMatches.length > 0 || q.sources.length <= 1) {
+    return exactMatches;
+  }
+
+  return withLabels
+    .filter((entry) =>
+      q.sources.some((token) =>
+        entry.labels.some((label) => label.includes(token)),
+      ),
+    )
+    .map((entry) => entry.id);
+}
+
+function urlSearchPath(rawUrl: string): string {
+  const lower = rawUrl.toLowerCase();
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`.toLowerCase();
+  } catch {
+    return lower;
+  }
 }
 
 function splitWords(text: string): string[] {
@@ -148,6 +204,19 @@ function findHighlightRanges(
   return mergeRanges(ranges);
 }
 
+/**
+ * Computes highlight ranges for query terms inside arbitrary display text (e.g. a resolved occurrence URL).
+ */
+export function highlightTextRanges(
+  text: string,
+  queryInput: string | readonly string[],
+): HighlightRange[] {
+  const terms =
+    typeof queryInput === "string" ? parseQuery(queryInput).terms : queryInput;
+  if (!text || terms.length === 0) return [];
+  return findHighlightRanges(text.toLowerCase(), terms);
+}
+
 function matchesSite(hostLower: string, site: string): boolean {
   return hostLower === site || hostLower.endsWith(`.${site}`);
 }
@@ -193,19 +262,22 @@ export function createIndex(
     const titleLower = item.title.toLowerCase();
     const hostLower = item.host.toLowerCase();
     const urlLower = item.url.toLowerCase();
-    let urlPathLower = urlLower;
-    try {
-      const parsed = new URL(item.url);
-      urlPathLower = `${parsed.pathname}${parsed.search}`.toLowerCase();
-    } catch {
-      // Keep urlLower
-    }
+    const urlPathsSet = new Set<string>([urlSearchPath(item.url)]);
+    const occTitlesSet = new Set<string>();
+    const occUrlsSet = new Set<string>([urlLower]);
 
     const tagsLower = item.tags.map((t) => t.toLowerCase());
     const foldersSet = new Set<string>();
     const sourceLabelsSet = new Set<string>();
 
     for (const occ of item.occurrences) {
+      urlPathsSet.add(urlSearchPath(occ.url));
+      occUrlsSet.add(occ.url.toLowerCase());
+      const occTitle = occ.title.trim().toLowerCase();
+      if (occTitle && occTitle !== titleLower) {
+        occTitlesSet.add(occTitle);
+      }
+
       const joined = occ.folderPath.join("/").toLowerCase();
       if (joined) foldersSet.add(joined);
       for (const seg of occ.folderPath) {
@@ -225,15 +297,18 @@ export function createIndex(
     const titlePinyin = toPinyinInitials(item.title);
     const sourceLabelsLower = Array.from(sourceLabelsSet);
     const noteLower = (item.note ?? "").toLowerCase();
+    const urlPathsLower = Array.from(urlPathsSet);
+    const occTitlesLower = Array.from(occTitlesSet);
 
     return {
       item,
       titleLower,
       titleTokens: splitWords(titleLower),
       titlePinyin,
+      occTitlesLower,
       hostLower,
       urlLower,
-      urlPathLower,
+      urlPathsLower,
       tagsLower,
       foldersLower,
       foldersPinyin,
@@ -242,8 +317,9 @@ export function createIndex(
       allSearchText: [
         titleLower,
         titlePinyin,
+        occTitlesLower.join(" "),
         hostLower,
-        urlLower,
+        Array.from(occUrlsSet).join(" "),
         tagsLower.join(" "),
         foldersLower.join(" "),
         noteLower,
@@ -381,13 +457,28 @@ export function search(
             }
           }
         }
+        let sOccTitle = 0;
+        for (const ot of entry.occTitlesLower) {
+          const sot = scoreTermInText(term, ot) * (WEIGHT_TITLE * 0.85);
+          if (sot > sOccTitle) sOccTitle = sot;
+        }
+        let sUrl = 0;
+        for (const up of entry.urlPathsLower) {
+          const su = scoreTermInText(term, up);
+          if (su > sUrl) sUrl = su;
+        }
         const sUrlNote =
-          Math.max(
-            scoreTermInText(term, entry.urlPathLower),
-            scoreTermInText(term, entry.noteLower),
-          ) * WEIGHT_URL_NOTE;
+          Math.max(sUrl, scoreTermInText(term, entry.noteLower)) *
+          WEIGHT_URL_NOTE;
 
-        const best = Math.max(sTitle, sTag, sHost, sFolder, sUrlNote);
+        const best = Math.max(
+          sTitle,
+          sOccTitle,
+          sTag,
+          sHost,
+          sFolder,
+          sUrlNote,
+        );
         if (best <= 0) {
           matchedAll = false;
           break;

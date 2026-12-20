@@ -261,11 +261,11 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
 
     // 3. Inspector: clicking specific profile locations opens each profile directly
     await app.press("id:source-chip-all");
-    await app.press("id:inspector-location-chrome:Profile 1");
+    await app.press("id:inspector-occurrence-chrome:Profile 1-work-github-nsh");
     await app.waitUntil(() => spy.runs.length === 3, { timeout: 5000 });
     expect(spy.runs[2]?.args).toContain("--profile-directory=Profile 1");
 
-    await app.press("id:inspector-location-chrome:Default");
+    await app.press("id:inspector-occurrence-chrome:Default-personal-github-nsh");
     await app.waitUntil(() => spy.runs.length === 4, { timeout: 5000 });
     expect(spy.runs[3]?.args).toContain("--profile-directory=Default");
 

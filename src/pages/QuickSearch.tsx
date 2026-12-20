@@ -1,26 +1,43 @@
-import { cleanup, computed, effect, keymap, signal, Text, View } from "nsh";
+import { cleanup, keymap, computed, effect, signal, Text, View } from "nsh";
 import { Command, type CommandItem } from "nsh/base";
 import { t } from "nsh/i18n";
-import { compactUrl } from "../components/format";
 import { LaunchDialog } from "../components/LaunchDialog";
 import { planLaunch } from "../core/launcher";
-import type { LibraryItem } from "../core/types";
+import { SourceDot } from "../ui/SourceDot";
+import { compactUrl } from "../components/format";
+import { extractUrlFragment, type ResolvedOccurrence } from "../core/library";
+import type { LibraryItem, Occurrence } from "../core/types";
 import {
-  formatDistinctSourceLabel,
-  itemSourceIds,
-  launchDialog,
+  copyLink,
+  formatSourceLabel, formatDistinctSourceLabel, itemSourceIds, launchDialog, recentOpenedIds,
   openItem,
-  preferredSourceId,
   quickOpen,
   quickQuery,
   quickResults,
-  recentOpenedIds,
+  resolveQuickItem,
   setQuickOpen,
   setQuickQuery,
   sourceById,
 } from "../store";
 import { Badge, Kbd } from "../ui/Badge";
-import { SourceDot } from "../ui/SourceDot";
+import { Hint } from "../ui/Hint";
+
+type QuickEntry =
+  | {
+      id: string;
+      kind: "item";
+      item: LibraryItem;
+      resolved: ResolvedOccurrence;
+      expanded: boolean;
+      group?: string;
+    }
+  | {
+      id: string;
+      kind: "variant";
+      item: LibraryItem;
+      occurrence: Occurrence;
+      group?: string;
+    };
 
 export function QuickSearch() {
   const highlightedId = signal<string | null>(null);
@@ -33,25 +50,75 @@ export function QuickSearch() {
     highlightedId.set(null);
   });
 
-  const commandItems = computed<CommandItem[]>(() => {
-    const empty = quickQuery().trim().length === 0;
-    const recentSet = new Set(recentOpenedIds());
-    return quickResults().map((hit) => ({
-      id: hit.item.id,
-      label: hit.item.title,
-      group: empty
-        ? recentSet.has(hit.item.id)
-          ? t("search.recentOpened")
-          : t("search.suggested")
-        : undefined,
-    }));
+  const expandedIds = signal<ReadonlySet<string>>(new Set());
+
+  effect(() => {
+    if (!quickOpen()) {
+      expandedIds.set(new Set());
+    }
   });
 
-  const itemById = (id: string) =>
-    quickResults().find((h) => h.item.id === id)?.item;
+  const toggleExpanded = (itemId: string) => {
+    expandedIds.update((prev) => {
+      const next = new Set(prev);
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
+      return next;
+    });
+  };
+
+  const quickEntries = computed<QuickEntry[]>(() => {
+    const empty = quickQuery().trim().length === 0;
+    const recent = new Set(recentOpenedIds());
+    const expanded = expandedIds();
+    const out: QuickEntry[] = [];
+
+    for (const hit of quickResults()) {
+      const groupLabel = empty ? t(recent.has(hit.item.id) ? "search.recentOpened" : "search.suggested") : undefined;
+      const chosen = selectedSources()[hit.item.id];
+      const resolved = resolveQuickItem(hit.item, chosen ? { sourceId: chosen, allowedSourceIds: null } : {});
+      const isExpanded =
+        resolved.hasMultipleVariants && expanded.has(hit.item.id);
+      out.push({
+        id: `item:${hit.item.id}`,
+        kind: "item",
+        item: hit.item,
+        resolved,
+        expanded: isExpanded,
+        group: groupLabel,
+      });
+
+      if (isExpanded) {
+        for (const occ of resolved.variants) {
+          out.push({
+            id: `variant:${hit.item.id}:${occ.sourceId}:${occ.guid}`,
+            kind: "variant",
+            item: hit.item,
+            occurrence: occ,
+            group: groupLabel,
+          });
+        }
+      }
+    }
+
+    return out;
+  });
+
+  const commandItems = computed<CommandItem[]>(() =>
+    quickEntries().map((entry) => ({
+      id: entry.id,
+      label:
+        entry.kind === "item"
+          ? entry.item.title
+          : entry.occurrence.title || entry.item.title,
+      group: entry.group,
+    })),
+  );
+
+  const entryById = (id: string) => quickEntries().find((e) => e.id === id);
 
   const sourcesFor = (item: LibraryItem): string[] => {
-    const preferred = preferredSourceId(item, null, quickQuery());
+    const preferred = resolveQuickItem(item).sourceId;
     return itemSourceIds(item, preferred);
   };
 
@@ -70,7 +137,7 @@ export function QuickSearch() {
     const list = quickResults();
     const hid = highlightedId();
     if (hid) {
-      const match = list.find((h) => h.item.id === hid);
+      const match = entryById(hid);
       if (match) return match.item;
     }
     return list[0]?.item;
@@ -160,16 +227,23 @@ export function QuickSearch() {
         onQueryChange={(e) => setQuickQuery(e.query)}
         onHighlightChange={(e) => highlightedId.set(e.highlighted)}
         onSelect={(e) => {
-          if (launchDialog()?.surface === "quick") return;
-          const item = itemById(e.id);
-          if (!item) return;
-          const sid = targetSourceIdFor(item);
-          void openItem(e.id, sid, { surface: "quick" });
+          if (launchDialog()) return;
+          const entry = entryById(e.id);
+          if (!entry) return;
+
+          if (entry.kind === "variant") {
+            void openItem(entry.item.id, {
+              sourceId: entry.occurrence.sourceId,
+              occurrence: entry.occurrence,
+            });
+          } else {
+            void openItem(entry.item.id, {
+              sourceId: entry.resolved.sourceId,
+              occurrence: entry.resolved.occurrence,
+            });
+          }
         }}
-        onCancel={() => {
-          if (launchDialog()?.surface === "quick") return;
-          setQuickOpen(false);
-        }}
+        onCancel={() => { if (!launchDialog()) setQuickOpen(false); }}
         class="flex-1"
         searchBarClass="flex-row items-center gap-2.5 border-b border-popover-foreground/25 px-4 py-3"
         searchClass="flex-1 text-base text-popover-foreground placeholder:text-popover-foreground/60"
@@ -188,71 +262,143 @@ export function QuickSearch() {
             </Text>
           </View>
         }
-        renderItem={(entry) => {
-          const item = () => itemById(entry.id);
-          const allIds = () => {
-            const current = item();
-            return current ? sourcesFor(current) : [];
-          };
-          const targetSid = () => {
-            const current = item();
-            return current ? targetSourceIdFor(current) : undefined;
-          };
-          const targetSource = () => {
-            const sid = targetSid();
-            return sid ? sourceById(sid) : undefined;
-          };
-          const plan = () => {
-            const current = item();
-            return planLaunch(targetSource(), current?.url ?? "");
-          };
-          const badgeLabel = () => {
-            const sid = targetSid();
-            const p = plan();
-            if (!sid) return t("actions.openDefault");
-            if (p.capability === "profile") return formatDistinctSourceLabel(sid);
-            if (p.capability === "browser") {
-              return t("quick.browserOnlyTarget", {
-                browser: p.browserLabel ?? formatDistinctSourceLabel(sid),
-              });
-            }
-            return t("quick.confirmTarget");
-          };
-          const badgeVariant = () =>
-            plan().capability === "profile" ? "popover" : "warning";
+        renderItem={(cmdEntry) => {
+          const current = () => entryById(cmdEntry.id);
 
           return (
-            <View class="flex-1 flex-row items-center justify-between gap-3">
-              <View class="min-w-0 flex-1 gap-0.5">
-                <Text class="line-clamp-1 text-sm font-semibold text-popover-foreground">
-                  {entry.label}
-                </Text>
-                <If when={item()}>
-                  {(it) => (
-                    <Text class="line-clamp-1 font-mono text-xs text-popover-foreground/70">
-                      {compactUrl(it().url)}
-                    </Text>
-                  )}
+            <If when={current()}>
+              {(entry) => (
+                <If
+                  when={entry().kind === "variant"}
+                  else={
+                    <View
+                      testID={`quick-item-${entry().item.id}`}
+                      class="flex-1 flex-row items-center justify-between gap-2.5"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="line-clamp-1 text-sm font-semibold text-popover-foreground">
+                          {entry().item.title}
+                        </Text>
+                        <Text class="line-clamp-1 font-mono text-xs text-popover-foreground/70">
+                          {compactUrl(
+                            entry().kind === "item"
+                              ? (entry() as Extract<QuickEntry, { kind: "item" }>).resolved.url
+                              : entry().item.url,
+                          )}
+                        </Text>
+                      </View>
+                      <View class="shrink-0 flex-row items-center gap-1.5">
+                        <If
+                          when={
+                            entry().kind === "item" &&
+                            (entry() as Extract<QuickEntry, { kind: "item" }>).resolved
+                              .hasMultipleVariants
+                          }
+                        >
+                          {() => {
+                            const itemEntry = () =>
+                              entry() as Extract<QuickEntry, { kind: "item" }>;
+                            const count = () => itemEntry().resolved.variants.length;
+                            const isExp = () => itemEntry().expanded;
+                            return (
+                              <View
+                                testID={`quick-variants-toggle-${itemEntry().item.id}`}
+                                role="button"
+                                accessibilityState={{ expanded: isExp() }}
+                                accessibilityLabel={
+                                  isExp()
+                                    ? t("rail.collapseVariants")
+                                    : t("rail.expandVariants", { count: count() })
+                                }
+                                tooltip={
+                                  <Hint
+                                    text={
+                                      isExp()
+                                        ? t("rail.collapseVariants")
+                                        : t("rail.expandVariants", { count: count() })
+                                    }
+                                  />
+                                }
+                                onPress={() => toggleExpanded(itemEntry().item.id)}
+                                class="rounded-md bg-popover-foreground/15 px-1.5 py-0.5 hover:bg-popover-foreground/25"
+                              >
+                                <Text class="text-[11px] font-medium text-popover-foreground">
+                                  {t("rail.urlVariants", { count: count() })} {isExp() ? "▴" : "▾"}
+                                </Text>
+                              </View>
+                            );
+                          }}
+                        </If>
+                        <If
+                          when={
+                            entry().kind === "item"
+                              ? (entry() as Extract<QuickEntry, { kind: "item" }>).resolved
+                                  .sourceId
+                              : undefined
+                          }
+                        >
+                          {(sid) => (
+                            <Badge
+                              variant="popover"
+                              browser={sourceById(sid())?.browser}
+                              label={planLaunch(sourceById(sid()), entry().item.url).capability === "browser" ? t("quick.browserOnlyTarget", {browser: planLaunch(sourceById(sid()), entry().item.url).browserLabel ?? formatSourceLabel(sid())}) : formatDistinctSourceLabel(sid())}
+                            />
+                          )}
+                        </If>
+                      </View>
+                    </View>
+                  }
+                >
+                  {() => {
+                    const variantEntry = () =>
+                      entry() as Extract<QuickEntry, { kind: "variant" }>;
+                    const occ = () => variantEntry().occurrence;
+                    const frag = () => extractUrlFragment(occ().url);
+                    return (
+                      <View
+                        testID={`quick-variant-${variantEntry().item.id}-${occ().sourceId}-${occ().guid}`}
+                        class="flex-1 flex-row items-center justify-between gap-2 pl-4"
+                      >
+                        <View class="min-w-0 flex-1 flex-row items-center gap-1.5">
+                          <If when={frag()}>
+                            {(f) => (
+                              <Text class="shrink-0 rounded bg-primary/20 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+                                {f()}
+                              </Text>
+                            )}
+                          </If>
+                          <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-xs text-popover-foreground/85">
+                            {compactUrl(occ().url)}
+                          </Text>
+                        </View>
+                        <View class="shrink-0 flex-row items-center gap-1.5">
+                          <View
+                            testID={`quick-variant-copy-${variantEntry().item.id}-${occ().sourceId}-${occ().guid}`}
+                            role="button"
+                            accessibilityLabel={t("inspector.copyOccurrence")}
+                            tooltip={<Hint text={t("inspector.copyOccurrence")} />}
+                            onPress={() =>
+                              void copyLink(variantEntry().item.id, "url", {
+                                sourceId: occ().sourceId,
+                                occurrence: occ(),
+                              })
+                            }
+                            class="h-6 w-6 items-center justify-center rounded-md hover:bg-popover-foreground/15"
+                          >
+                            <Text class="text-xs text-popover-foreground/80">⧉</Text>
+                          </View>
+                          <Badge
+                            variant="popover"
+                            browser={sourceById(occ().sourceId)?.browser}
+                            label={formatSourceLabel(occ().sourceId)}
+                          />
+                        </View>
+                      </View>
+                    );
+                  }}
                 </If>
-              </View>
-              <View class="shrink-0 flex-row items-center gap-1.5">
-                <If when={targetSid()}>
-                  {() => (
-                    <Badge
-                      variant={badgeVariant()}
-                      browser={targetSource()?.browser}
-                      label={badgeLabel()}
-                    />
-                  )}
-                </If>
-                <If when={allIds().length > 1}>
-                  <Badge
-                    variant="popover"
-                    label={`+${allIds().length - 1}`}
-                  />
-                </If>
-              </View>
-            </View>
+              )}
+            </If>
           );
         }}
         footer={

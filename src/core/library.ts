@@ -141,3 +141,351 @@ export function findDuplicates(items: readonly LibraryItem[]): LibraryItem[] {
     return rawUrls.size >= 2;
   });
 }
+
+export interface OccurrenceRef {
+  sourceId: string;
+  guid: string;
+}
+
+export interface ResolveOccurrenceOptions {
+  /** Preferred or explicit source ID (e.g. active source filter or explicit open target). */
+  sourceId?: string | null;
+  /** Optional list of allowed source IDs (e.g. narrowed by `in:` search syntax). */
+  allowedSourceIds?: readonly string[] | null;
+  /** Explicit original occurrence record chosen by the user. */
+  occurrence?: OccurrenceRef | null;
+  /** Fallback source ID used when `sourceId` has no saved occurrence on this item. */
+  fallbackSourceId?: string | null;
+  /** Fallback occurrence used when `sourceId` has no saved occurrence on this item. */
+  fallbackOccurrence?: OccurrenceRef | null;
+  /** Optional lowercase search terms used to prefer matching URL/fragment variants within scope. */
+  queryTerms?: readonly string[] | null;
+}
+
+export interface ResolvedOccurrence {
+  occurrence?: Occurrence;
+  /** Verbatim original URL to display, open, copy, or export. */
+  url: string;
+  /** Source ID associated with the resolved occurrence, if any. */
+  sourceId?: string;
+  /** Distinct-URL occurrence variants within the active scope, ordered by recency. */
+  variants: Occurrence[];
+  /** True when the active scope contains 2+ occurrences with distinct raw URLs (e.g. different #fragments). */
+  hasMultipleVariants: boolean;
+}
+
+export interface ExportEntry {
+  item: LibraryItem;
+  occurrence?: Occurrence;
+  url: string;
+  title: string;
+  folderPath: string[];
+  dateAdded: number;
+  tags: string[];
+}
+
+export interface ResolveExportOptions {
+  sourceId?: string | null;
+  /**
+   * When true, emits one export entry per distinct raw URL variant in scope.
+   * Defaults to true when `sourceId` is specified (so multi-anchor bookmarks in one source are preserved),
+   * and false for whole-library deduplicated export.
+   */
+  preserveDistinctUrls?: boolean;
+}
+
+/**
+ * Stable composite key identifying a single saved occurrence within a LibraryItem.
+ */
+export function occurrenceKey(occ: OccurrenceRef): string {
+  return `${occ.sourceId}\0${occ.guid}`;
+}
+
+/**
+ * Ranks occurrences by most recent activity (`dateLastUsed ?? dateAdded`), then newest `dateAdded`.
+ */
+export function compareOccurrences(a: Occurrence, b: Occurrence): number {
+  const recencyDiff =
+    (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded);
+  if (recencyDiff !== 0) return recencyDiff;
+  return b.dateAdded - a.dateAdded;
+}
+
+/**
+ * Extracts a non-empty `#fragment` from a URL (including the leading `#`), or null if none.
+ */
+export function extractUrlFragment(url: string): string | null {
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.hash.length > 1 ? parsed.hash : null;
+  } catch {
+    const hashIdx = trimmed.indexOf("#");
+    return hashIdx !== -1 && hashIdx < trimmed.length - 1
+      ? trimmed.slice(hashIdx)
+      : null;
+  }
+}
+
+function scoreOccurrenceQueryMatch(
+  occ: Occurrence,
+  queryTerms: readonly string[] | null | undefined,
+): number {
+  if (!queryTerms || queryTerms.length === 0) return 0;
+  const urlLower = occ.url.toLowerCase();
+  const fragmentLower = (extractUrlFragment(occ.url) ?? "").toLowerCase();
+  const titleLower = occ.title.toLowerCase();
+  let score = 0;
+  for (const raw of queryTerms) {
+    const term = raw.trim().toLowerCase();
+    if (!term) continue;
+    if (fragmentLower && fragmentLower.includes(term)) {
+      score += 3;
+    } else if (urlLower.includes(term)) {
+      score += 2;
+    } else if (titleLower.includes(term)) {
+      score += 1;
+    }
+  }
+  return score;
+}
+
+function dedupeVariants(
+  candidates: readonly Occurrence[],
+  singleSourceScope: boolean,
+  queryTerms?: readonly string[] | null,
+): { variants: Occurrence[]; hasMultipleVariants: boolean } {
+  const hasTerms = Boolean(queryTerms && queryTerms.length > 0);
+  const sorted = [...candidates].sort((a, b) => {
+    if (hasTerms) {
+      const scoreDiff =
+        scoreOccurrenceQueryMatch(b, queryTerms) -
+        scoreOccurrenceQueryMatch(a, queryTerms);
+      if (scoreDiff !== 0) return scoreDiff;
+    }
+    return compareOccurrences(a, b);
+  });
+  const distinctUrls = new Set(sorted.map((o) => o.url));
+  const hasMultipleVariants = distinctUrls.size >= 2;
+
+  const seen = new Set<string>();
+  const variants: Occurrence[] = [];
+  for (const occ of sorted) {
+    // When multiple distinct URLs exist across sources, keep one representative per (sourceId, url)
+    // so the user can choose both source and exact URL; within a single source or single URL, dedupe by url.
+    const key =
+      !singleSourceScope && hasMultipleVariants
+        ? `${occ.sourceId}\0${occ.url}`
+        : occ.url;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    variants.push(occ);
+  }
+
+  return { variants, hasMultipleVariants };
+}
+
+function findMatchingOccurrence(
+  occurrences: readonly Occurrence[],
+  ref: OccurrenceRef | null | undefined,
+): Occurrence | undefined {
+  if (!ref) return undefined;
+  return occurrences.find(
+    (occ) => occ.sourceId === ref.sourceId && occ.guid === ref.guid,
+  );
+}
+
+/**
+ * Pure resolver that determines which original saved occurrence and verbatim URL
+ * should be used for a LibraryItem when displaying, opening, copying, or exporting.
+ *
+ * Resolution priority:
+ * 1. Explicit `occurrence` (`sourceId` + `guid`) when valid for the active scope
+ * 2. Occurrences matching `sourceId`
+ * 3. Occurrences matching `allowedSourceIds` (e.g. `in:` query filters)
+ * 4. `fallbackOccurrence` / `fallbackSourceId` (when `sourceId` has no saved copy)
+ * 5. Most relevant (query-matched) / most recently used/added occurrence across the item
+ * 6. Fallback to `item.url` if `item.occurrences` is empty
+ */
+export function resolveItemOccurrence(
+  item: LibraryItem,
+  options: ResolveOccurrenceOptions = {},
+): ResolvedOccurrence {
+  const all = item.occurrences;
+  if (all.length === 0) {
+    return {
+      occurrence: undefined,
+      url: item.url,
+      sourceId: options.sourceId ?? undefined,
+      variants: [],
+      hasMultipleVariants: false,
+    };
+  }
+
+  const requestedSourceId = options.sourceId ?? null;
+  const allowedSet =
+    options.allowedSourceIds && options.allowedSourceIds.length > 0
+      ? new Set(options.allowedSourceIds)
+      : null;
+
+  const sourceMatches = requestedSourceId
+    ? all.filter((occ) => occ.sourceId === requestedSourceId)
+    : [];
+  const allowedMatches = allowedSet
+    ? all.filter((occ) => allowedSet.has(occ.sourceId))
+    : [];
+  const fallbackSourceMatches =
+    options.fallbackSourceId && options.fallbackSourceId !== requestedSourceId
+      ? all.filter((occ) => occ.sourceId === options.fallbackSourceId)
+      : [];
+
+  let scoped: Occurrence[];
+  let singleSourceScope = false;
+
+  if (sourceMatches.length > 0) {
+    scoped = sourceMatches;
+    singleSourceScope = true;
+  } else if (allowedMatches.length > 0) {
+    scoped = allowedMatches;
+    singleSourceScope = new Set(allowedMatches.map((o) => o.sourceId)).size === 1;
+  } else if (fallbackSourceMatches.length > 0) {
+    scoped = fallbackSourceMatches;
+    singleSourceScope = true;
+  } else {
+    scoped = [...all];
+    singleSourceScope = new Set(all.map((o) => o.sourceId)).size === 1;
+  }
+
+  const { variants, hasMultipleVariants } = dedupeVariants(
+    scoped,
+    singleSourceScope,
+    options.queryTerms,
+  );
+
+  // Explicit occurrence wins verbatim when it matches the active scope (or when the requested source has no copy)
+  const explicit = findMatchingOccurrence(all, options.occurrence);
+  if (explicit) {
+    const inRequestedSource =
+      !requestedSourceId ||
+      sourceMatches.length === 0 ||
+      explicit.sourceId === requestedSourceId;
+    const inAllowedSources =
+      !allowedSet ||
+      requestedSourceId !== null ||
+      allowedMatches.length === 0 ||
+      allowedSet.has(explicit.sourceId);
+
+    if (inRequestedSource && inAllowedSources) {
+      return {
+        occurrence: explicit,
+        url: explicit.url,
+        sourceId: explicit.sourceId,
+        variants,
+        hasMultipleVariants,
+      };
+    }
+  }
+
+  // If the requested source had no saved copy, prefer an explicit fallback occurrence before recency
+  if (sourceMatches.length === 0 && options.fallbackOccurrence) {
+    const fallbackOcc =
+      findMatchingOccurrence(scoped, options.fallbackOccurrence) ??
+      findMatchingOccurrence(all, options.fallbackOccurrence);
+    if (fallbackOcc) {
+      return {
+        occurrence: fallbackOcc,
+        url: fallbackOcc.url,
+        sourceId: fallbackOcc.sourceId,
+        variants,
+        hasMultipleVariants,
+      };
+    }
+  }
+
+  const chosen = variants[0] ?? [...scoped].sort(compareOccurrences)[0]!;
+  return {
+    occurrence: chosen,
+    url: chosen.url,
+    sourceId: chosen.sourceId,
+    variants,
+    hasMultipleVariants,
+  };
+}
+
+/**
+ * Resolves export entries for HTML / bookmark export using the shared original-URL rules.
+ * When `sourceId` is specified, only items present in that source are exported, using that source's
+ * verbatim URLs and folder paths (preserving multiple distinct-URL occurrences such as different anchors).
+ */
+export function resolveExportEntries(
+  items: readonly LibraryItem[],
+  options: ResolveExportOptions = {},
+): ExportEntry[] {
+  const sourceId = options.sourceId ?? null;
+  const preserveDistinct =
+    options.preserveDistinctUrls ?? Boolean(sourceId);
+  const entries: ExportEntry[] = [];
+
+  for (const item of items) {
+    if (sourceId) {
+      const matched = item.occurrences.filter((o) => o.sourceId === sourceId);
+      if (matched.length === 0) continue;
+
+      const { variants } = dedupeVariants(matched, true);
+      if (preserveDistinct && variants.length > 1) {
+        for (const occ of variants) {
+          entries.push({
+            item,
+            occurrence: occ,
+            url: occ.url,
+            title: occ.title || item.title,
+            folderPath: occ.folderPath,
+            dateAdded: occ.dateAdded > 0 ? occ.dateAdded : item.dateAdded,
+            tags: item.tags,
+          });
+        }
+      } else {
+        const occ = variants[0]!;
+        entries.push({
+          item,
+          occurrence: occ,
+          url: occ.url,
+          title: item.title,
+          folderPath: occ.folderPath,
+          dateAdded: occ.dateAdded > 0 ? occ.dateAdded : item.dateAdded,
+          tags: item.tags,
+        });
+      }
+      continue;
+    }
+
+    const resolved = resolveItemOccurrence(item);
+    if (preserveDistinct && resolved.variants.length > 1) {
+      for (const occ of resolved.variants) {
+        entries.push({
+          item,
+          occurrence: occ,
+          url: occ.url,
+          title: occ.title || item.title,
+          folderPath: occ.folderPath,
+          dateAdded: occ.dateAdded > 0 ? occ.dateAdded : item.dateAdded,
+          tags: item.tags,
+        });
+      }
+    } else {
+      const occ = resolved.occurrence;
+      entries.push({
+        item,
+        occurrence: occ,
+        url: resolved.url,
+        title: item.title,
+        folderPath: occ?.folderPath ?? [],
+        dateAdded: item.dateAdded,
+        tags: item.tags,
+      });
+    }
+  }
+
+  return entries;
+}

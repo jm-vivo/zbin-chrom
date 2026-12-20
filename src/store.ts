@@ -67,7 +67,16 @@ import {
   type LaunchMode,
   type OpenInSourceResult,
 } from "./core/launcher";
-import { buildLibrary, findDuplicates } from "./core/library";
+import {
+  buildLibrary,
+  findDuplicates,
+  resolveExportEntries,
+  resolveItemOccurrence,
+  type OccurrenceRef,
+  type ResolveExportOptions,
+  type ResolveOccurrenceOptions,
+  type ResolvedOccurrence,
+} from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
@@ -88,7 +97,7 @@ import {
 } from "./core/organizer";
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
-import { createIndex, search, sourceMatchesTerms } from "./core/search";
+import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
 import { detectAndImportFile } from "./core/smart-import";
 import type { TagTone } from "./core/tag-tone";
 import {
@@ -162,6 +171,10 @@ const _activePage = signal<AppPage>("library");
 const _sortBy = signal<SortField>("dateAdded");
 const _tagTreeSort = signal<TagTreeSortMode>("count");
 const _selectedId = signal<string | null>(null);
+const _selectedOccurrence = signal<{
+  itemId: string;
+  occurrence: OccurrenceRef;
+} | null>(null);
 const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
 const _syncStatus = signal<SyncStatus>("idle");
@@ -591,9 +604,33 @@ function matchesActiveView(
   return true;
 }
 
+const _parsedQuery = computed(() => parseQuery(_query()));
+const _parsedQuickQuery = computed(() => parseQuery(_quickQuery()));
+const _queryAllowedSourceIds = computed(() =>
+  matchSourceIdsForQuery(_parsedQuery(), _sources()),
+);
+const _quickAllowedSourceIds = computed(() =>
+  matchSourceIdsForQuery(_parsedQuickQuery(), _sources()),
+);
+
+export function queryTerms(): string[] {
+  return _parsedQuery().terms;
+}
+
+export function quickQueryTerms(): string[] {
+  return _parsedQuickQuery().terms;
+}
+
+export function queryAllowedSourceIds(): string[] | null {
+  return _queryAllowedSourceIds();
+}
+
+export function quickAllowedSourceIds(): string[] | null {
+  return _quickAllowedSourceIds();
+}
+
 const _results = computed<SearchHit[]>(() => {
-  const qText = _query();
-  const parsed = parseQuery(qText);
+  const parsed = _parsedQuery();
   const rawHits = search(_searchIndex(), parsed, {
     now: _lastSyncedAt() ?? Date.now(),
   });
@@ -780,7 +817,10 @@ export function sourceFilter(): string | null {
 }
 
 export function setSourceFilter(id: string | null): void {
-  _sourceFilter.set(id);
+  batch(() => {
+    _sourceFilter.set(id);
+    _selectedOccurrence.set(null);
+  });
 }
 
 export function setActiveView(view: ActiveView): void {
@@ -799,7 +839,83 @@ export function setSortBy(field: SortField): void {
 }
 
 export function setSelectedId(id: string | null): void {
-  _selectedId.set(id);
+  batch(() => {
+    if (id !== _selectedOccurrence()?.itemId) {
+      _selectedOccurrence.set(null);
+    }
+    _selectedId.set(id);
+  });
+}
+
+export function selectedOccurrenceFor(itemId: string): OccurrenceRef | null {
+  const current = _selectedOccurrence();
+  return current && current.itemId === itemId ? current.occurrence : null;
+}
+
+export function setSelectedOccurrence(
+  itemId: string,
+  occurrence: OccurrenceRef | null,
+): void {
+  _selectedOccurrence.set(
+    occurrence
+      ? {
+          itemId,
+          occurrence: {
+            sourceId: occurrence.sourceId,
+            guid: occurrence.guid,
+          },
+        }
+      : null,
+  );
+}
+
+/**
+ * Resolves the active original occurrence and verbatim URL for a library bookmark
+ * using the current source filter, `in:` search filter, explicit occurrence selection, and query terms.
+ */
+export function resolveLibraryItem(
+  item: LibraryItem,
+  overrides: ResolveOccurrenceOptions = {},
+): ResolvedOccurrence {
+  return resolveItemOccurrence(item, {
+    sourceId: "sourceId" in overrides ? overrides.sourceId : sourceFilter(),
+    allowedSourceIds:
+      "allowedSourceIds" in overrides
+        ? overrides.allowedSourceIds
+        : _queryAllowedSourceIds(),
+    occurrence:
+      "occurrence" in overrides
+        ? overrides.occurrence
+        : selectedOccurrenceFor(item.id),
+    fallbackSourceId: overrides.fallbackSourceId,
+    fallbackOccurrence: overrides.fallbackOccurrence,
+    queryTerms:
+      "queryTerms" in overrides ? overrides.queryTerms : _parsedQuery().terms,
+  });
+}
+
+/**
+ * Resolves the active original occurrence and verbatim URL for a bookmark inside Quick Search
+ * (global across sources unless narrowed by `in:` syntax or explicit variant choice).
+ */
+export function resolveQuickItem(
+  item: LibraryItem,
+  overrides: ResolveOccurrenceOptions = {},
+): ResolvedOccurrence {
+  return resolveItemOccurrence(item, {
+    sourceId: "sourceId" in overrides ? overrides.sourceId : null,
+    allowedSourceIds:
+      "allowedSourceIds" in overrides
+        ? overrides.allowedSourceIds
+        : _quickAllowedSourceIds(),
+    occurrence: "occurrence" in overrides ? overrides.occurrence : null,
+    fallbackSourceId: overrides.fallbackSourceId,
+    fallbackOccurrence: overrides.fallbackOccurrence,
+    queryTerms:
+      "queryTerms" in overrides
+        ? overrides.queryTerms
+        : _parsedQuickQuery().terms,
+  });
 }
 
 export function setMainOpen(open: boolean): void {
@@ -855,7 +971,8 @@ export function moveSelection(delta: number): void {
     idx === -1
       ? 0
       : Math.max(0, Math.min(list.length - 1, idx + delta));
-  _selectedId.set(list[nextIdx]!.item.id);
+  const nextId = list[nextIdx]!.item.id;
+  setSelectedId(nextId);
 }
 
 export function toggleSource(sourceId: string): void {
@@ -1004,7 +1121,7 @@ export function setCustomTitle(id: string, title: string): void {
 export function hideItem(id: string): void {
   updateItemMeta(id, (prev) => ({ ...prev, hidden: true }));
   if (_selectedId() === id) {
-    _selectedId.set(null);
+    setSelectedId(null);
   }
   showToast(t("toast.hidden"));
 }
@@ -1331,7 +1448,7 @@ async function applyImportedEntries(
       _activePage.set("library");
       _activeView.set("all");
       setSourceFilter(null);
-      _selectedId.set(null);
+      setSelectedId(null);
     });
     showToast(t("toast.imported", { summary: summaries.join(" · ") }));
   } else if (restoredMetaCount > 0) {
@@ -1471,27 +1588,13 @@ export async function resolveLegacyMigration(
   return true;
 }
 
-// Use the selected profile (or active `in:` filter) for library actions. Quick Search stays global.
-export function preferredSourceId(
-  item: LibraryItem,
-  filter: string | null = sourceFilter(),
-  queryText: string | null = _query(),
-): string | undefined {
-  if (filter && item.occurrences.some((occ) => occ.sourceId === filter)) return filter;
-  const sorted = [...item.occurrences].sort(
-    (a, b) => (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded),
-  );
-  const trimmed = queryText?.trim();
-  if (trimmed) {
-    const parsed = parseQuery(trimmed);
-    if (parsed.sources.length > 0) {
-      const matched = sorted.find((occ) =>
-        sourceMatchesTerms(occ.sourceId, sourceById(occ.sourceId), parsed.sources),
-      );
-      if (matched) return matched.sourceId;
-    }
-  }
-  return sorted[0]?.sourceId;
+export function preferredSourceId(item: LibraryItem, filter?: string | null, queryText?: string): string | undefined {
+  if (filter === undefined) return resolveLibraryItem(item).sourceId;
+  return resolveItemOccurrence(item, {
+    sourceId: filter,
+    allowedSourceIds: queryText ? matchSourceIdsForQuery(queryText, _sources()) : null,
+    queryTerms: queryText ? parseQuery(queryText).terms : null,
+  }).sourceId;
 }
 
 export function itemSourceIds(
@@ -1537,15 +1640,8 @@ export function reliableLocalSources(
   });
 }
 
-export function resolveLaunchUrl(
-  item: LibraryItem,
-  _sourceId?: string,
-): string {
-  // Seam for F02 (#19) to select occurrence-specific raw URLs without changing launch contracts.
-  return item.url;
-}
-
-export interface OpenItemOptions {
+export interface OpenItemOptions extends ResolveOccurrenceOptions {
+  confirmedUrl?: string;
   surface?: LaunchSurface;
   mode?: LaunchMode;
   confirmed?: boolean;
@@ -1554,26 +1650,26 @@ export interface OpenItemOptions {
 
 export async function openItem(
   id: string,
-  sourceId?: string,
-  options: OpenItemOptions = {},
+  target?: string | OpenItemOptions,
+  overrides: OpenItemOptions = {},
 ): Promise<OpenInSourceResult | null> {
   const item = untracked(_items).find((i) => i.id === id);
   if (!item) return null;
 
-  const surface: LaunchSurface =
-    options.surface ?? (untracked(_quickOpen) ? "quick" : "main");
-  const targetSourceId =
-    options.mode === "default" && sourceId === undefined
-      ? undefined
-      : (sourceId ??
-        preferredSourceId(
-          item,
-          surface === "quick" ? null : untracked(sourceFilter),
-          surface === "quick" ? untracked(_quickQuery) : untracked(_query),
-        ));
-
-  const src = targetSourceId ? untracked(() => sourceById(targetSourceId)) : undefined;
-  const url = resolveLaunchUrl(item, targetSourceId);
+  const options = typeof target === "string" ? { ...overrides, sourceId: target } : target ?? overrides;
+  const surface = options.surface ?? (untracked(_quickOpen) ? "quick" : "main");
+  const resolve = surface === "quick" ? resolveQuickItem : resolveLibraryItem;
+  const base = resolve(item);
+  const explicit = options.sourceId != null;
+  const resolved = resolve(item, {
+    ...(explicit ? { allowedSourceIds: null, occurrence: options.sourceId === base.sourceId ? base.occurrence : null } : {}),
+    ...options,
+    fallbackOccurrence: base.occurrence,
+    fallbackSourceId: base.sourceId,
+  });
+  const targetSourceId = options.mode === "default" ? undefined : options.sourceId ?? resolved.sourceId;
+  const src = targetSourceId ? sourceById(targetSourceId) : undefined;
+  const url = options.confirmedUrl ?? resolved.url;
   const plan = planLaunch(src, url, options.platform);
   const sourceLabel = src ? formatDistinctSourceLabel(src.id) : undefined;
 
@@ -1678,6 +1774,7 @@ export async function confirmLaunchInBrowser(): Promise<OpenInSourceResult | nul
   if (!dlg || dlg.busy || !dlg.sourceId) return null;
   return await openItem(dlg.itemId, dlg.sourceId, {
     surface: dlg.surface,
+    confirmedUrl: dlg.url,
     mode: "browser",
     confirmed: true,
   });
@@ -1690,6 +1787,7 @@ export async function confirmLaunchInProfile(
   if (!dlg || dlg.busy) return null;
   return await openItem(dlg.itemId, localSourceId, {
     surface: dlg.surface,
+    confirmedUrl: dlg.url,
     mode: "profile",
     confirmed: true,
   });
@@ -1700,6 +1798,7 @@ export async function confirmLaunchInDefault(): Promise<OpenInSourceResult | nul
   if (!dlg || dlg.busy) return null;
   return await openItem(dlg.itemId, dlg.sourceId, {
     surface: dlg.surface,
+    confirmedUrl: dlg.url,
     mode: "default",
     confirmed: true,
   });
@@ -1710,6 +1809,7 @@ export async function retryFailedLaunch(): Promise<OpenInSourceResult | null> {
   if (!dlg || dlg.busy) return null;
   return await openItem(dlg.itemId, dlg.sourceId, {
     surface: dlg.surface,
+    confirmedUrl: dlg.url,
     mode: dlg.attemptedMode,
     confirmed: true,
   });
@@ -1729,15 +1829,26 @@ export async function copyLaunchDialogUrl(): Promise<boolean> {
   }
 }
 
+export interface CopyLinkOptions {
+  sourceId?: string | null;
+  occurrence?: OccurrenceRef | null;
+  allowedSourceIds?: readonly string[] | null;
+  queryTerms?: readonly string[] | null;
+}
+
 export async function copyLink(
   id: string,
   format: "url" | "markdown" = "url",
+  target?: CopyLinkOptions,
 ): Promise<void> {
   const item = _items().find((i) => i.id === id);
   if (!item) return;
 
+  const resolved = target
+    ? resolveLibraryItem(item, target)
+    : resolveLibraryItem(item);
   const payload =
-    format === "markdown" ? `[${item.title}](${item.url})` : item.url;
+    format === "markdown" ? `[${item.title}](${resolved.url})` : resolved.url;
   try {
     await Clipboard.writeText(payload);
     showToast(format === "markdown" ? t("toast.markdown") : t("toast.copied"));
@@ -1746,17 +1857,23 @@ export async function copyLink(
   }
 }
 
-export async function exportHtml(): Promise<void> {
+export async function exportHtml(options?: ResolveExportOptions): Promise<void> {
   const currentItems = _items();
-  if (currentItems.length === 0) {
+  const resolveOpts: ResolveExportOptions = {
+    ...options,
+    sourceId:
+      options && "sourceId" in options ? options.sourceId : sourceFilter(),
+  };
+  const entries = resolveExportEntries(currentItems, resolveOpts);
+  if (entries.length === 0) {
     showToast(t("toast.empty"));
     return;
   }
   try {
-    const html = toNetscapeHtml(currentItems);
+    const html = toNetscapeHtml(currentItems, resolveOpts);
     const outPath = await writeExportFile(html);
     if (outPath) {
-      showToast(t("toast.exported", { count: currentItems.length }));
+      showToast(t("toast.exported", { count: entries.length }));
       try {
         await revealPath(outPath);
       } catch {

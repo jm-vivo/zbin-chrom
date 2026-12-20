@@ -1,9 +1,21 @@
 import { computed, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import { planLaunch } from "../core/launcher";
-import type { HighlightRange, SearchHit } from "../core/types";
+import { extractUrlFragment, occurrenceKey } from "../core/library";
+import { highlightTextRanges } from "../core/search";
+import type { LibraryItem, Occurrence, SearchHit } from "../core/types";
 import {
-  formatDistinctSourceLabel, openItem, preferredSourceId, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
+  copyLink,
+  formatSourceLabel, formatDistinctSourceLabel, preferredSourceId,
+  openItem,
+  queryTerms,
+  resolveLibraryItem,
+  selectedItem,
+  setActiveView,
+  setSelectedId,
+  setSelectedOccurrence,
+  sourceById,
+  toggleStar,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
@@ -11,10 +23,16 @@ import { compactUrl } from "./format";
 import { HighlightedText } from "./HighlightedText";
 
 export const ROW_HEIGHT = 72;
+export const VARIANT_ROW_HEIGHT = 42;
 
-export function BookmarkRow(props: { hit: () => SearchHit }) {
+export function BookmarkRow(props: {
+  hit: () => SearchHit;
+  expanded?: () => boolean;
+  onToggleExpand?: (id: string) => void;
+}) {
   const item = () => props.hit().item;
   const isSelected = () => selectedItem()?.id === item().id;
+  const resolved = computed(() => resolveLibraryItem(item()));
   const sourceIds = computed(() => Array.from(new Set(item().occurrences.map((o) => o.sourceId))));
   const targetSourceId = computed(() => preferredSourceId(item()));
   const targetSource = computed(() => {
@@ -37,11 +55,11 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
     }
     return t("quick.confirmTarget");
   };
-  const displayUrl = () => compactUrl(item().url);
-  const urlRanges = computed(() => {
-    const offset = item().url.indexOf(displayUrl());
-    return props.hit().urlRanges.map(([start, end]): HighlightRange => [start - offset, end - offset]);
-  });
+  const displayUrl = () => compactUrl(resolved().url);
+  const urlRanges = computed(() => highlightTextRanges(displayUrl(), queryTerms()));
+  const variantCount = () =>
+    resolved().hasMultipleVariants ? resolved().variants.length : 0;
+  const isExpanded = () => Boolean(props.expanded?.());
 
   return (
     <View style={{ height: ROW_HEIGHT }} class="pb-2">
@@ -49,7 +67,7 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
         testID={`bookmark-row-${item().id}`}
         role="button"
         accessibilityState={{ selected: isSelected() }}
-        tooltip={<Hint text={item().title} />}
+        tooltip={<Hint text={`${item().title}\n${resolved().url}`} />}
         onPress={(e) => {
           setSelectedId(item().id);
           if (e.clickCount >= 2) void openItem(item().id, undefined, { surface: "main" });
@@ -90,6 +108,33 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
           <View class="min-w-0 flex-row items-center gap-1.5">
             <HighlightedText text={displayUrl()} ranges={urlRanges()}
               class="min-w-0 shrink line-clamp-1 font-mono text-xs text-muted-foreground" />
+            <If when={variantCount() >= 2 && props.onToggleExpand}>
+              <View
+                testID={`bookmark-variants-toggle-${item().id}`}
+                role="button"
+                accessibilityLabel={
+                  isExpanded()
+                    ? t("rail.collapseVariants")
+                    : t("rail.expandVariants", { count: variantCount() })
+                }
+                accessibilityState={{ expanded: isExpanded() }}
+                tooltip={
+                  <Hint
+                    text={
+                      isExpanded()
+                        ? t("rail.collapseVariants")
+                        : t("rail.expandVariants", { count: variantCount() })
+                    }
+                  />
+                }
+                onPress={() => props.onToggleExpand?.(item().id)}
+                class="shrink-0 rounded-md bg-accent/80 px-1.5 py-0.5 hover:bg-primary/15"
+              >
+                <Text class="text-[11px] font-medium text-accent-foreground">
+                  {t("rail.urlVariants", { count: variantCount() })} {isExpanded() ? "▴" : "▾"}
+                </Text>
+              </View>
+            </If>
             <If when={item().tags.length > 0}>
               <Text class="text-xs text-muted-foreground/60">·</Text>
               <Each of={item().tags.slice(0, 2)}>
@@ -125,6 +170,101 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
               ↵ {multiSourceTargetLabel()}
             </Text>
           </If>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+export function BookmarkVariantRow(props: {
+  item: () => LibraryItem;
+  occurrence: () => Occurrence;
+  singleSource: () => boolean;
+}) {
+  const resolved = computed(() => resolveLibraryItem(props.item()));
+  const isActive = () =>
+    selectedItem()?.id === props.item().id &&
+    Boolean(resolved().occurrence) &&
+    occurrenceKey(resolved().occurrence!) === occurrenceKey(props.occurrence());
+  const fragment = () => extractUrlFragment(props.occurrence().url);
+  const compact = () => compactUrl(props.occurrence().url);
+  const label = () => formatSourceLabel(props.occurrence().sourceId);
+
+  return (
+    <View style={{ height: VARIANT_ROW_HEIGHT }} class="pb-1.5 pl-6 pr-0.5">
+      <View
+        testID={`bookmark-variant-${props.item().id}-${props.occurrence().sourceId}-${props.occurrence().guid}`}
+        role="button"
+        accessibilityState={{ selected: isActive() }}
+        accessibilityLabel={`${label()} ${fragment() ?? compact()}`}
+        tooltip={<Hint text={`${label()}\n${props.occurrence().title}\n${props.occurrence().url}`} />}
+        onPress={(e) => {
+          setSelectedId(props.item().id);
+          setSelectedOccurrence(props.item().id, props.occurrence());
+          if (e.clickCount >= 2) {
+            void openItem(props.item().id, {
+              sourceId: props.occurrence().sourceId,
+              occurrence: props.occurrence(),
+            });
+          }
+        }}
+        class="flex-1 flex-row items-center gap-1.5 rounded-lg border px-2.5 transition-colors"
+        classList={{
+          "border-primary/40 bg-card": isActive(),
+          "border-border/60 bg-card/55 hover:bg-card/90": !isActive(),
+        }}
+      >
+        <If when={sourceById(props.occurrence().sourceId)}>
+          {(s) => <SourceDot browser={s().browser} />}
+        </If>
+        <If when={fragment()}>
+          {(frag) => (
+            <Text class="shrink-0 rounded bg-accent px-1.5 py-0.5 font-mono text-[11px] font-semibold text-primary">
+              {frag()}
+            </Text>
+          )}
+        </If>
+        <Text class="min-w-0 flex-1 line-clamp-1 font-mono text-xs text-muted-foreground">
+          {compact()}
+        </Text>
+        <If when={!props.singleSource()}>
+          <Text class="max-w-24 shrink-0 line-clamp-1 text-[11px] text-muted-foreground">
+            {label()}
+          </Text>
+        </If>
+        <View
+          testID={`bookmark-variant-copy-${props.item().id}-${props.occurrence().sourceId}-${props.occurrence().guid}`}
+          role="button"
+          accessibilityLabel={t("inspector.copyOccurrence")}
+          tooltip={<Hint text={t("inspector.copyOccurrence")} />}
+          onPress={() => {
+            setSelectedId(props.item().id);
+            setSelectedOccurrence(props.item().id, props.occurrence());
+            void copyLink(props.item().id, "url", {
+              sourceId: props.occurrence().sourceId,
+              occurrence: props.occurrence(),
+            });
+          }}
+          class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-secondary"
+        >
+          <Text class="text-xs text-muted-foreground">⧉</Text>
+        </View>
+        <View
+          testID={`bookmark-variant-open-${props.item().id}-${props.occurrence().sourceId}-${props.occurrence().guid}`}
+          role="button"
+          accessibilityLabel={t("inspector.openOccurrence")}
+          tooltip={<Hint text={t("inspector.openOccurrence")} />}
+          onPress={() => {
+            setSelectedId(props.item().id);
+            setSelectedOccurrence(props.item().id, props.occurrence());
+            void openItem(props.item().id, {
+              sourceId: props.occurrence().sourceId,
+              occurrence: props.occurrence(),
+            });
+          }}
+          class="h-6 w-6 shrink-0 items-center justify-center rounded-md hover:bg-accent"
+        >
+          <Text class="text-xs font-semibold text-primary">↗</Text>
         </View>
       </View>
     </View>

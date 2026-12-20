@@ -830,7 +830,7 @@ export function SettingsPage() {
                     variant="secondary"
                     label={t("settings.exportHtml")}
                     onPress={() => {
-                      void exportHtml();
+                      void exportHtml({ sourceId: null });
                     }}
                   />
                 </View>
