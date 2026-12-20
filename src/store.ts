@@ -56,7 +56,15 @@ import { toNetscapeHtml } from "./core/exporter";
 import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
-import { openInSource } from "./core/launcher";
+import {
+  launchCapability,
+  openInSource,
+  planLaunch,
+  type LaunchCapability,
+  type LaunchFailureReason,
+  type LaunchMode,
+  type OpenInSourceResult,
+} from "./core/launcher";
 import { buildLibrary, findDuplicates } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
@@ -78,7 +86,7 @@ import {
 } from "./core/organizer";
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
-import { createIndex, search } from "./core/search";
+import { createIndex, search, sourceMatchesTerms } from "./core/search";
 import { detectAndImportFile } from "./core/smart-import";
 import type { TagTone } from "./core/tag-tone";
 import {
@@ -100,6 +108,7 @@ import type {
   SearchHit,
   SortField,
   Source,
+  SourceOrigin,
   UserData,
   UserItemMeta,
 } from "./core/types";
@@ -107,6 +116,26 @@ import type {
 export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SettingsSection = "providers" | "sync" | "general";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
+export type LaunchSurface = "main" | "quick";
+
+export interface LaunchDialogState {
+  kind: "confirm" | "failed";
+  surface: LaunchSurface;
+  itemId: string;
+  title: string;
+  url: string;
+  sourceId?: string;
+  sourceLabel?: string;
+  browserLabel?: string;
+  profileDir?: string;
+  origin?: SourceOrigin;
+  capability: LaunchCapability;
+  attemptedMode?: LaunchMode;
+  reason?: LaunchFailureReason;
+  error?: string;
+  busy?: boolean;
+  copied?: boolean;
+}
 
 export interface OrganizeReport {
   summary: OrganizeSummary;
@@ -138,6 +167,7 @@ const _lastSyncedAt = signal<number | null>(null);
 const _discoveryErrors = signal<DiscoveryError[]>([]);
 const _toast = signal<string | null>(null);
 const _recentOpenedIds = signal<string[]>([]);
+const _launchDialog = signal<LaunchDialogState | null>(null);
 const _syncIntervalSec = signal<number>(60);
 const _normalizeOptions = signal<NormalizeOptions>({
   ...DEFAULT_NORMALIZE_OPTIONS,
@@ -177,6 +207,7 @@ let _initializedProviders = false;
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
 let _toastTimer: number | undefined;
+let _launchSeq = 0;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
 let _activeAiHandle: AiRunHandle | null = null;
@@ -370,6 +401,18 @@ export function discoveryErrors(): DiscoveryError[] {
 
 export function toastMessage(): string | null {
   return _toast();
+}
+
+export function recentOpenedIds(): string[] {
+  return _recentOpenedIds();
+}
+
+export function launchDialog(): LaunchDialogState | null {
+  return _launchDialog();
+}
+
+export function dismissLaunchDialog(): void {
+  _launchDialog.set(null);
 }
 
 export function syncIntervalSec(): number {
@@ -656,7 +699,29 @@ export function formatSourceLabel(sourceId: string): string {
   const src = sourceById(sourceId);
   if (!src) return sourceId;
   const meta = getBrowserMeta(src.browser);
-  return `${meta.shortLabel}·${src.name}`;
+  const browserPrefix = src.channel ?? meta.shortLabel;
+  return `${browserPrefix}·${src.name}`;
+}
+
+export function formatDistinctSourceLabel(sourceId: string): string {
+  const src = sourceById(sourceId);
+  if (!src) return sourceId;
+  const base = formatSourceLabel(sourceId);
+  const enabled = _sources().filter((s) => s.enabled);
+  const shared = enabled.some(
+    (other) => other.id !== src.id && formatSourceLabel(other.id) === base,
+  );
+  if (!shared) return base;
+  const detail = src.account?.split("@")[0] || src.profileDir;
+  return `${base} · ${detail}`;
+}
+
+export function clearToast(): void {
+  if (_toastTimer !== undefined) {
+    clearTimeout(_toastTimer);
+    _toastTimer = undefined;
+  }
+  _toast.set(null);
 }
 
 export function showToast(message: string): void {
@@ -757,7 +822,11 @@ export function showMainWindow(page?: AppPage): void {
 export function setQuickOpen(open: boolean): void {
   batch(() => {
     _quickOpen.set(open);
-    if (open) _quickQuery.set("");
+    if (open) {
+      _quickQuery.set("");
+    } else if (untracked(_launchDialog)?.surface === "quick") {
+      _launchDialog.set(null);
+    }
   });
 }
 
@@ -1346,28 +1415,261 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
   showToast(t("toast.removed", { source: src.account ?? src.name }));
 }
 
-// Use the selected profile for library actions. Quick Search stays global.
-export function preferredSourceId(item: LibraryItem, filter = sourceFilter()): string | undefined {
+// Use the selected profile (or active `in:` filter) for library actions. Quick Search stays global.
+export function preferredSourceId(
+  item: LibraryItem,
+  filter: string | null = sourceFilter(),
+  queryText: string | null = _query(),
+): string | undefined {
   if (filter && item.occurrences.some((occ) => occ.sourceId === filter)) return filter;
-  return [...item.occurrences].sort(
+  const sorted = [...item.occurrences].sort(
     (a, b) => (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded),
-  )[0]?.sourceId;
+  );
+  const trimmed = queryText?.trim();
+  if (trimmed) {
+    const parsed = parseQuery(trimmed);
+    if (parsed.sources.length > 0) {
+      const matched = sorted.find((occ) =>
+        sourceMatchesTerms(occ.sourceId, sourceById(occ.sourceId), parsed.sources),
+      );
+      if (matched) return matched.sourceId;
+    }
+  }
+  return sorted[0]?.sourceId;
 }
 
-export async function openItem(id: string, sourceId?: string): Promise<void> {
-  const item = _items().find((i) => i.id === id);
-  if (!item) return;
+export function itemSourceIds(
+  item: LibraryItem,
+  preferred?: string,
+): string[] {
+  const sorted = [...item.occurrences].sort(
+    (a, b) => (b.dateLastUsed ?? b.dateAdded) - (a.dateLastUsed ?? a.dateAdded),
+  );
+  const ids: string[] = [];
+  if (preferred && sorted.some((occ) => occ.sourceId === preferred)) {
+    ids.push(preferred);
+  }
+  for (const occ of sorted) {
+    if (!ids.includes(occ.sourceId)) {
+      ids.push(occ.sourceId);
+    }
+  }
+  return ids;
+}
 
-  const targetSourceId = sourceId ?? preferredSourceId(item);
+export function reliableLocalSources(
+  preferred?: Source,
+  platform?: string,
+): Source[] {
+  const candidates = _sources().filter(
+    (s) => s.enabled && launchCapability(s, platform) === "profile",
+  );
+  if (!preferred) return candidates;
+  const preferredAccount = preferred.account?.trim().toLowerCase();
+  const preferredName = preferred.name.trim().toLowerCase();
+  return [...candidates].sort((a, b) => {
+    const score = (s: Source) => {
+      let n = 0;
+      if (s.browser === preferred.browser) n += 4;
+      if (preferredAccount && s.account?.trim().toLowerCase() === preferredAccount) {
+        n += 8;
+      }
+      if (s.name.trim().toLowerCase() === preferredName) n += 2;
+      return n;
+    };
+    return score(b) - score(a);
+  });
+}
 
-  const src = targetSourceId ? sourceById(targetSourceId) : undefined;
-  _recentOpenedIds.update((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 12));
+export function resolveLaunchUrl(
+  item: LibraryItem,
+  _sourceId?: string,
+): string {
+  // Seam for F02 (#19) to select occurrence-specific raw URLs without changing launch contracts.
+  return item.url;
+}
 
-  const res = await openInSource(src, item.url);
-  if (res.method === "profile" && src) {
-    showToast(t("toast.opened", { browser: formatSourceLabel(src.id), title: item.title }));
-  } else {
-    showToast(t("toast.defaultOpened", { title: item.title }));
+export interface OpenItemOptions {
+  surface?: LaunchSurface;
+  mode?: LaunchMode;
+  confirmed?: boolean;
+  platform?: string;
+}
+
+export async function openItem(
+  id: string,
+  sourceId?: string,
+  options: OpenItemOptions = {},
+): Promise<OpenInSourceResult | null> {
+  const item = untracked(_items).find((i) => i.id === id);
+  if (!item) return null;
+
+  const surface: LaunchSurface =
+    options.surface ?? (untracked(_quickOpen) ? "quick" : "main");
+  const targetSourceId =
+    options.mode === "default" && sourceId === undefined
+      ? undefined
+      : (sourceId ??
+        preferredSourceId(
+          item,
+          surface === "quick" ? null : untracked(sourceFilter),
+          surface === "quick" ? untracked(_quickQuery) : untracked(_query),
+        ));
+
+  const src = targetSourceId ? untracked(() => sourceById(targetSourceId)) : undefined;
+  const url = resolveLaunchUrl(item, targetSourceId);
+  const plan = planLaunch(src, url, options.platform);
+  const sourceLabel = src ? formatDistinctSourceLabel(src.id) : undefined;
+
+  if (
+    !options.confirmed &&
+    src &&
+    options.mode !== "default" &&
+    plan.capability !== "profile"
+  ) {
+    clearToast();
+    _launchDialog.set({
+      kind: "confirm",
+      surface,
+      itemId: item.id,
+      title: item.title,
+      url,
+      sourceId: src.id,
+      sourceLabel,
+      browserLabel: plan.browserLabel,
+      profileDir: plan.profileDir,
+      origin: src.origin,
+      capability: plan.capability,
+      busy: false,
+      copied: false,
+    });
+    return null;
+  }
+
+  const mode: LaunchMode = options.mode ?? (src ? plan.capability : "default");
+  const seq = ++_launchSeq;
+
+  if (untracked(_launchDialog)) {
+    _launchDialog.update((prev) =>
+      prev ? { ...prev, busy: true, copied: false } : null,
+    );
+  }
+
+  const res = await openInSource(src, url, {
+    mode,
+    platform: options.platform,
+  });
+
+  if (seq !== _launchSeq) return res;
+
+  if (res.opened) {
+    batch(() => {
+      _recentOpenedIds.update((prev) =>
+        [id, ...prev.filter((x) => x !== id)].slice(0, 12),
+      );
+      _launchDialog.set(null);
+      if (surface === "quick") {
+        _quickOpen.set(false);
+      }
+    });
+
+    if (res.method === "profile" && src) {
+      showToast(
+        t("toast.openedProfile", {
+          browser: sourceLabel ?? formatSourceLabel(src.id),
+          profile: plan.profileDir ?? src.profileDir,
+          title: item.title,
+        }),
+      );
+    } else if (res.method === "browser" && src) {
+      showToast(
+        t("toast.openedBrowserOnly", {
+          browser: plan.browserLabel ?? getBrowserMeta(src.browser).shortLabel,
+          title: item.title,
+        }),
+      );
+    } else {
+      showToast(t("toast.defaultOpened", { title: item.title }));
+    }
+    return res;
+  }
+
+  // Launch failed: never record as recently opened, never show success toast, never silently fall back.
+  clearToast();
+  _launchDialog.set({
+    kind: "failed",
+    surface,
+    itemId: item.id,
+    title: item.title,
+    url,
+    sourceId: src?.id,
+    sourceLabel,
+    browserLabel: plan.browserLabel,
+    profileDir: plan.profileDir,
+    origin: src?.origin,
+    capability: res.capability,
+    attemptedMode: res.method,
+    reason: res.reason,
+    error: res.error,
+    busy: false,
+    copied: false,
+  });
+  return res;
+}
+
+export async function confirmLaunchInBrowser(): Promise<OpenInSourceResult | null> {
+  const dlg = untracked(_launchDialog);
+  if (!dlg || dlg.busy || !dlg.sourceId) return null;
+  return await openItem(dlg.itemId, dlg.sourceId, {
+    surface: dlg.surface,
+    mode: "browser",
+    confirmed: true,
+  });
+}
+
+export async function confirmLaunchInProfile(
+  localSourceId: string,
+): Promise<OpenInSourceResult | null> {
+  const dlg = untracked(_launchDialog);
+  if (!dlg || dlg.busy) return null;
+  return await openItem(dlg.itemId, localSourceId, {
+    surface: dlg.surface,
+    mode: "profile",
+    confirmed: true,
+  });
+}
+
+export async function confirmLaunchInDefault(): Promise<OpenInSourceResult | null> {
+  const dlg = untracked(_launchDialog);
+  if (!dlg || dlg.busy) return null;
+  return await openItem(dlg.itemId, dlg.sourceId, {
+    surface: dlg.surface,
+    mode: "default",
+    confirmed: true,
+  });
+}
+
+export async function retryFailedLaunch(): Promise<OpenInSourceResult | null> {
+  const dlg = untracked(_launchDialog);
+  if (!dlg || dlg.busy) return null;
+  return await openItem(dlg.itemId, dlg.sourceId, {
+    surface: dlg.surface,
+    mode: dlg.attemptedMode,
+    confirmed: true,
+  });
+}
+
+export async function copyLaunchDialogUrl(): Promise<boolean> {
+  const dlg = untracked(_launchDialog);
+  if (!dlg) return false;
+  try {
+    await Clipboard.writeText(dlg.url);
+    _launchDialog.update((prev) => (prev ? { ...prev, copied: true } : null));
+    showToast(t("toast.copied"));
+    return true;
+  } catch {
+    showToast(t("toast.clipboard"));
+    return false;
   }
 }
 
@@ -1976,6 +2278,7 @@ export function importNetscapeHtml(
     browser: "chrome",
     profileDir: sourceId,
     name: sourceName,
+    origin: "imported",
     bookmarksPath: `imported://${sourceName}`,
     enabled: true,
     lastSyncedAt: now,

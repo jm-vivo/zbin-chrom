@@ -2,9 +2,10 @@ import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } f
 import { Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { getBrowserMeta } from "../core/browsers";
-import type { LibraryItem, Source } from "../core/types";
+import { launchCapability, planLaunch } from "../core/launcher";
+import type { LibraryItem } from "../core/types";
 import {
-  addTag, copyLink, formatSourceLabel, hideItem, openItem, preferredSourceId, removeTag,
+  addTag, copyLink, formatDistinctSourceLabel, hideItem, openItem, preferredSourceId, removeTag,
   selectedItem, setActiveView, setNote, sourceById, sources, toggleStar,
 } from "../store";
 import { Hint } from "../ui/Hint";
@@ -16,11 +17,10 @@ import { formatRelativeTime } from "./format";
 import { ExtensionGuide } from "./PermissionNotice";
 import { syncLabel } from "./StatusBar";
 
-// Imported and extension bookmarks can target the app, but have no local profile directory.
-function launchLabel(src: Source) {
-  return src.origin === "extension" || src.origin === "imported"
-    ? getBrowserMeta(src.browser).shortLabel
-    : formatSourceLabel(src.id);
+function capabilityBadgeLabel(cap: ReturnType<typeof launchCapability>): string {
+  if (cap === "profile") return t("launch.badgeProfile");
+  if (cap === "browser") return t("launch.badgeBrowserOnly");
+  return t("launch.badgeUnsupported");
 }
 
 function OpenActions(props: { item: LibraryItem }) {
@@ -28,43 +28,128 @@ function OpenActions(props: { item: LibraryItem }) {
     const id = preferredSourceId(props.item);
     return id ? sourceById(id) : undefined;
   });
+  const plan = computed(() => planLaunch(target(), props.item.url));
   const action = () => {
     const src = target();
-    return src ? t("rail.openWith", { browser: launchLabel(src) }) : t("actions.openDefault");
+    const p = plan();
+    if (!src) return t("actions.openDefault");
+    if (p.capability === "profile") {
+      return t("rail.openWith", { browser: formatDistinctSourceLabel(src.id) });
+    }
+    if (p.capability === "browser") {
+      return t("rail.openWith", {
+        browser: p.browserLabel ?? getBrowserMeta(src.browser).shortLabel,
+      });
+    }
+    return t("actions.openDefault");
+  };
+  const hint = () => {
+    const src = target();
+    const p = plan();
+    if (!src) return { warning: false, text: t("launch.hintDefault") };
+    if (p.capability === "profile") {
+      return {
+        warning: false,
+        text: t("launch.hintProfile", {
+          target: formatDistinctSourceLabel(src.id),
+          profile: p.profileDir ?? src.profileDir,
+        }),
+      };
+    }
+    if (p.capability === "browser") {
+      return {
+        warning: true,
+        text: t("launch.hintBrowserOnly", {
+          browser: p.browserLabel ?? getBrowserMeta(src.browser).shortLabel,
+          source: formatDistinctSourceLabel(src.id),
+        }),
+      };
+    }
+    return {
+      warning: true,
+      text: t("launch.hintUnsupported", {
+        source: formatDistinctSourceLabel(src.id),
+      }),
+    };
   };
   return (
-    <View testID="inspector-actions" class="shrink-0 flex-row items-center gap-2 px-3.5 pb-4 pt-2">
-      <View class="h-10 min-w-0 flex-1 flex-row items-center rounded-xl bg-primary"
-        style={{ boxShadow: `0 3px 10px ${token("button-shadow")}` }}>
-        <View testID="inspector-open-btn" role="button" tooltip={<Hint text={action()} />} accessibilityLabel={action()}
-          class="h-full min-w-0 flex-1 items-center justify-center rounded-l-xl px-2 hover:bg-card/10"
-          onPress={() => void openItem(props.item.id, target()?.id)}>
-          <Text class="line-clamp-1 text-sm font-semibold text-primary-foreground">{action()}</Text>
-        </View>
-        <Menu
-          placement="top" align="end"
-          popupClass="min-w-44 rounded-xl border border-border bg-popover p-1 shadow-md"
-          trigger={
-            <View testID="inspector-open-menu" role="button" accessibilityLabel={t("actions.openIn")}
-              tooltip={<Hint text={t("actions.openIn")} />} class="h-7 w-8 items-center justify-center border-l border-card/35 hover:bg-card/10">
-              <Text class="text-sm text-primary-foreground">▾</Text>
-            </View>
-          }
+    <View testID="inspector-actions" class="shrink-0 gap-1.5 px-3.5 pb-4 pt-2">
+      <View
+        testID="inspector-launch-hint"
+        tooltip={<Hint text={hint().text} />}
+        class="flex-row items-center gap-1.5 px-0.5"
+      >
+        <If when={target()}>{(s) => <SourceDot browser={s().browser} />}</If>
+        <Text
+          class="min-w-0 flex-1 line-clamp-1 text-xs"
+          classList={{
+            "font-medium text-warning": hint().warning,
+            "text-muted-foreground": !hint().warning,
+          }}
         >
-          <Each of={sources().filter((s) => s.enabled)}>
-            {(src) => (
-              <MenuItem class="flex-row items-center gap-2 rounded-lg px-3 py-2 hover:bg-accent focus:bg-accent"
-                onSelect={() => void openItem(props.item.id, src().id)}>
-                <SourceDot browser={src().browser} />
-                <Text class="max-w-64 text-xs text-popover-foreground">{formatSourceLabel(src().id)}</Text>
-              </MenuItem>
-            )}
-          </Each>
-        </Menu>
+          {hint().text}
+        </Text>
       </View>
-      <View testID="inspector-copy-btn" role="button" class="h-10 items-center justify-center rounded-xl bg-secondary px-3 hover:bg-muted"
-        onPress={() => void copyLink(props.item.id, "url")}>
-        <Text class="text-xs font-semibold text-secondary-foreground">{t("actions.copyUrl")}</Text>
+      <View class="flex-row items-center gap-2">
+        <View class="h-10 min-w-0 flex-1 flex-row items-center rounded-xl bg-primary"
+          style={{ boxShadow: `0 3px 10px ${token("button-shadow")}` }}>
+          <View testID="inspector-open-btn" role="button" tooltip={<Hint text={action()} />} accessibilityLabel={action()}
+            class="h-full min-w-0 flex-1 items-center justify-center rounded-l-xl px-2 hover:bg-card/10"
+            onPress={() => void openItem(props.item.id, target()?.id, { surface: "main" })}>
+            <Text class="line-clamp-1 text-sm font-semibold text-primary-foreground">{action()}</Text>
+          </View>
+          <Menu
+            placement="top" align="end"
+            popupClass="min-w-52 rounded-xl border border-border bg-popover p-1 shadow-md"
+            trigger={
+              <View testID="inspector-open-menu" role="button" accessibilityLabel={t("actions.openIn")}
+                tooltip={<Hint text={t("actions.openIn")} />} class="h-7 w-8 items-center justify-center border-l border-card/35 hover:bg-card/10">
+                <Text class="text-sm text-primary-foreground">▾</Text>
+              </View>
+            }
+          >
+            <Each of={sources().filter((s) => s.enabled)}>
+              {(src) => {
+                const cap = () => launchCapability(src());
+                return (
+                  <MenuItem
+                    testID={`inspector-open-option-${src().id}`}
+                    class="flex-row items-center justify-between gap-2 rounded-lg px-3 py-2 hover:bg-accent focus:bg-accent"
+                    onSelect={() => void openItem(props.item.id, src().id, { surface: "main" })}
+                  >
+                    <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                      <SourceDot browser={src().browser} />
+                      <Text class="max-w-44 line-clamp-1 text-xs text-popover-foreground">
+                        {formatDistinctSourceLabel(src().id)}
+                      </Text>
+                    </View>
+                    <Text
+                      class="shrink-0 text-xs"
+                      classList={{
+                        "text-accent-foreground": cap() === "profile",
+                        "text-warning": cap() !== "profile",
+                      }}
+                    >
+                      {capabilityBadgeLabel(cap())}
+                    </Text>
+                  </MenuItem>
+                );
+              }}
+            </Each>
+            <MenuItem
+              testID="inspector-open-default-item"
+              class="mt-0.5 flex-row items-center gap-2 border-t border-border px-3 py-2 hover:bg-accent focus:bg-accent"
+              onSelect={() => void openItem(props.item.id, undefined, { surface: "main", mode: "default", confirmed: true })}
+            >
+              <Text class="text-xs text-muted-foreground">↗</Text>
+              <Text class="text-xs text-popover-foreground">{t("inspector.openDefaultBrowser")}</Text>
+            </MenuItem>
+          </Menu>
+        </View>
+        <View testID="inspector-copy-btn" role="button" class="h-10 items-center justify-center rounded-xl bg-secondary px-3 hover:bg-muted"
+          onPress={() => void copyLink(props.item.id, "url")}>
+          <Text class="text-xs font-semibold text-secondary-foreground">{t("actions.copyUrl")}</Text>
+        </View>
       </View>
     </View>
   );
@@ -135,15 +220,37 @@ export function Inspector() {
                 <Each of={item().occurrences}>
                   {(occ) => {
                     const folder = () => `/${occ().folderPath.join("/")}`;
-                    const label = () => formatSourceLabel(occ().sourceId);
+                    const label = () => formatDistinctSourceLabel(occ().sourceId);
+                    const src = () => sourceById(occ().sourceId);
+                    const cap = () => launchCapability(src());
+                    const isDefaultTarget = () =>
+                      item().occurrences.length > 1 &&
+                      preferredSourceId(item()) === occ().sourceId;
                     return (
-                      <View role="button" accessibilityLabel={`${t("inspector.open")} ${label()}`}
-                        tooltip={<Hint text={`${label()}  ${folder()}\n${occ().title}`} />}
-                        onPress={() => void openItem(item().id, occ().sourceId)}
-                        class="gap-1 rounded-lg px-1.5 py-1.5 hover:bg-accent">
+                      <View
+                        testID={`inspector-location-${occ().sourceId}`}
+                        role="button"
+                        accessibilityLabel={`${t("inspector.open")} ${label()}`}
+                        tooltip={<Hint text={`${label()} · ${capabilityBadgeLabel(cap())}  ${folder()}\n${occ().title}`} />}
+                        onPress={() => void openItem(item().id, occ().sourceId, { surface: "main" })}
+                        class="gap-1 rounded-lg px-1.5 py-1.5 hover:bg-accent"
+                        classList={{
+                          "bg-card/80": isDefaultTarget(),
+                        }}
+                      >
                         <View class="flex-row items-center gap-1.5">
-                          <If when={sourceById(occ().sourceId)}>{(s) => <SourceDot browser={s().browser} />}</If>
+                          <If when={src()}>{(s) => <SourceDot browser={s().browser} />}</If>
                           <Text class="max-w-36 shrink line-clamp-1 text-xs font-medium text-foreground">{label()}</Text>
+                          <If when={isDefaultTarget()}>
+                            <Text class="shrink-0 rounded bg-accent px-1 py-0.5 text-xs font-medium text-accent-foreground">
+                              {t("inspector.defaultTarget")}
+                            </Text>
+                          </If>
+                          <If when={cap() !== "profile"}>
+                            <Text class="shrink-0 text-xs text-warning">
+                              {capabilityBadgeLabel(cap())}
+                            </Text>
+                          </If>
                           <Text class="min-w-0 flex-1 line-clamp-1 text-right text-xs text-muted-foreground">{folder()}</Text>
                         </View>
                         <If when={occ().title !== item().title}>

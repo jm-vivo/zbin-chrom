@@ -1,7 +1,7 @@
 import { describe, expect, test } from "nsh/test";
 import { buildLibrary } from "./library";
 import { loadSampleLibraryFixture } from "../../tests/sample-fixture";
-import { createIndex, search } from "./search";
+import { createIndex, search, sourceMatchesTerms } from "./search";
 
 describe("search engine", () => {
   const demo = loadSampleLibraryFixture();
@@ -92,5 +92,15 @@ describe("search engine", () => {
         h.item.occurrences.some((o) => o.sourceId === "chrome:Default"),
       ).toBe(true);
     }
+  });
+
+  test("sourceMatchesTerms matches distinct profiles of the same browser by name, email, and profileDir", () => {
+    const work = demo.sources.find((s) => s.id === "chrome:Profile 1");
+    const personal = demo.sources.find((s) => s.id === "chrome:Default");
+    expect(sourceMatchesTerms("chrome:Profile 1", work, ["工作"])).toBe(true);
+    expect(sourceMatchesTerms("chrome:Default", personal, ["工作"])).toBe(false);
+    expect(sourceMatchesTerms("chrome:Default", personal, ["zbin.personal"])).toBe(true);
+    expect(sourceMatchesTerms("chrome:Profile 1", work, ["chrome", "profile 1"])).toBe(true);
+    expect(sourceMatchesTerms("chrome:Default", personal, ["chrome", "profile 1"])).toBe(false);
   });
 });

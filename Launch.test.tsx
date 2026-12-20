@@ -1,0 +1,676 @@
+import { describe, expect, open, test } from "nsh/test";
+import {
+  buildSampleImportFiles,
+  SAMPLE_IMPORTED_SOURCE_IDS,
+} from "./tests/sample-fixture";
+
+const FAKE_HOME = "/fake-home";
+const CHROME_ROOT = `${FAKE_HOME}/Library/Application Support/Google/Chrome`;
+
+const LOCAL_STATE_JSON = JSON.stringify({
+  profile: {
+    info_cache: {
+      Default: {
+        name: "个人",
+        user_name: "zbin.personal@gmail.com",
+        is_using_default_name: false,
+      },
+      "Profile 1": {
+        name: "工作",
+        user_name: "zbin@company.dev",
+        is_using_default_name: false,
+      },
+    },
+  },
+});
+
+const PROFILE_1_BOOKMARKS = JSON.stringify({
+  checksum: "work-1",
+  version: 1,
+  roots: {
+    bookmark_bar: {
+      id: "1",
+      name: "书签栏",
+      type: "folder",
+      date_added: "13430000000000000",
+      children: [
+        {
+          id: "10",
+          guid: "work-github-nsh",
+          name: "GitHub · longbridge/nsh",
+          type: "url",
+          url: "https://github.com/longbridge/nsh",
+          date_added: "13442000000000000",
+          date_last_used: "13442144400000000",
+        },
+        {
+          id: "11",
+          guid: "work-linear",
+          name: "Linear · Sprint 看板",
+          type: "url",
+          url: "https://linear.app/",
+          date_added: "13441000000000000",
+          date_last_used: "13442120000000000",
+        },
+      ],
+    },
+    other: { id: "2", name: "其他书签", type: "folder", children: [] },
+    synced: { id: "3", name: "移动设备书签", type: "folder", children: [] },
+  },
+});
+
+const DEFAULT_BOOKMARKS = JSON.stringify({
+  checksum: "personal-1",
+  version: 1,
+  roots: {
+    bookmark_bar: {
+      id: "1",
+      name: "书签栏",
+      type: "folder",
+      date_added: "13430000000000000",
+      children: [
+        {
+          id: "20",
+          guid: "personal-github-nsh",
+          name: "longbridge/nsh: Native Shell",
+          type: "url",
+          url: "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme",
+          date_added: "13441700000000000",
+          date_last_used: "13442010000000000",
+        },
+        {
+          id: "21",
+          guid: "personal-notion",
+          name: "Notion · 个人知识库",
+          type: "url",
+          url: "https://www.notion.so/",
+          date_added: "13440800000000000",
+          date_last_used: "13441950000000000",
+        },
+      ],
+    },
+    other: { id: "2", name: "其他书签", type: "folder", children: [] },
+    synced: { id: "3", name: "移动设备书签", type: "folder", children: [] },
+  },
+});
+
+interface LaunchSpy {
+  runs: Array<{ command: string; args: string[] }>;
+  defaultOpens: string[];
+  setRunImpl: (
+    impl: (
+      command: string,
+      args: string[],
+    ) => { code: number; stdout: string; stderr: string },
+  ) => void;
+  setDefaultImpl: (impl: (url: string) => { opened: boolean }) => void;
+}
+
+function createLocalChromeModules(options?: {
+  withLocalProfiles?: boolean;
+  platform?: "macos" | "linux";
+}): { modules: Record<string, Record<string, any>>; spy: LaunchSpy } {
+  const runs: Array<{ command: string; args: string[] }> = [];
+  const defaultOpens: string[] = [];
+  let runImpl = (_command: string, _args: string[]) => ({
+    code: 0,
+    stdout: "",
+    stderr: "",
+  });
+  let defaultImpl = (_url: string) => ({ opened: true });
+
+  const files = new Map<string, string>();
+  const dirs = new Map<string, string[]>();
+
+  if (options?.withLocalProfiles !== false) {
+    files.set(`${CHROME_ROOT}/Local State`, LOCAL_STATE_JSON);
+    files.set(`${CHROME_ROOT}/Profile 1/Bookmarks`, PROFILE_1_BOOKMARKS);
+    files.set(`${CHROME_ROOT}/Default/Bookmarks`, DEFAULT_BOOKMARKS);
+    dirs.set(CHROME_ROOT, ["Default", "Profile 1"]);
+  }
+
+  const modules: Record<string, Record<string, any>> = {
+    os: {
+      homedir: FAKE_HOME,
+    },
+    "fs/promises": {
+      exists: async (p: string) => files.has(p) || dirs.has(p),
+      readFile: async (p: string) => {
+        const content = files.get(p);
+        if (content === undefined) {
+          const err = new Error(`ENOENT: ${p}`) as Error & { code: string };
+          err.code = "ENOENT";
+          throw err;
+        }
+        return content;
+      },
+      readdir: async (p: string) => dirs.get(p) ?? [],
+      stat: async (p: string) => {
+        if (!files.has(p) && !dirs.has(p)) {
+          const err = new Error(`ENOENT: ${p}`) as Error & { code: string };
+          err.code = "ENOENT";
+          throw err;
+        }
+        return { mtimeMs: 1797673200000, size: files.get(p)?.length ?? 0 };
+      },
+      mkdir: async () => undefined,
+      writeFile: async () => undefined,
+      unlink: async () => undefined,
+    },
+    process: {
+      platform: options?.platform ?? "macos",
+      run: async (command: string, args: string[] = []) => {
+        runs.push({ command, args: [...args] });
+        return runImpl(command, args);
+      },
+      spawn: () => {
+        throw new Error("spawn disabled in test");
+      },
+    },
+    nsh: {
+      openUrl: async (url: string) => {
+        defaultOpens.push(url);
+        return defaultImpl(url);
+      },
+    },
+  };
+
+  return {
+    modules,
+    spy: {
+      runs,
+      defaultOpens,
+      setRunImpl: (fn) => {
+        runImpl = fn;
+      },
+      setDefaultImpl: (fn) => {
+        defaultImpl = fn;
+      },
+    },
+  };
+}
+
+const EXT_CHROME_WORK_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Profile 1"]!;
+const EXT_CHROME_PERSONAL_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Default"]!;
+
+describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
+  test("same-browser two local profiles open exact profile across Main Library, Inspector, and Quick Search with pre-Enter multi-source target visibility", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: true,
+      platform: "macos",
+    });
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules,
+    });
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // Multi-source bookmark row shows both source count AND pre-Enter actual launch target
+    expect(app.texts()).toContain("2 来源");
+    expect(app.texts().some((t) => t.includes("↵ Chrome·工作"))).toBe(true);
+
+    // Inspector clearly displays exact profile target and directory before opening
+    expect(app.texts()).toContain("打开 Chrome·工作");
+    expect(
+      app.texts().some((t) => t.includes("按配置打开：Chrome·工作（Profile 1）")),
+    ).toBe(true);
+
+    // 1. Main Library: filter to Chrome·工作 -> Enter opens Profile 1
+    await app.press("id:source-chip-chrome:Profile 1");
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => spy.runs.length === 1, { timeout: 5000 });
+    expect(spy.runs[0]).toEqual({
+      command: "open",
+      args: [
+        "-na",
+        "Google Chrome",
+        "--args",
+        "--profile-directory=Profile 1",
+        "https://github.com/longbridge/nsh",
+      ],
+    });
+    expect(spy.defaultOpens).toEqual([]);
+
+    // 2. Main Library: switch to Chrome·个人 -> pre-Enter target updates -> Enter opens Default
+    await app.press("id:source-chip-chrome:Default");
+    expect(app.texts()).toContain("打开 Chrome·个人");
+    expect(
+      app.texts().some((t) => t.includes("按配置打开：Chrome·个人（Default）")),
+    ).toBe(true);
+    expect(app.texts().some((t) => t.includes("↵ Chrome·个人"))).toBe(true);
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => spy.runs.length === 2, { timeout: 5000 });
+    expect(spy.runs[1]).toEqual({
+      command: "open",
+      args: [
+        "-na",
+        "Google Chrome",
+        "--args",
+        "--profile-directory=Default",
+        "https://github.com/longbridge/nsh",
+      ],
+    });
+
+    // 3. Inspector: clicking specific profile locations opens each profile directly
+    await app.press("id:source-chip-all");
+    await app.press("id:inspector-location-chrome:Profile 1");
+    await app.waitUntil(() => spy.runs.length === 3, { timeout: 5000 });
+    expect(spy.runs[2]?.args).toContain("--profile-directory=Profile 1");
+
+    await app.press("id:inspector-location-chrome:Default");
+    await app.waitUntil(() => spy.runs.length === 4, { timeout: 5000 });
+    expect(spy.runs[3]?.args).toContain("--profile-directory=Default");
+
+    // 4. Quick Search: shows pre-Enter target & multi-source switcher before pressing Enter
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:quick-target-bar")).toBe(true);
+    expect(
+      app.texts().some((t) => t.includes("回车打开：Chrome·工作（Profile 1）")),
+    ).toBe(true);
+    expect(app.shows("id:quick-source-choice-chrome:Profile 1")).toBe(true);
+    expect(app.shows("id:quick-source-choice-chrome:Default")).toBe(true);
+
+    // Switch target to Chrome·个人 right before Enter
+    await app.press("id:quick-source-choice-chrome:Default");
+    expect(
+      app.texts().some((t) => t.includes("回车打开：Chrome·个人（Default）")),
+    ).toBe(true);
+
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => spy.runs.length === 5, { timeout: 5000 });
+    expect(spy.runs[4]).toEqual({
+      command: "open",
+      args: [
+        "-na",
+        "Google Chrome",
+        "--args",
+        "--profile-directory=Default",
+        "https://github.com/longbridge/nsh",
+      ],
+    });
+    expect(spy.defaultOpens).toEqual([]);
+
+    // 5. Quick Search `in:` filter automatically aligns pre-Enter target with matching Chrome profile
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    await app.type("id:quick-search-panel", "in:个人 nsh");
+    await app.waitUntil(
+      () =>
+        app.texts().some((t) => t.includes("回车打开：Chrome·个人（Default）")),
+      { timeout: 5000 },
+    );
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => spy.runs.length === 6, { timeout: 5000 });
+    expect(spy.runs[5]?.args).toContain("--profile-directory=Default");
+
+    // 6. Quick Search Tab switches multi-source target before Enter
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    expect(
+      app.texts().some((t) => t.includes("回车打开：Chrome·工作（Profile 1）")),
+    ).toBe(true);
+    await app.keyboard.press("tab");
+    expect(
+      app.texts().some((t) => t.includes("回车打开：Chrome·个人（Default）")),
+    ).toBe(true);
+    await app.keyboard.press("escape");
+  });
+
+  test("confirmation dialog offers targetable local profiles when available alongside imported sources", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: true,
+      platform: "macos",
+    });
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules,
+    });
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // Import an HTML file (origin: "imported", capability: "browser") alongside local Chrome profiles
+    const sampleHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><A HREF="https://docs.python.org/3/" ADD_DATE="1797604200">Python 官方文档</A>
+</DL><p>`;
+    app.onPick(() => [
+      {
+        name: "work_export.html",
+        type: "text/html",
+        data: new TextEncoder().encode(sampleHtml),
+      },
+    ]);
+    await app.press("id:nav-sources-page");
+    await app.press("id:sources-pick-file-btn");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Python 官方文档")),
+      { timeout: 5000 },
+    );
+
+    await app.press("Python 官方文档");
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    expect(app.shows("id:launch-local-alternatives")).toBe(true);
+    expect(app.shows("id:launch-choose-profile-chrome:Profile 1")).toBe(true);
+    expect(app.shows("id:launch-choose-profile-chrome:Default")).toBe(true);
+    expect(spy.runs).toEqual([]);
+
+    // Choosing a reliable local Chrome profile launches that exact profile directory
+    await app.press("id:launch-choose-profile-chrome:Profile 1");
+    await app.waitUntil(() => spy.runs.length === 1, { timeout: 5000 });
+    expect(spy.runs[0]).toEqual({
+      command: "open",
+      args: [
+        "-na",
+        "Google Chrome",
+        "--args",
+        "--profile-directory=Profile 1",
+        "https://docs.python.org/3/",
+      ],
+    });
+    expect(spy.defaultOpens).toEqual([]);
+  });
+
+  test("non-targetable imported/extension sources never promise account or silently fall back, and offer choose/cancel/copy before launching", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: false,
+      platform: "macos",
+    });
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules,
+    });
+
+    await app.waitUntil(() => app.shows("id:pick-import-btn"), {
+      timeout: 5000,
+    });
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"), {
+      timeout: 5000,
+    });
+
+    // Two Chrome imported profiles exist; select Chrome·工作 & check Inspector never promises account
+    await app.press(`id:source-chip-${EXT_CHROME_WORK_ID}`);
+    await app.press("GitHub · longbridge/nsh");
+    expect(app.texts()).toContain("打开 Chrome");
+    expect(app.texts()).not.toContain("打开 Chrome·工作");
+    expect(
+      app.texts().some((t) => t.includes("仅能打开 Chrome，无法定位")),
+    ).toBe(true);
+
+    // Press Open -> shows confirmation dialog BEFORE spawning anything
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    expect(spy.runs).toEqual([]);
+    expect(spy.defaultOpens).toEqual([]);
+    expect(app.texts()).toContain("无法定位到指定账号");
+    expect(app.shows("id:launch-browser-only-btn")).toBe(true);
+    expect(app.shows("id:launch-copy-btn")).toBe(true);
+    expect(app.shows("id:launch-cancel-btn")).toBe(true);
+
+    // Copy URL inside confirm dialog -> copies URL without launching
+    await app.press("id:launch-copy-btn");
+    expect(app.clipboard()).toBe("https://github.com/longbridge/nsh");
+    expect(app.shows("id:launch-copied-badge")).toBe(true);
+    expect(spy.runs).toEqual([]);
+
+    // Cancel -> dismisses dialog cleanly without launching or writing recent opened
+    await app.press("id:launch-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
+      timeout: 5000,
+    });
+    expect(spy.runs).toEqual([]);
+    expect(spy.defaultOpens).toEqual([]);
+
+    // Switch to Chrome·个人 (2nd Chrome profile), open from Quick Search -> confirms before launching
+    await app.press(`id:source-chip-${EXT_CHROME_PERSONAL_ID}`);
+    expect(app.texts()).toContain("打开 Chrome");
+    expect(app.texts()).not.toContain("打开 Chrome·个人");
+
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("仅 Chrome"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("回车前确认"))).toBe(true);
+
+    // Confirm browser-only launch in Quick Search
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    expect(spy.runs).toEqual([]);
+    await app.press("id:launch-browser-only-btn");
+    await app.waitUntil(() => spy.runs.length === 1, { timeout: 5000 });
+    expect(spy.runs[0]?.command).toBe("open");
+    expect(spy.runs[0]?.args[0]).toBe("-a");
+    expect(spy.runs[0]?.args[1]).toBe("Google Chrome");
+    expect(spy.runs[0]?.args).not.toContain("--profile-directory=Profile 1");
+    expect(spy.defaultOpens).toEqual([]);
+  });
+
+  test("forced launch failure shows no success toast, adds no recent-opened entry, and supports immediate copy and retry", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: true,
+      platform: "macos",
+    });
+
+    // Force failure on launch command
+    spy.setRunImpl(() => ({
+      code: 1,
+      stdout: "",
+      stderr: "Unable to find application named 'Google Chrome'",
+    }));
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules,
+    });
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // Trigger launch -> fails
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+
+    // No success toast, no silent fallback to default browser, error detail shown
+    expect(app.shows("id:toast-banner")).toBe(false);
+    expect(spy.defaultOpens).toEqual([]);
+    expect(app.texts()).toContain("打开失败");
+    expect(app.shows("id:launch-error-detail")).toBe(true);
+    expect(
+      app
+        .texts()
+        .some((t) => t.includes("Unable to find application named 'Google Chrome'")),
+    ).toBe(true);
+
+    // Immediate Copy URL works right from the failure dialog
+    await app.press("id:launch-copy-btn");
+    expect(app.clipboard()).toBe("https://github.com/longbridge/nsh");
+    expect(app.shows("id:launch-copied-badge")).toBe(true);
+
+    // Close dialog and check Quick Search -> NO "最近打开" group was added!
+    await app.press("id:launch-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
+      timeout: 5000,
+    });
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts()).not.toContain("最近打开");
+    expect(app.texts()).toContain("常用书签");
+
+    // Force failure inside Quick Search -> Quick Search stays open with failure dialog, then Retry succeeds
+    await app.keyboard.press("enter");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    expect(app.texts()).toContain("打开失败");
+
+    // Flip launch command to succeed and click immediate Retry
+    spy.setRunImpl(() => ({ code: 0, stdout: "", stderr: "" }));
+    await app.press("id:launch-retry-btn");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
+      timeout: 5000,
+    });
+
+    // Now Quick Search shows "最近打开" because the retry genuinely succeeded!
+    await app.press("id:open-quick-search-btn");
+    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts()).toContain("最近打开");
+    expect(spy.defaultOpens).toEqual([]);
+  });
+
+  test("unsupported OS never silently switches to default browser and English dialog copy contains no Chinese or untranslated keys", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: false,
+      platform: "linux",
+    });
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "linux",
+      locale: "en-US",
+      modules,
+    });
+
+    await app.waitUntil(() => app.shows("id:pick-import-btn"), {
+      timeout: 5000,
+    });
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"), {
+      timeout: 5000,
+    });
+
+    // Trigger launch on Linux -> must NOT call openUrl silently
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    expect(spy.defaultOpens).toEqual([]);
+    expect(spy.runs).toEqual([]);
+    expect(app.shows("id:launch-default-browser-btn")).toBe(true);
+
+    // Check English dialog copy has no Chinese characters or untranslated placeholders
+    const dialogTexts = app.texts();
+    expect(dialogTexts).toContain("Profile Targeting Unavailable");
+    expect(dialogTexts).toContain("Open in Default Browser");
+    for (const txt of dialogTexts) {
+      expect(txt).not.toMatch(/%\{/);
+    }
+
+    // Explicit opt-in to default browser invokes openUrl
+    await app.press("id:launch-default-browser-btn");
+    await app.waitUntil(() => spy.defaultOpens.length === 1, { timeout: 5000 });
+    expect(spy.defaultOpens[0]).toMatch(/^https:\/\//);
+
+    // Forced default-browser failure in English shows honest failure dialog with no Chinese text
+    spy.setDefaultImpl(() => ({ opened: false }));
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-default-browser-btn"), {
+      timeout: 5000,
+    });
+    await app.press("id:launch-default-browser-btn");
+    await app.waitUntil(() => app.shows("id:launch-retry-btn"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:toast-banner")).toBe(false);
+    expect(app.texts()).toContain("Failed to Open");
+    expect(app.texts()).toContain("Retry");
+    expect(app.texts()).toContain("Copy URL");
+    for (const txt of app.texts()) {
+      expect(txt).not.toMatch(/%\{/);
+    }
+
+    // Escape dismisses launch dialog cleanly
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
+      timeout: 5000,
+    });
+  });
+
+  test("LaunchDialog stays within viewport bounds at minimum width (860x520) and supports explicit default browser from Inspector menu", async () => {
+    const { modules, spy } = createLocalChromeModules({
+      withLocalProfiles: true,
+      platform: "macos",
+    });
+
+    spy.setRunImpl(() => ({ code: 1, stdout: "", stderr: "launch blocked" }));
+
+    const app = await open("./App.tsx", {
+      width: 860,
+      height: 520,
+      platform: "macos",
+      locale: "zh-CN",
+      modules,
+    });
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // Trigger failure dialog and check bounds at 860x520
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
+    for (const id of [
+      "launch-dialog",
+      "launch-retry-btn",
+      "launch-copy-btn",
+      "launch-cancel-btn",
+    ]) {
+      const box = app.layout(`id:${id}`)!;
+      expect([
+        id,
+        box.clipped,
+        box.x >= 0 && box.x + box.width <= 860,
+        box.y >= 0 && box.y + box.height <= 520,
+      ]).toEqual([id, false, true, true]);
+    }
+    await app.press("id:launch-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
+      timeout: 5000,
+    });
+
+    // Explicit opt-in via Inspector dropdown -> System Default Browser invokes openUrl
+    await app.press("id:inspector-open-menu");
+    await app.waitUntil(() => app.shows("id:inspector-open-default-item"), {
+      timeout: 5000,
+    });
+    await app.press("id:inspector-open-default-item");
+    await app.waitUntil(() => spy.defaultOpens.length === 1, { timeout: 5000 });
+    expect(spy.defaultOpens[0]).toBe("https://github.com/longbridge/nsh");
+  });
+});

@@ -152,6 +152,36 @@ function matchesSite(hostLower: string, site: string): boolean {
   return hostLower === site || hostLower.endsWith(`.${site}`);
 }
 
+export function sourceSearchTokens(
+  sourceId: string,
+  src: Source | undefined,
+): string[] {
+  const tokens = new Set<string>([sourceId.toLowerCase()]);
+  if (src) {
+    const meta = getBrowserMeta(src.browser);
+    tokens.add(src.browser.toLowerCase());
+    tokens.add(meta.shortLabel.toLowerCase());
+    tokens.add(meta.label.toLowerCase());
+    tokens.add(src.name.toLowerCase());
+    tokens.add(src.profileDir.toLowerCase());
+    tokens.add(`${meta.shortLabel}·${src.name}`.toLowerCase());
+    if (src.account) tokens.add(src.account.toLowerCase());
+    if (src.gaiaName) tokens.add(src.gaiaName.toLowerCase());
+    if (src.channel) tokens.add(src.channel.toLowerCase());
+  }
+  return Array.from(tokens);
+}
+
+export function sourceMatchesTerms(
+  sourceId: string,
+  src: Source | undefined,
+  terms: readonly string[],
+): boolean {
+  if (terms.length === 0) return true;
+  const tokens = sourceSearchTokens(sourceId, src);
+  return terms.every((term) => tokens.some((label) => label.includes(term)));
+}
+
 export function createIndex(
   items: readonly LibraryItem[],
   sources: readonly Source[],
@@ -181,18 +211,11 @@ export function createIndex(
         if (seg) foldersSet.add(seg.toLowerCase());
       }
 
-      sourceLabelsSet.add(occ.sourceId.toLowerCase());
-      const src = sourceMap.get(occ.sourceId);
-      if (src) {
-        const meta = getBrowserMeta(src.browser);
-        sourceLabelsSet.add(src.browser.toLowerCase());
-        sourceLabelsSet.add(meta.shortLabel.toLowerCase());
-        sourceLabelsSet.add(meta.label.toLowerCase());
-        sourceLabelsSet.add(src.name.toLowerCase());
-        sourceLabelsSet.add(src.profileDir.toLowerCase());
-        sourceLabelsSet.add(`${meta.shortLabel}·${src.name}`.toLowerCase());
-        if (src.account) sourceLabelsSet.add(src.account.toLowerCase());
-        if (src.gaiaName) sourceLabelsSet.add(src.gaiaName.toLowerCase());
+      for (const token of sourceSearchTokens(
+        occ.sourceId,
+        sourceMap.get(occ.sourceId),
+      )) {
+        sourceLabelsSet.add(token);
       }
     }
 

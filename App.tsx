@@ -6,7 +6,9 @@ import { QuickSearch } from "./src/pages/QuickSearch";
 import {
   activePage,
   cancelAiOrganize,
+  dismissLaunchDialog,
   ensureBridgeStarted,
+  launchDialog,
   mainOpen,
   moveSelection,
   openItem,
@@ -51,9 +53,11 @@ function AppRoot() {
 
     // In-app keyboard bindings
     const unbindSearch = keymap.bind("mod+k", () => {
+      if (launchDialog()) return;
       requestSearchFocus();
     });
-    const inLibrary = () => mainOpen() && !quickOpen() && activePage() === "library";
+    const inLibrary = () =>
+      mainOpen() && !quickOpen() && activePage() === "library" && !launchDialog();
     const unbindNav = keymap.bind(
       {
         down: () => { if (inLibrary()) moveSelection(1); },
@@ -61,7 +65,7 @@ function AppRoot() {
         enter: () => {
           if (!inLibrary()) return;
           const cur = selectedItem();
-          if (cur) void openItem(cur.id);
+          if (cur) void openItem(cur.id, undefined, { surface: "main" });
         },
         "mod+d": () => {
           if (!inLibrary()) return;
@@ -141,6 +145,19 @@ function AppRoot() {
     cleanup(() => clearInterval(timer));
   });
 
+  // Only intercept Escape while a launch dialog is open so normal Escape flows stay intact.
+  effect(() => {
+    if (!launchDialog()) return;
+    const unbindEscape = keymap.bind(
+      "escape",
+      () => {
+        dismissLaunchDialog();
+      },
+      { when: "always", overFocused: true },
+    );
+    cleanup(() => unbindEscape());
+  });
+
   return (
     <>
       <Window
@@ -163,8 +180,8 @@ function AppRoot() {
         kind="panel"
         title={t("actions.quickSearch")}
         level="floating"
-        closeOnBlur
-        closeOnEscape
+        closeOnBlur={launchDialog()?.surface !== "quick"}
+        closeOnEscape={launchDialog()?.surface !== "quick"}
         defaultSize={{ width: 640, height: 420 }}
         defaultPosition="center"
         open={quickOpen()}

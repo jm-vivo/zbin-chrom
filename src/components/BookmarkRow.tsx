@@ -1,8 +1,9 @@
 import { computed, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
+import { planLaunch } from "../core/launcher";
 import type { HighlightRange, SearchHit } from "../core/types";
 import {
-  formatSourceLabel, openItem, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
+  formatDistinctSourceLabel, openItem, preferredSourceId, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
@@ -15,9 +16,27 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
   const item = () => props.hit().item;
   const isSelected = () => selectedItem()?.id === item().id;
   const sourceIds = computed(() => Array.from(new Set(item().occurrences.map((o) => o.sourceId))));
+  const targetSourceId = computed(() => preferredSourceId(item()));
+  const targetSource = computed(() => {
+    const id = targetSourceId();
+    return id ? sourceById(id) : undefined;
+  });
+  const targetPlan = computed(() => planLaunch(targetSource(), item().url));
   const sourceSummary = () => sourceIds().length > 1
     ? t("rail.sourceCount", { count: sourceIds().length })
-    : formatSourceLabel(sourceIds()[0] ?? "");
+    : formatDistinctSourceLabel(sourceIds()[0] ?? "");
+  const multiSourceTargetLabel = () => {
+    const sid = targetSourceId();
+    const p = targetPlan();
+    if (!sid) return t("actions.openDefault");
+    if (p.capability === "profile") return formatDistinctSourceLabel(sid);
+    if (p.capability === "browser") {
+      return t("quick.browserOnlyTarget", {
+        browser: p.browserLabel ?? formatDistinctSourceLabel(sid),
+      });
+    }
+    return t("quick.confirmTarget");
+  };
   const displayUrl = () => compactUrl(item().url);
   const urlRanges = computed(() => {
     const offset = item().url.indexOf(displayUrl());
@@ -33,7 +52,7 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
         tooltip={<Hint text={item().title} />}
         onPress={(e) => {
           setSelectedId(item().id);
-          if (e.clickCount >= 2) void openItem(item().id);
+          if (e.clickCount >= 2) void openItem(item().id, undefined, { surface: "main" });
         }}
         class="flex-1 flex-row items-center gap-2.5 rounded-xl border pr-3 pl-4 transition-colors"
         classList={{
@@ -83,15 +102,29 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
             </If>
           </View>
         </View>
-        <View class="max-w-32 flex-row items-center gap-1"
-          tooltip={<Hint text={sourceIds().map(formatSourceLabel).join(" · ")} />}>
-          <Each of={sourceIds().slice(0, 3)}>
-            {(id) => <If when={sourceById(id())}>{(s) => <SourceDot browser={s().browser} />}</If>}
-          </Each>
-          <Text class="ml-0.5 shrink line-clamp-1 text-xs" classList={{
-            "font-semibold text-primary": isSelected(),
-            "text-muted-foreground": !isSelected(),
-          }}>{sourceSummary()}</Text>
+        <View class="max-w-36 items-end gap-0.5"
+          tooltip={<Hint text={sourceIds().map(formatDistinctSourceLabel).join(" · ")} />}>
+          <View class="flex-row items-center gap-1">
+            <Each of={sourceIds().slice(0, 3)}>
+              {(id) => <If when={sourceById(id())}>{(s) => <SourceDot browser={s().browser} />}</If>}
+            </Each>
+            <Text class="ml-0.5 shrink line-clamp-1 text-xs" classList={{
+              "font-semibold text-primary": isSelected(),
+              "text-muted-foreground": !isSelected(),
+            }}>{sourceSummary()}</Text>
+          </View>
+          <If when={sourceIds().length > 1}>
+            <Text
+              testID={`bookmark-row-target-${item().id}`}
+              class="line-clamp-1 text-xs"
+              classList={{
+                "text-warning": targetPlan().capability !== "profile",
+                "text-muted-foreground": targetPlan().capability === "profile",
+              }}
+            >
+              ↵ {multiSourceTargetLabel()}
+            </Text>
+          </If>
         </View>
       </View>
     </View>

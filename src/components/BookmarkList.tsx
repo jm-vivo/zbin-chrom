@@ -114,7 +114,7 @@ export function BookmarkList() {
         onChange={setQuery}
         onSubmit={() => {
           const first = selectedItem();
-          if (first) void openItem(first.id);
+          if (first) void openItem(first.id, undefined, { surface: "main" });
         }}
       />
       <SourceBar />

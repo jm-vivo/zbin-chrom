@@ -3,6 +3,7 @@ import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
 import { getBrowserMeta } from "../core/browsers";
+import { launchCapability } from "../core/launcher";
 import type { SourceOrigin } from "../core/types";
 import {
   bridgePort,
@@ -37,6 +38,14 @@ function originBadgeVariant(
   if (origin === "extension") return "accent";
   if (origin === "imported") return "warning";
   return "default";
+}
+
+function launchCapabilityBadgeLabel(
+  cap: ReturnType<typeof launchCapability>,
+): string {
+  if (cap === "profile") return t("sources.capProfile");
+  if (cap === "browser") return t("sources.capBrowser");
+  return t("sources.capDefault");
 }
 
 export function SourcesPage() {
@@ -265,6 +274,10 @@ export function SourcesPage() {
                                 <Badge
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
+                                />
+                                <Badge
+                                  label={launchCapabilityBadgeLabel(launchCapability(src()))}
+                                  variant={launchCapability(src()) === "profile" ? "accent" : "warning"}
                                 />
                               </View>
                               <Text class="line-clamp-1 text-xs text-muted-foreground">
