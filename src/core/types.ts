@@ -10,10 +10,20 @@ export type HealthState = "ok" | "dead" | "redirect";
 
 export type SourceOrigin = "local" | "extension" | "imported";
 
+export type SourceIdentityKind =
+  | "profile"
+  | "account_id"
+  | "account_email"
+  | "legacy_label";
+
 export interface Source {
   id: string;
   browser: BrowserKind;
   profileDir: string;
+  profileId?: string;
+  accountId?: string;
+  identityKind?: SourceIdentityKind;
+  migratedFrom?: string[];
   name: string;
   account?: string;
   gaiaName?: string;

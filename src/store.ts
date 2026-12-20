@@ -10,9 +10,11 @@ import {
   readInjectedSignature,
   removeImportedSource,
   removeInjectedAccount,
+  resolveLegacyMigrationReview,
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
+  type LegacyMigrationReview,
 } from "./core/account-bridge";
 import {
   applyAiOrganizePlan,
@@ -145,6 +147,7 @@ const _normalizeOptions = signal<NormalizeOptions>({
 const _searchFocusTick = signal<number>(0);
 const _bridgeStatus = signal<"stopped" | "running">("stopped");
 const _extensionDir = signal<string | null>(null);
+const _pendingMigrations = signal<LegacyMigrationReview[]>([]);
 const _isDragOver = signal<boolean>(false);
 const _organizeOptions = signal<OrganizeOptions>({
   ...DEFAULT_ORGANIZE_OPTIONS,
@@ -195,6 +198,10 @@ export function bridgePort(): number {
 
 export function extensionDir(): string | null {
   return _extensionDir();
+}
+
+export function pendingMigrations(): LegacyMigrationReview[] {
+  return _pendingMigrations();
 }
 
 export function isDragOver(): boolean {
@@ -1000,10 +1007,21 @@ export async function syncAll(options?: {
       }
     }
 
-    const injectedSources: Source[] = injected.sources.map((s) => ({
-      ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
-    }));
+    const injectedSources: Source[] = injected.sources.map((s) => {
+      let enabled = prevEnabled.get(s.id);
+      if (enabled === undefined && s.migratedFrom) {
+        for (const oldId of s.migratedFrom) {
+          if (prevEnabled.has(oldId)) {
+            enabled = prevEnabled.get(oldId);
+            break;
+          }
+        }
+      }
+      return {
+        ...s,
+        enabled: enabled ?? true,
+      };
+    });
     const importedSources: Source[] = imported.sources.map((s) => ({
       ...s,
       enabled: prevEnabled.get(s.id) ?? true,
@@ -1031,6 +1049,7 @@ export async function syncAll(options?: {
       if (!sourceFilter()) setSourceFilter(null);
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
+      _pendingMigrations.set(injected.pendingMigrations);
       _lastSyncedAt.set(now);
       _syncStatus.set("ready");
     });
@@ -1341,9 +1360,46 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
   batch(() => {
     _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
     _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
+    _pendingMigrations.update((prev) =>
+      prev
+        .filter((r) => r.targetSourceId !== sourceId)
+        .map((r) => ({
+          ...r,
+          candidates: r.candidates.filter((c) => c.sourceId !== sourceId),
+        }))
+        .filter((r) => r.candidates.length > 0),
+    );
     if (_sourceFilter() === sourceId) setSourceFilter(null);
   });
   showToast(t("toast.removed", { source: src.account ?? src.name }));
+}
+
+/**
+ * Resolves an ambiguous legacy snapshot match after explicit user review.
+ */
+export async function resolveLegacyMigration(
+  reviewId: string,
+  legacySourceId: string,
+  action: "claim" | "keep_separate",
+): Promise<boolean> {
+  const res = await resolveLegacyMigrationReview({
+    reviewId,
+    legacySourceId,
+    action,
+  });
+  if (!res.ok) {
+    showToast(t("toast.migrationFailed"));
+    return false;
+  }
+
+  _lastInjectedSignature = await readInjectedSignature();
+  await syncAll({ silent: true });
+  showToast(
+    action === "claim"
+      ? t("toast.migrationClaimed")
+      : t("toast.migrationKeptSeparate"),
+  );
+  return true;
 }
 
 // Use the selected profile for library actions. Quick Search stays global.

@@ -2,8 +2,12 @@ import { Scroll, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
+import {
+  formatShortProfileId,
+  type LegacyMatchReason,
+} from "../core/account-bridge";
 import { getBrowserMeta } from "../core/browsers";
-import type { SourceOrigin } from "../core/types";
+import type { Source, SourceOrigin } from "../core/types";
 import {
   bridgePort,
   bridgeStatus,
@@ -11,9 +15,11 @@ import {
   discoveryErrors,
   extensionDir,
   openSystemPrivacySettings,
+  pendingMigrations,
   pickAndImportFiles,
   prepareExtensionInstall,
   removeSavedSource,
+  resolveLegacyMigration,
   setActivePage,
   sources,
   syncAll,
@@ -37,6 +43,36 @@ function originBadgeVariant(
   if (origin === "extension") return "accent";
   if (origin === "imported") return "warning";
   return "default";
+}
+
+function migrationReasonText(reason: LegacyMatchReason): string {
+  switch (reason) {
+    case "multiple_account_id":
+      return t("sources.migrationReasonMultipleId");
+    case "multiple_account_email":
+      return t("sources.migrationReasonMultipleEmail");
+    case "account_id_conflict":
+      return t("sources.migrationReasonAccountConflict");
+    case "existing_profile_account_match":
+      return t("sources.migrationReasonExistingProfile");
+    case "legacy_label_ambiguous":
+    default:
+      return t("sources.migrationReasonLegacyLabel");
+  }
+}
+
+function sourceSubtitle(src: Source): string {
+  if (src.origin === "extension") {
+    const shortId = formatShortProfileId(src.profileId);
+    if (shortId) {
+      const idTag = t("sources.profileIdTag", { id: shortId });
+      return src.account ? `${src.account} · ${idTag}` : `${t("sources.noEmail")} · ${idTag}`;
+    }
+    return src.account
+      ? `${src.account} · ${t("sources.legacyHint")}`
+      : `${src.profileDir} · ${t("sources.legacyHint")}`;
+  }
+  return src.account ? `${src.account} | ${src.profileDir}` : src.profileDir;
 }
 
 export function SourcesPage() {
@@ -206,6 +242,118 @@ export function SourcesPage() {
           </View>
         </If>
 
+        {/* Pending legacy snapshot migration review (only shown when ambiguous matches exist) */}
+        <If when={pendingMigrations().length > 0}>
+          <View
+            testID="legacy-migration-panel"
+            class="gap-3 rounded-(--radius) border border-warning/50 bg-card p-4"
+          >
+            <View class="gap-1">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="text-xs font-semibold text-foreground">
+                  {t("sources.migrationHeading", { count: pendingMigrations().length })}
+                </Text>
+                <Badge label={t("sources.migrationBadge")} variant="warning" />
+              </View>
+              <Text class="text-xs leading-5 text-muted-foreground">
+                {t("sources.migrationDesc")}
+              </Text>
+            </View>
+
+            <View class="gap-2.5">
+              <Each of={pendingMigrations()}>
+                {(review) => {
+                  const meta = () => getBrowserMeta(review().browser);
+                  const shortId = () => formatShortProfileId(review().targetProfileId);
+                  return (
+                    <View
+                      testID={`migration-review-${review().id}`}
+                      class="gap-2.5 rounded-(--radius) border border-border bg-background p-3"
+                    >
+                      <View class="flex-row flex-wrap items-center justify-between gap-2">
+                        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                          <SourceDot browser={review().browser} size="sm" />
+                          <Text class="text-xs font-semibold text-foreground">
+                            {meta().label} · {review().targetProfileName}
+                          </Text>
+                          <If when={shortId().length > 0}>
+                            <Badge
+                              label={t("sources.profileIdTag", { id: shortId() })}
+                              variant="accent"
+                            />
+                          </If>
+                        </View>
+                        <Text class="font-mono text-xs text-muted-foreground">
+                          {t("status.total", { count: review().targetBookmarkCount })}
+                        </Text>
+                      </View>
+
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {migrationReasonText(review().reason)}
+                      </Text>
+
+                      <View class="gap-2">
+                        <Each of={review().candidates}>
+                          {(cand) => (
+                            <View
+                              testID={`migration-candidate-${cand().storageKey}`}
+                              class="gap-2 rounded-(--radius) border border-border bg-card p-2.5"
+                            >
+                              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="text-xs font-medium text-foreground">
+                                    {t("sources.migrationCandidate", { name: cand().profileName })}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {cand().accountEmail
+                                      ? `${cand().accountEmail} · ${t("sources.migrationBackupSaved")}`
+                                      : t("sources.migrationBackupSaved")}
+                                  </Text>
+                                </View>
+                                <Text class="font-mono text-xs text-muted-foreground">
+                                  {t("status.total", { count: cand().bookmarkCount })}
+                                </Text>
+                              </View>
+                              <View class="flex-row flex-wrap items-center gap-2">
+                                <Button
+                                  testID={`migration-claim-${review().id}-${cand().storageKey}`}
+                                  size="sm"
+                                  variant="primary"
+                                  label={t("sources.migrationClaim")}
+                                  onPress={() => {
+                                    void resolveLegacyMigration(
+                                      review().id,
+                                      cand().sourceId,
+                                      "claim",
+                                    );
+                                  }}
+                                />
+                                <Button
+                                  testID={`migration-keep-${review().id}-${cand().storageKey}`}
+                                  size="sm"
+                                  variant="secondary"
+                                  label={t("sources.migrationKeep")}
+                                  onPress={() => {
+                                    void resolveLegacyMigration(
+                                      review().id,
+                                      cand().sourceId,
+                                      "keep_separate",
+                                    );
+                                  }}
+                                />
+                              </View>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
+
         {/* Connected sources list */}
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between">
@@ -266,11 +414,15 @@ export function SourcesPage() {
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
                                 />
+                                <If when={src().origin === "extension" && !src().profileId}>
+                                  <Badge
+                                    label={t("sources.legacySnapshot")}
+                                    variant="warning"
+                                  />
+                                </If>
                               </View>
                               <Text class="line-clamp-1 text-xs text-muted-foreground">
-                                {src().account
-                                  ? `${src().account} | ${src().profileDir}`
-                                  : src().profileDir}
+                                {sourceSubtitle(src())}
                               </Text>
                             </View>
                           </View>
