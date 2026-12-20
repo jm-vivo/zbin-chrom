@@ -2,8 +2,14 @@ import { fnv1aHex } from "./hash";
 import { cleanBookmarkTitle } from "./organizer";
 import type { LibraryItem, UserData, UserItemMeta } from "./types";
 
-export type AiProviderChoice = "auto" | "openai" | "google";
-export type ResolvedAiProvider = "openai" | "google";
+/** `"auto"` or any configured `AiProviderInstance.id` (or legacy `"openai"` / `"google"`). */
+export type AiProviderChoice = "auto" | (string & {});
+export type ResolvedAiProvider =
+  | "openai"
+  | "codex"
+  | "claude"
+  | "google"
+  | "openai-compatible";
 export type AiOrganizeScope = "all" | "inbox" | "filtered";
 
 export interface AiProviderProbe {
@@ -55,6 +61,10 @@ export interface AiOrganizeDiffItem {
 
 export interface AiOrganizePlan {
   providerUsed: ResolvedAiProvider;
+  /** ID of the specific provider instance that ran this plan (e.g. `codex`, `google-2`). */
+  providerInstanceId?: string;
+  /** User-facing display label of the provider instance (e.g. `Codex`, `google one-jm`). */
+  providerDisplayName?: string;
   instruction: string;
   items: AiOrganizeDiffItem[];
   deadCanonicalUrls: string[];
@@ -432,6 +442,8 @@ export function isSiteMetaDead(meta: SiteMeta | undefined): boolean {
  */
 export function buildAiOrganizePlan(params: {
   providerUsed: ResolvedAiProvider;
+  providerInstanceId?: string;
+  providerDisplayName?: string;
   instruction: string;
   items: readonly LibraryItem[];
   suggestions: readonly AiItemSuggestion[];
@@ -526,6 +538,12 @@ export function buildAiOrganizePlan(params: {
 
   return {
     providerUsed: params.providerUsed,
+    ...(params.providerInstanceId
+      ? { providerInstanceId: params.providerInstanceId }
+      : {}),
+    ...(params.providerDisplayName
+      ? { providerDisplayName: params.providerDisplayName }
+      : {}),
     instruction: params.instruction,
     items: diffItems,
     deadCanonicalUrls: Array.from(deadSet),

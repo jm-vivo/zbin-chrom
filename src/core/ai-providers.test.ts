@@ -1,0 +1,139 @@
+import { describe, expect, test } from "nsh/test";
+import {
+  buildLoginCommand,
+  createDefaultProviderInstances,
+  createProviderInstance,
+  formatCheckedAgo,
+  formatProviderRowSubtitle,
+  maskIdentity,
+  normalizeSemver,
+  resolveExecutionOrder,
+  sanitizeProviderInstances,
+  type AiProviderProbeStatus,
+} from "./ai-providers";
+
+describe("ai-providers core registry", () => {
+  test("creates starter instances and adds multi-account instances with unique IDs", () => {
+    const defaults = createDefaultProviderInstances();
+    expect(defaults.map((p) => p.id)).toEqual(["codex", "claude", "google"]);
+
+    const g2 = createProviderInstance("google", defaults, "google one-jm");
+    expect(g2.id).toBe("google-2");
+    expect(g2.displayName).toBe("google one-jm");
+    expect(g2.builtIn).toBe(false);
+
+    const g3 = createProviderInstance("google", [...defaults, g2]);
+    expect(g3.id).toBe("google-3");
+    expect(g3.displayName).toBe("Google 账号 3");
+
+    const api = createProviderInstance("openai-compatible", [...defaults, g2]);
+    expect(api.id).toBe("api");
+    expect(api.apiBaseUrl).toContain("http://");
+  });
+
+  test("sanitizes persisted payloads and falls back safely on empty/corrupt data", () => {
+    expect(sanitizeProviderInstances(null).length).toBe(3);
+    expect(sanitizeProviderInstances([]).length).toBe(3);
+
+    const clean = sanitizeProviderInstances([
+      {
+        id: "google-jm",
+        kind: "google",
+        displayName: "google one-jm",
+        enabled: true,
+        configDir: " ~/.gemini-jm ",
+      },
+      { id: "bad", kind: "unknown", displayName: "Invalid" },
+      { id: "google-jm", kind: "google", displayName: "Duplicate ID" },
+    ]);
+    expect(clean.length).toBe(1);
+    expect(clean[0]!.displayName).toBe("google one-jm");
+    expect(clean[0]!.configDir).toBe("~/.gemini-jm");
+  });
+
+  test("normalizes CLI versions, masks identities, and formats row subtitles & timestamps", () => {
+    expect(normalizeSemver("codex-cli 0.177.4")).toBe("v0.177.4");
+    expect(normalizeSemver("2.1.278 (Claude Code)")).toBe("v2.1.278");
+    expect(normalizeSemver("0.74.1")).toBe("v0.74.1");
+
+    expect(maskIdentity("zbin92231@gmail.com")).toBe("zb***31@gmail.com");
+    expect(maskIdentity("ab@x.io")).toBe("a***@x.io");
+
+    const now = 1_800_000_000_000;
+    expect(formatCheckedAgo(null, now)).toBe("尚未检测");
+    expect(formatCheckedAgo(now - 20_000, now)).toBe("检查于 刚刚");
+    expect(formatCheckedAgo(now - 35 * 60_000, now)).toBe("检查于 35 分钟前");
+    expect(formatCheckedAgo(now - 3 * 3600_000, now)).toBe("检查于 3 小时前");
+
+    const [codex, claude] = createDefaultProviderInstances();
+    const codexStatus: AiProviderProbeStatus = {
+      instanceId: "codex",
+      kind: "codex",
+      installed: true,
+      ready: true,
+      authStatus: "authenticated",
+      authMethodLabel: "ChatGPT Pro Subscription",
+      checkedAt: now,
+    };
+    expect(formatProviderRowSubtitle(codex!, codexStatus)).toBe(
+      "已认证 · ChatGPT Pro Subscription",
+    );
+    expect(formatProviderRowSubtitle(claude!, undefined)).toBe("已停用");
+  });
+
+  test("resolves auto execution order preferring ready enabled instances and honors explicit instanceId", () => {
+    const base = createDefaultProviderInstances();
+    const g2 = createProviderInstance("google", base, "google two-zb");
+    const list = [...base, g2];
+
+    const statuses: Record<string, AiProviderProbeStatus> = {
+      codex: {
+        instanceId: "codex",
+        kind: "codex",
+        installed: true,
+        ready: false,
+        authStatus: "unauthenticated",
+        checkedAt: 1,
+      },
+      google: {
+        instanceId: "google",
+        kind: "google",
+        installed: true,
+        ready: true,
+        authStatus: "authenticated",
+        checkedAt: 1,
+      },
+      "google-2": {
+        instanceId: "google-2",
+        kind: "google",
+        installed: true,
+        ready: true,
+        authStatus: "authenticated",
+        checkedAt: 1,
+      },
+    };
+
+    // Auto excludes disabled `claude` and orders ready (`google`, `google-2`) ahead of unready (`codex`)
+    const autoOrder = resolveExecutionOrder(list, statuses, "auto");
+    expect(autoOrder.map((p) => p.id)).toEqual(["google", "google-2", "codex"]);
+
+    // Specific instance selection targets exact account
+    const exactOrder = resolveExecutionOrder(list, statuses, "google-2");
+    expect(exactOrder.map((p) => p.id)).toEqual(["google-2"]);
+
+    // Legacy "openai" maps to enabled `codex`
+    const legacyOpenAi = resolveExecutionOrder(list, statuses, "openai");
+    expect(legacyOpenAi.map((p) => p.id)).toEqual(["codex"]);
+  });
+
+  test("builds isolated login commands when custom configDir is configured", () => {
+    const inst = {
+      id: "google-2",
+      kind: "google" as const,
+      displayName: "google two-zb",
+      enabled: true,
+      configDir: "~/.gemini-two",
+    };
+    expect(buildLoginCommand(inst)).toBe('GEMINI_CLI_HOME="~/.gemini-two" gemini');
+  });
+});

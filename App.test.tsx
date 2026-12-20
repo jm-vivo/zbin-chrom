@@ -150,8 +150,48 @@ describe("书签中枢 App E2E", () => {
     );
     expect(app.texts()).toContain("Python 官方文档");
 
+    // Test T3-Code-style Settings / AI Model Providers management (Issue #10)
     await app.press("id:nav-settings-page");
     await app.waitUntil(() => app.shows("id:settings-page"), { timeout: 5000 });
+    expect(app.shows("id:settings-providers-section")).toBe(true);
+    expect(app.shows("id:provider-row-codex")).toBe(true);
+    expect(app.shows("id:provider-row-claude")).toBe(true);
+    expect(app.shows("id:provider-row-google")).toBe(true);
+    expect(app.shows("id:provider-detail-card")).toBe(true);
+
+    // Add a 2nd Google account instance, rename it, and verify it dynamically syncs to OrganizePage
+    await app.press("id:add-provider-btn");
+    await app.waitUntil(() => app.shows("id:add-provider-picker"), {
+      timeout: 5000,
+    });
+    await app.press("id:add-provider-kind-google");
+    await app.waitUntil(() => app.shows("id:provider-row-google-2"), {
+      timeout: 5000,
+    });
+    await app.clear("id:provider-display-name-input");
+    await app.type("id:provider-display-name-input", "google two-zb");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("google two-zb")),
+      { timeout: 5000 },
+    );
+
+    // Switch back to OrganizePage and confirm new custom provider instance appears dynamically
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:organize-page"), { timeout: 5000 });
+    expect(app.shows("id:organize-manage-providers-btn")).toBe(true);
+    expect(app.shows("id:organize-provider-btn-google-2")).toBe(true);
+    expect(app.texts().some((t) => t.includes("google two-zb"))).toBe(true);
+
+    // Jump straight back to Settings via OrganizePage shortcut & check Sync tab
+    await app.press("id:organize-manage-providers-btn");
+    await app.waitUntil(() => app.shows("id:settings-providers-section"), {
+      timeout: 5000,
+    });
+    await app.press("id:settings-tab-sync");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("URL 规范化与去重规则")),
+      { timeout: 5000 },
+    );
     expect(app.texts().some((t) => t.includes("URL 规范化与去重规则"))).toBe(
       true,
     );

@@ -11,12 +11,18 @@ import {
   parseAiOrganizeResponse,
   type AiItemSuggestion,
   type AiOrganizePlan,
-  type AiProviderChoice,
-  type AiProviderProbe,
   type AiPromptUnit,
   type ResolvedAiProvider,
   type SiteMeta,
 } from "./ai-organize";
+import {
+  buildLoginCommand,
+  maskIdentity,
+  normalizeSemver,
+  type AiProviderInstance,
+  type AiProviderKind,
+  type AiProviderProbeStatus,
+} from "./ai-providers";
 import type { LibraryItem, UserData } from "./types";
 
 const UNIT_BATCH_SIZE = 32;
@@ -31,6 +37,7 @@ export interface AiRunProgress {
   total: number;
   elapsedSec?: number;
   provider?: ResolvedAiProvider;
+  providerDisplayName?: string;
 }
 
 export interface AiRunHandle {
@@ -40,12 +47,13 @@ export interface AiRunHandle {
 
 /**
  * Unified, single-process Python 3 worker handling:
- * - `probe`: detects locally signed-in OpenAI (`codex`) & Google (`gemini`) CLIs even under Finder PATH
+ * - `probe`: parallel multi-instance provider probe (Codex / Claude / Google / OpenAI-compatible)
+ *            with isolated config directory support, version extraction, and safe identity/plan reading
  * - `fetch`: 40-thread concurrent `<head>` fetcher (10KB max, 1.8s timeout, 4.5s global cap, 7-day cache)
- * - `batches`: parallel AI worker pool (5 concurrent workers, `--ignore-user-config --ignore-rules`, live NDJSON streaming)
+ * - `batches`: parallel multi-provider AI worker pool with automatic failover across enabled instances
  */
 const UNIFIED_AI_WORKER_PY = `
-import concurrent.futures, glob, html, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
+import base64, concurrent.futures, glob, html, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 MODE = sys.argv[1]
 
@@ -68,6 +76,21 @@ def build_env():
     env["PATH"] = os.pathsep.join(parts)
     return env
 
+def expand_path(p):
+    if not p: return None
+    s = str(p).strip()
+    return os.path.expanduser(s) if s else None
+
+def resolve_bin(inst, default_name):
+    custom = expand_path(inst.get("binaryPath"))
+    if custom:
+        if os.path.isfile(custom) and os.access(custom, os.X_OK):
+            return custom
+        found = shutil.which(custom, path=ENV["PATH"])
+        if found: return found
+        return None
+    return shutil.which(default_name, path=ENV["PATH"])
+
 def emit(obj):
     print(json.dumps(obj, ensure_ascii=False), flush=True)
 
@@ -84,39 +107,226 @@ def atomic_write_json(path, data):
     except Exception:
         pass
 
+def decode_jwt_payload(token):
+    try:
+        if not isinstance(token, str) or token.count(".") != 2:
+            return {}
+        seg = token.split(".")[1]
+        seg += "=" * ((4 - len(seg) % 4) % 4)
+        return json.loads(base64.urlsafe_b64decode(seg).decode("utf-8"))
+    except Exception:
+        return {}
+
+def format_openai_plan(plan_type):
+    if not plan_type: return "ChatGPT Subscription"
+    p = str(plan_type).lower()
+    if "pro" in p: return "ChatGPT Pro Subscription"
+    if "plus" in p: return "ChatGPT Plus Subscription"
+    if "team" in p: return "ChatGPT Team"
+    if "enterprise" in p: return "ChatGPT Enterprise"
+    if "free" in p: return "ChatGPT Free"
+    return f"ChatGPT {plan_type}"
+
 ENV = build_env()
 HOME = os.path.expanduser("~")
 
 if MODE == "probe":
-    def ver(p):
+    instances = json.loads(sys.argv[2]) if len(sys.argv) > 2 else []
+    now_ms = int(time.time() * 1000)
+
+    def cli_version(bin_path, sub_env):
+        if not bin_path: return None
         try:
-            r = subprocess.run([p, "--version"], env=ENV, capture_output=True, text=True, timeout=4)
+            r = subprocess.run([bin_path, "--version"], env=sub_env, capture_output=True, text=True, timeout=4)
             lines = (r.stdout or r.stderr or "").strip().splitlines()
-            return lines[0][:48] if lines else None
+            return lines[0][:64] if lines else None
         except Exception:
             return None
 
-    cp = shutil.which("codex", path=ENV["PATH"])
-    c_ready = bool(cp) and (bool(ENV.get("OPENAI_API_KEY")) or any(os.path.exists(p) for p in [
-        os.path.join(ENV.get("CODEX_HOME", os.path.join(HOME, ".codex")), "auth.json"),
-        os.path.join(HOME, ".codex", "auth.json"),
-        os.path.join(HOME, ".opencodex", "auth.json"),
-        os.path.join(HOME, ".codex", "config.toml"),
-    ]))
+    def probe_one(inst):
+        iid = inst["id"]
+        kind = inst["kind"]
+        enabled = bool(inst.get("enabled", True))
+        cfg_dir = expand_path(inst.get("configDir"))
+        sub_env = dict(ENV)
 
-    gp = shutil.which("gemini", path=ENV["PATH"])
-    g_ready = bool(gp) and (bool(ENV.get("GEMINI_API_KEY") or ENV.get("GOOGLE_GENAI_USE_VERTEXAI")) or os.path.exists(os.path.join(HOME, ".gemini", "oauth_creds.json")))
-    if gp and not g_ready and os.path.exists(os.path.join(HOME, ".gemini", "settings.json")):
-        try:
-            d = json.load(open(os.path.join(HOME, ".gemini", "settings.json"), encoding="utf-8"))
-            g_ready = bool((d.get("security", {}).get("auth", {}) or {}).get("selectedType") or d.get("selectedAuthType"))
-        except Exception:
-            pass
+        if kind == "openai-compatible":
+            base_url = str(inst.get("apiBaseUrl") or "").strip()
+            model = str(inst.get("defaultModel") or "").strip()
+            ok = bool(base_url and model)
+            host = urllib.parse.urlparse(base_url).netloc if base_url else ""
+            return {
+                "instanceId": iid,
+                "kind": kind,
+                "installed": True,
+                "ready": ok,
+                "authStatus": ("disabled" if not enabled else ("configured" if ok else "unauthenticated")),
+                "identity": host or None,
+                "authMethodLabel": "OpenAI 兼容 API" if ok else None,
+                "path": base_url or None,
+                "version": model or None,
+                "hint": None if ok else "请填写 API Base URL 与默认模型名称",
+                "checkedAt": now_ms,
+            }
 
-    emit([
-        {"provider": "openai", "label": "OpenAI 本地账号 (Codex)", "installed": bool(cp), "ready": c_ready, "path": cp, "version": ver(cp) if cp else None, "hint": None if c_ready else ("在终端运行 codex 登录即可免密直连" if cp else "未检测到本机 codex CLI")},
-        {"provider": "google", "label": "Google 本地账号 (Gemini)", "installed": bool(gp), "ready": g_ready, "path": gp, "version": ver(gp) if gp else None, "hint": None if g_ready else ("在终端运行 gemini 并选 Login with Google 即可免密直连" if gp else "未检测到本机 gemini CLI")},
-    ])
+        if kind == "codex":
+            if cfg_dir:
+                sub_env["CODEX_HOME"] = cfg_dir
+            bp = resolve_bin(inst, "codex")
+            ver = cli_version(bp, sub_env)
+            codex_home = cfg_dir or sub_env.get("CODEX_HOME") or os.path.join(HOME, ".codex")
+            auth_candidates = [os.path.join(codex_home, "auth.json")]
+            if not cfg_dir:
+                auth_candidates.append(os.path.join(HOME, ".opencodex", "auth.json"))
+            identity = None
+            method = None
+            ready = False
+            for ap in auth_candidates:
+                if os.path.exists(ap):
+                    try:
+                        d = json.load(open(ap, encoding="utf-8"))
+                        toks = d.get("tokens") if isinstance(d, dict) else None
+                        if isinstance(toks, dict) and toks.get("id_token"):
+                            payload = decode_jwt_payload(toks.get("id_token"))
+                            identity = payload.get("email") or payload.get("name")
+                            auth_claim = payload.get("https://api.openai.com/auth") or {}
+                            plan_type = auth_claim.get("chatgpt_plan_type") if isinstance(auth_claim, dict) else None
+                            method = format_openai_plan(plan_type)
+                            ready = True
+                            break
+                        if isinstance(d, dict) and d.get("OPENAI_API_KEY"):
+                            method = "OpenAI API Key"
+                            ready = True
+                            break
+                    except Exception:
+                        pass
+            if not ready and sub_env.get("OPENAI_API_KEY"):
+                method = "OpenAI API Key"
+                ready = True
+            if not ready and os.path.exists(os.path.join(codex_home, "config.toml")):
+                method = "Codex Local Config"
+                ready = True
+            ready = bool(bp) and ready
+            status = "disabled" if not enabled else ("authenticated" if ready else ("not_installed" if not bp else "unauthenticated"))
+            return {
+                "instanceId": iid,
+                "kind": kind,
+                "installed": bool(bp),
+                "ready": ready,
+                "authStatus": status,
+                "identity": identity,
+                "authMethodLabel": method,
+                "path": bp,
+                "version": ver,
+                "hint": None if ready else ("在终端执行 codex login 登录即可免密直连" if bp else "未检测到本机 codex CLI"),
+                "checkedAt": now_ms,
+            }
+
+        if kind == "claude":
+            if cfg_dir:
+                sub_env["CLAUDE_CONFIG_DIR"] = cfg_dir
+            bp = resolve_bin(inst, "claude")
+            ver = cli_version(bp, sub_env)
+            identity = None
+            method = None
+            ready = False
+            if bp:
+                try:
+                    r = subprocess.run([bp, "auth", "status"], env=sub_env, capture_output=True, text=True, timeout=5)
+                    txt = (r.stdout or "").strip()
+                    if txt.startswith("{"):
+                        d = json.loads(txt)
+                        if d.get("loggedIn"):
+                            ready = True
+                            identity = d.get("email") or d.get("accountEmail")
+                            am = str(d.get("authMethod") or "")
+                            sub_t = str(d.get("subscriptionType") or "")
+                            if sub_t:
+                                method = f"Claude {sub_t}"
+                            elif "oauth" in am.lower():
+                                method = "Claude Account (OAuth)"
+                            elif am:
+                                method = f"Claude ({am})"
+                            else:
+                                method = "Claude Account"
+                except Exception:
+                    pass
+            if not ready and bp and sub_env.get("ANTHROPIC_API_KEY"):
+                ready = True
+                method = "Anthropic API Key"
+            status = "disabled" if not enabled else ("authenticated" if ready else ("not_installed" if not bp else "unauthenticated"))
+            return {
+                "instanceId": iid,
+                "kind": kind,
+                "installed": bool(bp),
+                "ready": ready,
+                "authStatus": status,
+                "identity": identity,
+                "authMethodLabel": method,
+                "path": bp,
+                "version": ver,
+                "hint": None if ready else ("在终端执行 claude auth login 登录即可免密直连" if bp else "未检测到本机 claude CLI"),
+                "checkedAt": now_ms,
+            }
+
+        # Default: google (gemini CLI)
+        if cfg_dir:
+            sub_env["GEMINI_CLI_HOME"] = cfg_dir
+        bp = resolve_bin(inst, "gemini")
+        ver = cli_version(bp, sub_env)
+        gemini_dirs = [os.path.join(cfg_dir, ".gemini"), cfg_dir] if cfg_dir else [os.path.join(HOME, ".gemini")]
+        identity = None
+        method = None
+        ready = False
+        for gd in gemini_dirs:
+            acc_file = os.path.join(gd, "google_accounts.json")
+            if os.path.exists(acc_file):
+                try:
+                    acc_data = json.load(open(acc_file, encoding="utf-8"))
+                    if isinstance(acc_data, dict) and acc_data.get("active"):
+                        identity = str(acc_data["active"])
+                        method = "Google account"
+                        ready = True
+                        break
+                except Exception:
+                    pass
+            if os.path.exists(os.path.join(gd, "oauth_creds.json")):
+                method = "Google account"
+                ready = True
+                break
+            settings_p = os.path.join(gd, "settings.json")
+            if os.path.exists(settings_p):
+                try:
+                    sd = json.load(open(settings_p, encoding="utf-8"))
+                    st = (sd.get("security", {}).get("auth", {}) or {}).get("selectedType") or sd.get("selectedAuthType")
+                    if st:
+                        method = "Google account"
+                        ready = True
+                        break
+                except Exception:
+                    pass
+        if not ready and (sub_env.get("GEMINI_API_KEY") or sub_env.get("GOOGLE_GENAI_USE_VERTEXAI")):
+            method = "Gemini API Key" if sub_env.get("GEMINI_API_KEY") else "Vertex AI"
+            ready = True
+        ready = bool(bp) and ready
+        status = "disabled" if not enabled else ("authenticated" if ready else ("not_installed" if not bp else "unauthenticated"))
+        return {
+            "instanceId": iid,
+            "kind": kind,
+            "installed": bool(bp),
+            "ready": ready,
+            "authStatus": status,
+            "identity": identity,
+            "authMethodLabel": method,
+            "path": bp,
+            "version": ver,
+            "hint": None if ready else ("在终端运行 gemini 并选择 Login with Google 即可免密直连" if bp else "未检测到本机 gemini CLI"),
+            "checkedAt": now_ms,
+        }
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(instances) or 1))) as pool:
+        results = list(pool.map(probe_one, instances))
+    emit(results)
     sys.exit(0)
 
 if MODE == "fetch":
@@ -218,34 +428,65 @@ if MODE == "fetch":
 
 if MODE == "batches":
     job = json.load(open(sys.argv[2], encoding="utf-8"))
-    choice, work_dir, batches = job["providerChoice"], job["workDir"], job["batches"]
+    instances = job.get("instances") or []
+    work_dir, batches = job["workDir"], job["batches"]
     workers = max(1, min(int(job.get("concurrency", 5)), len(batches)))
-    codex_bin = shutil.which("codex", path=ENV["PATH"])
-    gemini_bin = shutil.which("gemini", path=ENV["PATH"])
+    SSL_CTX = ssl.create_default_context()
 
-    def call_openai(prompt):
-        if not codex_bin: return None, "未检测到本机 codex CLI"
+    def call_codex(inst, prompt):
+        bp = resolve_bin(inst, "codex")
+        if not bp: return None, "未检测到本机 codex CLI"
+        sub_env = dict(ENV)
+        cfg = expand_path(inst.get("configDir"))
+        if cfg: sub_env["CODEX_HOME"] = cfg
         fd, out_f = tempfile.mkstemp(dir=work_dir, prefix="cx_", suffix=".txt")
         os.close(fd)
         try:
-            cmd = [codex_bin, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", 'model_reasoning_effort="low"', "-o", out_f, "-"]
-            r = subprocess.run(cmd, input=prompt, env=ENV, cwd=work_dir, capture_output=True, text=True, timeout=90)
+            cmd = [bp, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", 'model_reasoning_effort="low"']
+            model = str(inst.get("defaultModel") or "").strip()
+            if model: cmd += ["-m", model]
+            cmd += ["-o", out_f, "-"]
+            r = subprocess.run(cmd, input=prompt, env=sub_env, cwd=work_dir, capture_output=True, text=True, timeout=90)
             txt = open(out_f, encoding="utf-8").read().strip() if os.path.exists(out_f) else ""
             if r.returncode != 0 or not txt:
                 return None, (r.stderr or r.stdout or f"codex exit {r.returncode}").strip()[-260:]
             return txt, None
         except subprocess.TimeoutExpired:
-            return None, "OpenAI (Codex) 单批超时"
+            return None, f"{inst.get('displayName', 'Codex')} 单批超时"
         finally:
             if os.path.exists(out_f):
                 try: os.unlink(out_f)
                 except Exception: pass
 
-    def call_google(prompt):
-        if not gemini_bin: return None, "未检测到本机 gemini CLI"
+    def call_claude(inst, prompt):
+        bp = resolve_bin(inst, "claude")
+        if not bp: return None, "未检测到本机 claude CLI"
+        sub_env = dict(ENV)
+        cfg = expand_path(inst.get("configDir"))
+        if cfg: sub_env["CLAUDE_CONFIG_DIR"] = cfg
         try:
-            cmd = [gemini_bin, "-p", "Follow stdin instructions and output ONLY the requested pipe-delimited lines.", "--skip-trust", "-o", "json"]
-            r = subprocess.run(cmd, input=prompt, env=ENV, cwd=work_dir, capture_output=True, text=True, timeout=90)
+            cmd = [bp, "-p", "--output-format", "text", "--no-session-persistence", "--tools", ""]
+            model = str(inst.get("defaultModel") or "").strip()
+            if model: cmd += ["--model", model]
+            r = subprocess.run(cmd, input=prompt, env=sub_env, cwd=work_dir, capture_output=True, text=True, timeout=90)
+            out = (r.stdout or "").strip()
+            if r.returncode != 0 or not out:
+                return None, (r.stderr or out or f"claude exit {r.returncode}").strip()[-260:]
+            return out, None
+        except subprocess.TimeoutExpired:
+            return None, f"{inst.get('displayName', 'Claude')} 单批超时"
+
+    def call_google(inst, prompt):
+        bp = resolve_bin(inst, "gemini")
+        if not bp: return None, "未检测到本机 gemini CLI"
+        sub_env = dict(ENV)
+        cfg = expand_path(inst.get("configDir"))
+        if cfg: sub_env["GEMINI_CLI_HOME"] = cfg
+        try:
+            cmd = [bp, "-p", "Follow stdin instructions and output ONLY the requested pipe-delimited lines.", "--skip-trust", "-o", "json"]
+            model = str(inst.get("defaultModel") or "").strip()
+            if model: cmd += ["-m", model]
+            r = subprocess.run(cmd, input=prompt, env=sub_env, cwd=work_dir, capture_output=True, text=True, timeout=90)
             out = (r.stdout or "").strip()
             if r.returncode != 0 or not out:
                 detail = out or (r.stderr or "").strip() or f"gemini exit {r.returncode}"
@@ -263,18 +504,60 @@ if MODE == "batches":
                 pass
             return out, None
         except subprocess.TimeoutExpired:
-            return None, "Google (Gemini) 单批超时"
+            return None, f"{inst.get('displayName', 'Google')} 单批超时"
 
-    order = ["openai", "google"] if choice == "auto" else [choice]
+    def call_openai_compat(inst, prompt):
+        base_url = str(inst.get("apiBaseUrl") or "").strip().rstrip("/")
+        model = str(inst.get("defaultModel") or "").strip()
+        api_key = str(inst.get("apiKey") or "").strip()
+        if not base_url or not model:
+            return None, "未配置 API Base URL 或模型名称"
+        url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = json.dumps({
+            "model": model,
+            "temperature": 0.2,
+            "messages": [{"role": "user", "content": prompt}],
+        }).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=90, context=SSL_CTX) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                content = (((body.get("choices") or [{}])[0]).get("message") or {}).get("content")
+                if isinstance(content, str) and content.strip():
+                    return content.strip(), None
+                return None, "API 返回内容为空"
+        except urllib.error.HTTPError as e:
+            return None, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:180]}"
+        except Exception as e:
+            return None, str(e)[:200]
+
+    def call_instance(inst, prompt):
+        k = inst.get("kind")
+        if k == "codex": return call_codex(inst, prompt)
+        if k == "claude": return call_claude(inst, prompt)
+        if k == "openai-compatible": return call_openai_compat(inst, prompt)
+        return call_google(inst, prompt)
+
     def run_one(b):
         errs = []
-        for idx, prov in enumerate(order):
-            txt, err = call_openai(b["prompt"]) if prov == "openai" else call_google(b["prompt"])
+        for idx, inst in enumerate(instances):
+            txt, err = call_instance(inst, b["prompt"])
             if txt:
-                fb = f"首选不可用（{errs[0]}），已自动切换至 {prov}" if idx > 0 and errs else None
-                return {"index": b["index"], "ok": True, "provider": prov, "output": txt, "fallbackNotice": fb}
-            errs.append(f"{prov}: {err}")
-        return {"index": b["index"], "ok": False, "error": "；".join(errs)}
+                fb = f"首选不可用（{errs[0]}），已自动切换至 {inst.get('displayName', inst.get('id'))}" if idx > 0 and errs else None
+                return {
+                    "index": b["index"],
+                    "ok": True,
+                    "providerKind": inst.get("kind"),
+                    "providerInstanceId": inst.get("id"),
+                    "providerDisplayName": inst.get("displayName", inst.get("id")),
+                    "output": txt,
+                    "fallbackNotice": fb,
+                }
+            errs.append(f"{inst.get('displayName', inst.get('id'))}: {err}")
+        return {"index": b["index"], "ok": False, "error": "；".join(errs) or "没有已启用的可用模型提供方"}
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futs = [pool.submit(run_one, b) for b in batches]
@@ -296,22 +579,84 @@ function resolveWorkDir(dataDirOverride?: string | null): string | null {
   return base && base.trim() ? join(base, "ai-work") : null;
 }
 
-export async function probeLocalAiProviders(): Promise<AiProviderProbe[]> {
+/**
+ * Probes every configured AI provider instance in parallel (with per-instance binary & configDir isolation).
+ */
+export async function probeAiProviderInstances(
+  instances: readonly AiProviderInstance[],
+): Promise<Record<string, AiProviderProbeStatus>> {
+  const now = Date.now();
+  const payload = instances.map((i) => ({
+    id: i.id,
+    kind: i.kind,
+    displayName: i.displayName,
+    enabled: i.enabled,
+    binaryPath: i.binaryPath,
+    configDir: i.configDir,
+    defaultModel: i.defaultModel,
+    apiBaseUrl: i.apiBaseUrl,
+  }));
+
   try {
-    const out = await process.run("python3", ["-c", UNIFIED_AI_WORKER_PY, "probe"], {
-      timeoutMs: 10000,
-    });
+    const out = await process.run(
+      "python3",
+      ["-c", UNIFIED_AI_WORKER_PY, "probe", JSON.stringify(payload)],
+      { timeoutMs: 12000 },
+    );
     if (out.code === 0 && out.stdout.trim()) {
       const parsed = JSON.parse(out.stdout.trim()) as unknown;
-      if (Array.isArray(parsed)) return parsed as AiProviderProbe[];
+      if (Array.isArray(parsed)) {
+        const map: Record<string, AiProviderProbeStatus> = {};
+        const byId = new Map(instances.map((i) => [i.id, i]));
+        for (const raw of parsed) {
+          if (!raw || typeof raw !== "object") continue;
+          const rec = raw as Record<string, unknown>;
+          const id = String(rec.instanceId ?? "");
+          const inst = byId.get(id);
+          if (!inst) continue;
+          const rawVer = typeof rec.version === "string" ? rec.version : undefined;
+          const rawId = typeof rec.identity === "string" ? rec.identity : undefined;
+          map[id] = {
+            instanceId: id,
+            kind: inst.kind,
+            installed: Boolean(rec.installed),
+            ready: Boolean(rec.ready),
+            authStatus: (rec.authStatus as AiProviderProbeStatus["authStatus"]) ?? "unauthenticated",
+            identity: inst.kind === "openai-compatible" ? rawId : maskIdentity(rawId),
+            authMethodLabel:
+              typeof rec.authMethodLabel === "string" ? rec.authMethodLabel : undefined,
+            path: typeof rec.path === "string" ? rec.path : undefined,
+            version:
+              inst.kind === "openai-compatible"
+                ? rawVer
+                : normalizeSemver(rawVer),
+            hint: typeof rec.hint === "string" ? rec.hint : undefined,
+            loginCommand: buildLoginCommand(inst),
+            checkedAt:
+              typeof rec.checkedAt === "number" ? rec.checkedAt : now,
+          };
+        }
+        return map;
+      }
     }
   } catch {
     // Fallback below
   }
-  return [
-    { provider: "openai", label: "OpenAI 本地账号 (Codex)", installed: false, ready: false, hint: "未检测到本机 codex CLI" },
-    { provider: "google", label: "Google 本地账号 (Gemini)", installed: false, ready: false, hint: "未检测到本机 gemini CLI" },
-  ];
+
+  const fallback: Record<string, AiProviderProbeStatus> = {};
+  for (const inst of instances) {
+    fallback[inst.id] = {
+      instanceId: inst.id,
+      kind: inst.kind,
+      installed: inst.kind === "openai-compatible",
+      ready: false,
+      authStatus: inst.enabled ? "not_installed" : "disabled",
+      hint: "探测进程未返回结果，请稍后重试",
+      loginCommand: buildLoginCommand(inst),
+      checkedAt: now,
+    };
+  }
+  return fallback;
 }
 
 function runWorkerStream(
@@ -366,17 +711,24 @@ async function loadAiCache(cachePath: string): Promise<Record<string, AiCacheEnt
   }
 }
 
+function kindToResolved(kind: AiProviderKind | undefined): ResolvedAiProvider {
+  if (kind === "claude") return "claude";
+  if (kind === "google") return "google";
+  if (kind === "openai-compatible") return "openai-compatible";
+  return "codex";
+}
+
 /**
- * High-speed parallel AI bookmark organizer:
+ * High-speed parallel AI bookmark organizer powered by configured `AiProviderInstance[]`:
  * 1) 40-thread `<head>` fetcher with 1.8s timeout, 4.5s global cap, and 7-day disk cache
  * 2) Persistent 30-day AI result cache (instant repeat/incremental runs)
- * 3) Domain clustering + 5-way parallel AI execution + live streaming preview callback
+ * 3) Domain clustering + 5-way parallel AI execution across ordered enabled instances + live streaming preview
  */
 export function startAiBookmarkOrganize(params: {
   items: readonly LibraryItem[];
   currentUserData: UserData;
   instruction: string;
-  providerChoice: AiProviderChoice;
+  instances: readonly AiProviderInstance[];
   fetchSiteInfo: boolean;
   onProgress?: (p: AiRunProgress) => void;
   onPartialPlan?: (plan: AiOrganizePlan) => void;
@@ -400,6 +752,9 @@ export function startAiBookmarkOrganize(params: {
 
   const promise = (async (): Promise<AiOrganizePlan> => {
     if (params.items.length === 0) throw new Error("当前范围没有可整理的书签");
+    if (params.instances.length === 0) {
+      throw new Error("当前没有已启用的模型提供方，请前往「设置 → 模型提供方」启用至少一个实例");
+    }
     const workDir = resolveWorkDir(params.dataDirOverride);
     if (!workDir) throw new Error("当前环境缺少本地数据目录");
 
@@ -409,7 +764,7 @@ export function startAiBookmarkOrganize(params: {
     const instKey = instructionHash(params.instruction);
     const now = Date.now();
 
-    // 1. Check persistent AI cache first (0.01s instant hit for unchanged items!)
+    // 1. Check persistent AI cache first
     const aiCache = await loadAiCache(aiCachePath);
     const cachedSuggestions: AiItemSuggestion[] = [];
     const uncachedItems: LibraryItem[] = [];
@@ -429,7 +784,7 @@ export function startAiBookmarkOrganize(params: {
       }
     }
 
-    // 2. Ultra-fast 40-thread <head> fetch only for uncached items (<= 4.5s hard cap)
+    // 2. Ultra-fast 40-thread <head> fetch only for uncached items
     let siteMetaByCanonical: Record<string, SiteMeta> = {};
     if (params.fetchSiteInfo && uncachedItems.length > 0) {
       params.onProgress?.({
@@ -472,14 +827,14 @@ export function startAiBookmarkOrganize(params: {
 
     if (cancelled) throw new Error("已取消 AI 整理");
 
-    // Fast path: 100% cache hit -> instant plan in milliseconds!
     const allSuggestions: AiItemSuggestion[] = [...cachedSuggestions];
-    let resolvedProvider: ResolvedAiProvider =
-      params.providerChoice === "google" ? "google" : "openai";
+    const primaryInst = params.instances[0]!;
+    let resolvedProvider: ResolvedAiProvider = kindToResolved(primaryInst.kind);
+    let resolvedInstanceId: string = primaryInst.id;
+    let resolvedDisplayName: string = primaryInst.displayName;
     let fallbackNotice: string | undefined;
 
     if (uncachedItems.length > 0) {
-      // 3. Domain-clustered compact units -> 5-way parallel AI execution
       const units = buildCompactPromptUnits(uncachedItems, siteMetaByCanonical);
       const unitBatches: AiPromptUnit[][] = [];
       for (let i = 0; i < units.length; i += UNIT_BATCH_SIZE) {
@@ -500,7 +855,7 @@ export function startAiBookmarkOrganize(params: {
       await fs.writeFile(
         jobPath,
         JSON.stringify({
-          providerChoice: params.providerChoice,
+          instances: params.instances,
           workDir,
           concurrency: AI_CONCURRENCY,
           batches: jobBatches,
@@ -509,9 +864,11 @@ export function startAiBookmarkOrganize(params: {
 
       params.onProgress?.({
         phase: "analyzing",
-        message: `已压缩为 ${units.length} 个语义单元，正在 ${Math.min(AI_CONCURRENCY, unitBatches.length)} 路并发调用本地 AI（共 ${unitBatches.length} 批）…`,
+        message: `已压缩为 ${units.length} 个语义单元，正在通过「${primaryInst.displayName}」${Math.min(AI_CONCURRENCY, unitBatches.length)} 路并发整理（共 ${unitBatches.length} 批）…`,
         done: cachedSuggestions.length,
         total: params.items.length,
+        provider: resolvedProvider,
+        providerDisplayName: resolvedDisplayName,
       });
 
       let completedBatches = 0;
@@ -529,8 +886,14 @@ export function startAiBookmarkOrganize(params: {
             const batchUnits = unitBatches[idx] ?? [];
 
             if (msg.ok && typeof msg.output === "string") {
-              if (msg.provider === "openai" || msg.provider === "google") {
-                resolvedProvider = msg.provider;
+              if (typeof msg.providerKind === "string") {
+                resolvedProvider = kindToResolved(msg.providerKind as AiProviderKind);
+              }
+              if (typeof msg.providerInstanceId === "string") {
+                resolvedInstanceId = msg.providerInstanceId;
+              }
+              if (typeof msg.providerDisplayName === "string") {
+                resolvedDisplayName = msg.providerDisplayName;
               }
               if (typeof msg.fallbackNotice === "string" && !fallbackNotice) {
                 fallbackNotice = msg.fallbackNotice;
@@ -541,7 +904,6 @@ export function startAiBookmarkOrganize(params: {
                 const expanded = expandUnitSuggestions(parsedUnits, batchUnits);
                 allSuggestions.push(...expanded);
 
-                // Record into persistent AI cache
                 const ts = Date.now();
                 for (const s of expanded) {
                   const orig = itemById.get(s.id);
@@ -556,11 +918,12 @@ export function startAiBookmarkOrganize(params: {
                   }
                 }
 
-                // Stream live partial preview immediately to the UI!
                 if (params.onPartialPlan && allSuggestions.length > 0) {
                   params.onPartialPlan(
                     buildAiOrganizePlan({
                       providerUsed: resolvedProvider,
+                      providerInstanceId: resolvedInstanceId,
+                      providerDisplayName: resolvedDisplayName,
                       instruction: params.instruction,
                       items: params.items,
                       suggestions: allSuggestions,
@@ -582,11 +945,12 @@ export function startAiBookmarkOrganize(params: {
             const elapsedSec = Math.round((Date.now() - startedAt) / 100) / 10;
             params.onProgress?.({
               phase: "analyzing",
-              message: `并发归类中：已完成 ${completedBatches}/${unitBatches.length} 批（${allSuggestions.length}/${params.items.length} 条 · ${elapsedSec}s）`,
+              message: `并发归类中（${resolvedDisplayName}）：已完成 ${completedBatches}/${unitBatches.length} 批（${allSuggestions.length}/${params.items.length} 条 · ${elapsedSec}s）`,
               done: allSuggestions.length,
               total: params.items.length,
               elapsedSec,
               provider: resolvedProvider,
+              providerDisplayName: resolvedDisplayName,
             });
           },
           (c) => {
@@ -597,7 +961,6 @@ export function startAiBookmarkOrganize(params: {
         void fs.unlink(jobPath).catch(() => {});
       }
 
-      // Persist updated AI result cache
       try {
         await fs.writeFile(aiCachePath, JSON.stringify(aiCache));
       } catch {
@@ -612,15 +975,18 @@ export function startAiBookmarkOrganize(params: {
     const elapsedMs = Date.now() - startedAt;
     params.onProgress?.({
       phase: "done",
-      message: `已完成 ${allSuggestions.length} 条书签归类（耗时 ${(elapsedMs / 1000).toFixed(1)}s${cachedSuggestions.length > 0 ? `，缓存秒读 ${cachedSuggestions.length} 条` : ""}）`,
+      message: `已完成 ${allSuggestions.length} 条书签归类（${resolvedDisplayName} · 耗时 ${(elapsedMs / 1000).toFixed(1)}s${cachedSuggestions.length > 0 ? `，缓存秒读 ${cachedSuggestions.length} 条` : ""}）`,
       done: allSuggestions.length,
       total: params.items.length,
       elapsedSec: Math.round(elapsedMs / 100) / 10,
       provider: resolvedProvider,
+      providerDisplayName: resolvedDisplayName,
     });
 
     return buildAiOrganizePlan({
       providerUsed: resolvedProvider,
+      providerInstanceId: resolvedInstanceId,
+      providerDisplayName: resolvedDisplayName,
       instruction: params.instruction,
       items: params.items,
       suggestions: allSuggestions,

@@ -1,9 +1,15 @@
 import fs from "fs/promises";
 import { join } from "path";
 import process from "process";
+import {
+  createDefaultProviderInstances,
+  sanitizeProviderInstances,
+  type AiProviderInstance,
+} from "./ai-providers";
 import type { UserData } from "./types";
 
 const LIBRARY_FILE = "library.json";
+const AI_PROVIDERS_FILE = "ai-providers.json";
 
 function resolveDataDir(override?: string | null): string | null {
   const dir = override ?? process.dataDir;
@@ -107,4 +113,42 @@ export async function writeBackupFile(
   await fs.mkdir(exportDir, { recursive: true });
   await fs.writeFile(filePath, json);
   return filePath;
+}
+
+/**
+ * Loads persisted AI provider instances from `${dataDir}/ai-providers.json`.
+ */
+export async function loadProviderInstances(
+  dataDirOverride?: string | null,
+): Promise<AiProviderInstance[]> {
+  const dir = resolveDataDir(dataDirOverride);
+  if (!dir) return createDefaultProviderInstances();
+
+  const filePath = join(dir, AI_PROVIDERS_FILE);
+  try {
+    const text = await fs.readFile(filePath, "utf8");
+    return sanitizeProviderInstances(JSON.parse(text) as unknown);
+  } catch {
+    return createDefaultProviderInstances();
+  }
+}
+
+/**
+ * Persists AI provider instances to `${dataDir}/ai-providers.json`.
+ */
+export async function saveProviderInstances(
+  instances: readonly AiProviderInstance[],
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const dir = resolveDataDir(dataDirOverride);
+  if (!dir) return false;
+
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const filePath = join(dir, AI_PROVIDERS_FILE);
+    await fs.writeFile(filePath, JSON.stringify(instances, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -4,8 +4,8 @@ import { formatRelativeTime } from "../components/format";
 import {
   AI_ORGANIZE_PRESETS,
   type AiOrganizeScope,
-  type AiProviderChoice,
 } from "../core/ai-organize";
+import { formatProviderRowSubtitle } from "../core/ai-providers";
 import {
   aiError,
   aiFetchSiteInfo,
@@ -14,7 +14,9 @@ import {
   aiProbing,
   aiProgress,
   aiProviderChoice,
-  aiProviders,
+  aiProviderInstances,
+  aiProvidersCheckedAt,
+  aiProviderStatuses,
   aiRunning,
   aiScope,
   aiTargetCount,
@@ -25,6 +27,7 @@ import {
   formatSourceLabel,
   items,
   lastOrganizeReport,
+  openProviderSettings,
   organizeOptions,
   organizePlan,
   refreshAiProviders,
@@ -46,12 +49,6 @@ import { TagPill } from "../ui/TagPill";
 const MAX_PREVIEW = 8;
 const MAX_AI_PREVIEW = 16;
 
-const PROVIDER_CHOICES: readonly { id: AiProviderChoice; label: string }[] = [
-  { id: "auto", label: "自动协同（推荐）" },
-  { id: "openai", label: "OpenAI 本地账号" },
-  { id: "google", label: "Google 本地账号" },
-];
-
 const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: string }[] = [
   { id: "all", label: "全部书签" },
   { id: "inbox", label: "仅未分类" },
@@ -61,7 +58,7 @@ const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: string }[] = [
 export function OrganizePage() {
   effect(() => {
     untracked(() => {
-      if (aiProviders().length === 0) {
+      if (aiProvidersCheckedAt() === null) {
         void refreshAiProviders();
       }
     });
@@ -71,7 +68,9 @@ export function OrganizePage() {
   const summary = () => plan().summary;
   const opts = () => organizeOptions();
   const hasChanges = () => summary().totalAffectedItems > 0;
-  const anyAiReady = () => aiProviders().some((p) => p.ready);
+  const enabledProviders = () => aiProviderInstances().filter((p) => p.enabled);
+  const anyAiReady = () =>
+    enabledProviders().some((p) => aiProviderStatuses()[p.id]?.ready);
 
   return (
     <View testID="organize-page" class="flex-1 bg-background">
@@ -181,61 +180,88 @@ export function OrganizePage() {
                 直接复用本机已登录的 OpenAI（Codex CLI）与 Google（Gemini CLI）账号，无需填写 API Key。自动抓取每个网站的真实标题与内容简介，按你的自然语言要求生成标准二级分类、精准标签与中文摘要备注。
               </Text>
             </View>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={aiProbing()}
-              label={aiProbing() ? "检测中…" : "⟳ 检测本机模型"}
-              onPress={() => {
-                void refreshAiProviders();
-              }}
-            />
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                testID="organize-manage-providers-btn"
+                size="sm"
+                variant="secondary"
+                label="⚙ 管理模型提供方 →"
+                onPress={() => openProviderSettings()}
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={aiProbing()}
+                label={aiProbing() ? "检测中…" : "⟳ 重新检测"}
+                onPress={() => {
+                  void refreshAiProviders();
+                }}
+              />
+            </View>
           </View>
 
-          {/* Local Account Provider Probes */}
-          <View class="flex-row flex-wrap gap-2">
-            <Each of={aiProviders()}>
-              {(prov) => (
-                <View class="flex-row items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5">
-                  <Badge
-                    label={
-                      prov().ready
-                        ? "● 免登录已就绪"
-                        : prov().installed
-                          ? "⚠ 需终端授权一次"
-                          : "○ 未安装"
-                    }
-                    variant={
-                      prov().ready
-                        ? "accent"
-                        : prov().installed
-                          ? "warning"
-                          : "default"
-                    }
-                  />
-                  <Text class="text-xs font-semibold text-foreground">
-                    {prov().label}
-                  </Text>
-                  <If when={prov().version}>
-                    {(ver) => (
-                      <Text class="font-mono text-xs text-muted-foreground">
-                        {ver()}
+          {/* Active Provider Instance Probes (driven by Settings → 模型提供方) */}
+          <If
+            when={enabledProviders().length > 0}
+            else={
+              <View class="flex-row items-center justify-between rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
+                <Text class="text-xs text-warning">
+                  当前未启用任何模型提供方，请在「设置 → 模型提供方」中开启至少一个实例
+                </Text>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  label="前往启用 →"
+                  onPress={() => openProviderSettings()}
+                />
+              </View>
+            }
+          >
+            <View class="flex-row flex-wrap gap-2">
+              <Each of={enabledProviders()}>
+                {(inst) => {
+                  const st = () => aiProviderStatuses()[inst().id];
+                  return (
+                    <View
+                      role="button"
+                      onPress={() => openProviderSettings()}
+                      class="flex-row items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5 hover:bg-muted/60"
+                    >
+                      <Badge
+                        label={
+                          st()?.ready
+                            ? "● 已就绪"
+                            : st()?.installed
+                              ? "⚠ 需授权"
+                              : "○ 未就绪"
+                        }
+                        variant={
+                          st()?.ready
+                            ? "accent"
+                            : st()?.installed
+                              ? "warning"
+                              : "default"
+                        }
+                      />
+                      <Text class="text-xs font-semibold text-foreground">
+                        {inst().displayName}
                       </Text>
-                    )}
-                  </If>
-                </View>
-              )}
-            </Each>
-          </View>
-
-          {/* Show gentle onboarding hint for any installed-but-unauthed CLI (e.g. Gemini) */}
-          <Each of={aiProviders().filter((p) => p.installed && !p.ready && p.hint)}>
-            {(prov) => (
-              <Text class="text-xs italic text-muted-foreground">
-                提示（{prov().label}）：{prov().hint}
-              </Text>
-            )}
-          </Each>
+                      <If when={st()?.version}>
+                        {(ver) => (
+                          <Text class="font-mono text-xs text-muted-foreground">
+                            {ver()}
+                          </Text>
+                        )}
+                      </If>
+                      <Text class="text-xs text-muted-foreground">
+                        · {formatProviderRowSubtitle(inst(), st())}
+                      </Text>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </If>
 
           {/* Engine & Scope Row */}
           <View class="flex-row flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
@@ -243,15 +269,23 @@ export function OrganizePage() {
               <Text class="text-xs font-medium text-muted-foreground">
                 模型引擎：
               </Text>
-              <Each of={PROVIDER_CHOICES}>
-                {(ch) => (
+              <Button
+                testID="organize-provider-btn-auto"
+                size="sm"
+                variant={aiProviderChoice() === "auto" ? "primary" : "secondary"}
+                label="自动协同（推荐）"
+                onPress={() => setAiProviderChoice("auto")}
+              />
+              <Each of={enabledProviders()}>
+                {(inst) => (
                   <Button
+                    testID={`organize-provider-btn-${inst().id}`}
                     size="sm"
                     variant={
-                      aiProviderChoice() === ch().id ? "primary" : "secondary"
+                      aiProviderChoice() === inst().id ? "primary" : "secondary"
                     }
-                    label={ch().label}
-                    onPress={() => setAiProviderChoice(ch().id)}
+                    label={inst().displayName}
+                    onPress={() => setAiProviderChoice(inst().id)}
                   />
                 )}
               </Each>
@@ -421,9 +455,12 @@ export function OrganizePage() {
                   <View class="gap-0.5">
                     <Text class="font-(family-name:--font-serif) text-sm font-semibold text-foreground">
                       ✦ AI 整理方案预览（{pending().items.length} 条 · 由{" "}
-                      {pending().providerUsed === "google"
-                        ? "Google Gemini"
-                        : "OpenAI Codex"}{" "}
+                      {pending().providerDisplayName ||
+                        (pending().providerUsed === "google"
+                          ? "Google Gemini"
+                          : pending().providerUsed === "claude"
+                            ? "Claude"
+                            : "Codex (OpenAI)")}{" "}
                       生成
                       {aiRunning() ? " · 实时流式更新中…" : ""}）
                     </Text>

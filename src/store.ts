@@ -21,10 +21,18 @@ import {
   type AiOrganizePlan,
   type AiOrganizeScope,
   type AiProviderChoice,
-  type AiProviderProbe,
 } from "./core/ai-organize";
 import {
-  probeLocalAiProviders,
+  AI_PROVIDER_KIND_META,
+  createDefaultProviderInstances,
+  createProviderInstance,
+  resolveExecutionOrder,
+  type AiProviderInstance,
+  type AiProviderKind,
+  type AiProviderProbeStatus,
+} from "./core/ai-providers";
+import {
+  probeAiProviderInstances,
   startAiBookmarkOrganize,
   type AiRunHandle,
   type AiRunProgress,
@@ -47,7 +55,9 @@ import { openInSource } from "./core/launcher";
 import { buildLibrary, findDuplicates } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
+  loadProviderInstances,
   loadUserData,
+  saveProviderInstances,
   saveUserData,
   writeBackupFile,
   writeExportFile,
@@ -91,6 +101,7 @@ import type {
 } from "./core/types";
 
 export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
+export type SettingsSection = "providers" | "sync" | "general";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
 
 export interface OrganizeReport {
@@ -139,7 +150,13 @@ const _lastOrganizePlan = signal<OrganizePlan | null>(null);
 const _lastAiPlan = signal<AiOrganizePlan | null>(null);
 const _lastUndoKind = signal<"rule" | "ai" | null>(null);
 const _lastOrganizeReport = signal<OrganizeReport | null>(null);
-const _aiProviders = signal<AiProviderProbe[]>([]);
+const _aiProviderInstances = signal<AiProviderInstance[]>(
+  createDefaultProviderInstances(),
+);
+const _aiProviderStatuses = signal<Record<string, AiProviderProbeStatus>>({});
+const _aiProvidersCheckedAt = signal<number | null>(null);
+const _selectedProviderId = signal<string>("codex");
+const _settingsSection = signal<SettingsSection>("providers");
 const _aiProbing = signal<boolean>(false);
 const _aiProviderChoice = signal<AiProviderChoice>("auto");
 const _aiInstruction = signal<string>(DEFAULT_AI_INSTRUCTION);
@@ -151,7 +168,9 @@ const _aiError = signal<string | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 
 let _initializedUserData = false;
+let _initializedProviders = false;
 let _persistTimer: number | undefined;
+let _persistProvidersTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
@@ -197,8 +216,42 @@ export function canUndoOrganize(): boolean {
   return _lastUndoKind() !== null;
 }
 
-export function aiProviders(): AiProviderProbe[] {
-  return _aiProviders();
+export function aiProviderInstances(): AiProviderInstance[] {
+  return _aiProviderInstances();
+}
+
+export function aiProviderStatuses(): Record<string, AiProviderProbeStatus> {
+  return _aiProviderStatuses();
+}
+
+export function aiProvidersCheckedAt(): number | null {
+  return _aiProvidersCheckedAt();
+}
+
+export function selectedProviderId(): string {
+  return _selectedProviderId();
+}
+
+export function setSelectedProviderId(id: string): void {
+  _selectedProviderId.set(id);
+}
+
+export function settingsSection(): SettingsSection {
+  return _settingsSection();
+}
+
+export function setSettingsSection(section: SettingsSection): void {
+  _settingsSection.set(section);
+}
+
+export function openProviderSettings(): void {
+  batch(() => {
+    _settingsSection.set("providers");
+    _activePage.set("settings");
+  });
+  if (untracked(() => _aiProvidersCheckedAt()) === null) {
+    void refreshAiProviders();
+  }
 }
 
 export function aiProbing(): boolean {
@@ -914,6 +967,14 @@ export async function syncAll(options?: {
         _userData.update((prev) => ({ ...loaded, ...prev }));
       }
     }
+    if (!_initializedProviders) {
+      const loadedProviders = await loadProviderInstances();
+      _initializedProviders = true;
+      _aiProviderInstances.set(loadedProviders);
+      if (loadedProviders.length > 0) {
+        _selectedProviderId.set(loadedProviders[0]!.id);
+      }
+    }
 
     if (untracked(() => _isDemoMode()) && !options?.forceReal) {
       _lastSyncedAt.set(Date.now());
@@ -1493,24 +1554,172 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
   return summary;
 }
 
+function schedulePersistProviders(): void {
+  if (_persistProvidersTimer !== undefined) {
+    clearTimeout(_persistProvidersTimer);
+  }
+  _persistProvidersTimer = setTimeout(() => {
+    _persistProvidersTimer = undefined;
+    void saveProviderInstances(untracked(() => _aiProviderInstances()));
+  }, 200) as unknown as number;
+}
+
 /**
- * Probes locally installed OpenAI (Codex CLI) and Google (Gemini CLI) local-account models.
+ * Probes all configured AI provider instances (or a single specified instance) in parallel.
  */
-export async function refreshAiProviders(): Promise<AiProviderProbe[]> {
-  if (untracked(() => _aiProbing())) return untracked(() => _aiProviders());
+export async function refreshAiProviders(
+  onlyInstanceId?: string,
+): Promise<Record<string, AiProviderProbeStatus>> {
+  if (untracked(() => _aiProbing())) {
+    return untracked(() => _aiProviderStatuses());
+  }
+  const allInstances = untracked(() => _aiProviderInstances());
+  const targets = onlyInstanceId
+    ? allInstances.filter((i) => i.id === onlyInstanceId)
+    : allInstances;
+  if (targets.length === 0) return untracked(() => _aiProviderStatuses());
+
   _aiProbing.set(true);
   try {
-    const list = await probeLocalAiProviders();
-    _aiProviders.set(list);
-    return list;
+    const probed = await probeAiProviderInstances(targets);
+    const now = Date.now();
+    batch(() => {
+      _aiProviderStatuses.update((prev) => ({ ...prev, ...probed }));
+      _aiProvidersCheckedAt.set(now);
+    });
+    return untracked(() => _aiProviderStatuses());
   } finally {
     _aiProbing.set(false);
   }
 }
 
+export function toggleAiProviderEnabled(id: string, enabled: boolean): void {
+  batch(() => {
+    _aiProviderInstances.update((list) =>
+      list.map((inst) => (inst.id === id ? { ...inst, enabled } : inst)),
+    );
+    _aiProviderStatuses.update((prev) => {
+      const existing = prev[id];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [id]: {
+          ...existing,
+          authStatus: enabled
+            ? existing.ready
+              ? existing.kind === "openai-compatible"
+                ? "configured"
+                : "authenticated"
+              : existing.installed
+                ? "unauthenticated"
+                : "not_installed"
+            : "disabled",
+        },
+      };
+    });
+    if (!enabled && untracked(() => _aiProviderChoice()) === id) {
+      _aiProviderChoice.set("auto");
+    }
+  });
+  schedulePersistProviders();
+  if (enabled && !untracked(() => _aiProviderStatuses())[id]) {
+    void refreshAiProviders(id);
+  }
+}
+
+export function updateAiProviderInstance(
+  id: string,
+  patch: Partial<AiProviderInstance>,
+): void {
+  _aiProviderInstances.update((list) =>
+    list.map((inst) => (inst.id === id ? { ...inst, ...patch, id } : inst)),
+  );
+  schedulePersistProviders();
+}
+
+export function addAiProviderInstance(
+  kind: AiProviderKind,
+  customName?: string,
+): AiProviderInstance {
+  const existing = untracked(() => _aiProviderInstances());
+  const created = createProviderInstance(kind, existing, customName);
+  batch(() => {
+    _aiProviderInstances.set([...existing, created]);
+    _selectedProviderId.set(created.id);
+  });
+  schedulePersistProviders();
+  showToast(`已添加模型提供方「${created.displayName}」`);
+  void refreshAiProviders(created.id);
+  return created;
+}
+
+export function removeAiProviderInstance(id: string): boolean {
+  const existing = untracked(() => _aiProviderInstances());
+  if (existing.length <= 1) {
+    showToast("至少保留一个模型提供方实例");
+    return false;
+  }
+  const target = existing.find((i) => i.id === id);
+  if (!target) return false;
+  const remaining = existing.filter((i) => i.id !== id);
+  batch(() => {
+    _aiProviderInstances.set(remaining);
+    _aiProviderStatuses.update((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    if (untracked(() => _selectedProviderId()) === id) {
+      _selectedProviderId.set(remaining[0]!.id);
+    }
+    if (untracked(() => _aiProviderChoice()) === id) {
+      _aiProviderChoice.set("auto");
+    }
+  });
+  schedulePersistProviders();
+  showToast(`已移除提供方「${target.displayName}」`);
+  return true;
+}
+
+export function resetAiProviderInstance(id: string): void {
+  const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
+  if (!target) return;
+  const meta = AI_PROVIDER_KIND_META[target.kind];
+  _aiProviderInstances.update((list) =>
+    list.map((inst) =>
+      inst.id === id
+        ? {
+            id: inst.id,
+            kind: inst.kind,
+            displayName: inst.builtIn ? meta.defaultName : inst.displayName,
+            enabled: inst.enabled,
+            builtIn: inst.builtIn,
+            ...(inst.kind === "openai-compatible"
+              ? {
+                  apiBaseUrl: "http://127.0.0.1:11434/v1",
+                  defaultModel: "qwen2.5:7b",
+                }
+              : {}),
+          }
+        : inst,
+    ),
+  );
+  schedulePersistProviders();
+  showToast(`已重置「${target.displayName}」为默认配置`);
+  void refreshAiProviders(id);
+}
+
+export async function copyProviderLoginCommand(command: string): Promise<void> {
+  try {
+    await Clipboard.writeText(command);
+    showToast(`已复制授权命令：${command}`);
+  } catch {
+    showToast("复制授权命令失败");
+  }
+}
+
 /**
- * Starts the local AI natural-language organization workflow:
- * fetches real website info (optional, cached) and runs OpenAI (Codex) / Google (Gemini) locally.
+ * Starts the local AI natural-language organization workflow across configured enabled provider instances.
  */
 export async function startAiOrganize(): Promise<void> {
   if (untracked(() => _aiRunning())) return;
@@ -1521,13 +1730,23 @@ export async function startAiOrganize(): Promise<void> {
     return;
   }
 
+  const orderedInstances = resolveExecutionOrder(
+    untracked(() => _aiProviderInstances()),
+    untracked(() => _aiProviderStatuses()),
+    untracked(() => _aiProviderChoice()),
+  );
+  if (orderedInstances.length === 0) {
+    showToast("当前没有已启用的模型提供方，请先前往「设置 → 模型提供方」启用");
+    return;
+  }
+
   batch(() => {
     _aiRunning.set(true);
     _aiError.set(null);
     _aiPendingPlan.set(null);
     _aiProgress.set({
       phase: untracked(() => _aiFetchSiteInfo()) ? "fetching" : "analyzing",
-      message: "正在准备本地 AI 整理任务…",
+      message: `正在准备使用「${orderedInstances[0]!.displayName}」整理书签…`,
       done: 0,
       total: targetItems.length,
     });
@@ -1537,7 +1756,7 @@ export async function startAiOrganize(): Promise<void> {
     items: targetItems,
     currentUserData: untracked(() => _userData()),
     instruction: untracked(() => _aiInstruction()),
-    providerChoice: untracked(() => _aiProviderChoice()),
+    instances: orderedInstances,
     fetchSiteInfo: untracked(() => _aiFetchSiteInfo()),
     onProgress: (p) => _aiProgress.set(p),
     onPartialPlan: (partial) => _aiPendingPlan.set(partial),
@@ -1552,9 +1771,12 @@ export async function startAiOrganize(): Promise<void> {
       _aiError.set(null);
     });
     const provName =
-      plan.providerUsed === "google"
+      plan.providerDisplayName ||
+      (plan.providerUsed === "google"
         ? "Google (Gemini)"
-        : "OpenAI (Codex)";
+        : plan.providerUsed === "claude"
+          ? "Claude"
+          : "Codex (OpenAI)");
     const secStr =
       plan.elapsedMs > 0 ? ` · ${(plan.elapsedMs / 1000).toFixed(1)}s` : "";
     showToast(
@@ -1621,9 +1843,12 @@ export async function applyPendingAiPlan(): Promise<boolean> {
     (item) => item.afterTitle !== item.beforeTitle,
   ).length;
   const provLabel =
-    plan.providerUsed === "google"
+    plan.providerDisplayName ||
+    (plan.providerUsed === "google"
       ? "Google 本地账号 (Gemini)"
-      : "OpenAI 本地账号 (Codex)";
+      : plan.providerUsed === "claude"
+        ? "Claude 本地账号"
+        : "Codex 本地账号 (OpenAI)");
 
   batch(() => {
     _userData.set(nextData);

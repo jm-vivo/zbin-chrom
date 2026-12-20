@@ -37,7 +37,11 @@
       "execute": ["open", "python3"],
       "env": [
         "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
+        "GEMINI_CLI_HOME",
         "GOOGLE_GENAI_USE_GCA",
         "HTTP_PROXY",
         "HTTPS_PROXY",
