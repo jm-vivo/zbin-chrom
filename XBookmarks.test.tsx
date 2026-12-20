@@ -1,0 +1,148 @@
+import { expect, open, test, type OpenOptions } from "nsh/test";
+import { fnv1aHex } from "./src/core/hash";
+
+const url = "https://x.com/analyst/status/1112223334445556667";
+const post = {
+  id: "1112223334445556667", author: "analyst", publishedAt: 1735603200000,
+  text: "Monthly performance across product categories and countries has improved significantly. Warehousing costs fell.",
+};
+const snapshot = (handle: string) => JSON.stringify({
+  schemaVersion: 1, handle, browser: "chrome", syncedAt: 1780000000000,
+  bookmarks: [handle === "team" ? post : {
+    id: "2112223334445556667", author: "maker", text: "Design for everyone.", publishedAt: 1700000000000,
+  }],
+});
+
+// Drive the actual sync code against isolated snapshots, with no browser or model access.
+function mockLibrary(launched: string[][] = []): OpenOptions["modules"] {
+  const files: Record<string, string> = {
+    "/mock/injected/x_team.json": snapshot("team"),
+    "/mock/injected/x_personal.json": snapshot("personal"),
+    "/mock/library.json": JSON.stringify({
+      [fnv1aHex(url)]: {
+        tags: ["运营/成本"], note: "Q4",
+        xTitles: { [fnv1aHex(post.text)]: "各地区仓储成本下降" },
+        xTranslations: { [fnv1aHex(post.text)]: "各品类和地区的月度表现有显著改善。仓储成本下降了。" },
+      },
+    }),
+  };
+  return {
+    process: {
+      "default.dataDir": "/mock",
+      "default.platform": "macos",
+      "default.run": (_cmd: string, args: string[]) => {
+        launched.push(args);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    },
+    "fs/promises": {
+      exists: (path: string) => path === "/mock/injected",
+      readdir: (path: string) => path === "/mock/injected" ? ["x_team.json", "x_personal.json"] : [],
+      stat: (path: string) => ({ mtimeMs: 1234, size: files[path]?.length ?? 0 }),
+      readFile: (path: string) => files[path] ?? "{}",
+      mkdir: () => {},
+      writeFile: (path: string, text: string) => { files[path] = text; },
+    },
+  };
+}
+
+test("X first run explains sync and opens the X bookmarks page without an account", async () => {
+  const app = await open("./App.tsx", { width: 860, height: 520, platform: "macos", locale: "zh-CN" });
+  await app.press("id:nav-x");
+  expect(app.shows("id:x-guide")).toBe(true);
+  expect(app.layout("id:x-start")?.clipped).toBe(false);
+  await app.press("id:x-start");
+  expect(app.openedUrls()).toEqual(["https://x.com/i/bookmarks"]);
+  await app.press("id:nav-all");
+  expect(app.shows("id:pick-import-btn")).toBe(true);
+});
+
+test("X history filters by account, post body, translated text and tags and opens exact links", async () => {
+  const launched: string[][] = [];
+  const app = await open("./App.tsx", {
+    width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules: mockLibrary(launched),
+  });
+  await app.press("id:nav-x");
+  await app.waitUntil(() => app.shows("id:x-detail"), { timeout: 1000 });
+  expect(app.texts()).toContain("各品类和地区的月度表现有显著改善。仓储成本下降了。");
+  await app.press("id:x-toggle-language");
+  expect(app.texts()).toContain(post.text);
+  await app.press("id:source-chip-ext:x_personal");
+  expect(app.texts()).toContain("Design for everyone.");
+  await app.press("id:x-translate");
+  expect(app.shows("id:x-translate-codex")).toBe(true);
+  await app.press("id:source-chip-ext:x_team");
+  expect(app.shows("id:x-translate-codex")).toBe(false);
+  await app.press("id:x-auto");
+  expect(app.shows("id:x-tag-codex")).toBe(true);
+  expect(app.texts().join(" ")).toContain("为 @team 开启");
+  await app.press("id:x-auto");
+  await app.press("id:filter-toggle");
+  await app.press("id:x-filter-运营/成本");
+  expect(app.value("id:main-search-input")).toBe('tag:"运营/成本"');
+  expect(app.shows("id:x-toolbar")).toBe(true);
+  await app.press("id:filter-toggle");
+  await app.clear("id:main-search-input");
+  await app.type("id:main-search-input", "仓储 Warehousing tag:运营");
+  expect(app.shows("id:x-toggle-language")).toBe(true);
+  await app.press("id:inspector-copy-btn");
+  expect(app.clipboard()).toBe(url);
+  await app.press("id:inspector-open-btn");
+  expect(launched).toHaveLength(0);
+  await app.press("id:launch-browser-only-btn");
+  expect(launched).toEqual([["-a", "Google Chrome", url]]);
+  await app.clear("id:main-search-input");
+  await app.type("id:main-search-input", "AI & 供应链");
+  await app.press("id:x-search");
+  expect(app.openedUrls()).toContain("https://x.com/search?q=AI%20%26%20%E4%BE%9B%E5%BA%94%E9%93%BE&src=typed_query");
+  await app.press("id:clear-library-filters");
+  expect(app.shows("id:x-toolbar")).toBe(true);
+  await app.press("id:open-quick-search-btn");
+  await app.type("id:quick-search-panel", "仓储");
+  expect(app.texts().join(" ")).toContain("@analyst");
+});
+
+test("X titles match in Bookmarks and Tags, and one-click confirmation respects the selected account", async () => {
+  const app = await open("./App.tsx", {
+    width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules: mockLibrary(),
+  });
+  await app.waitUntil(() => app.shows("id:bookmark-row-" + fnv1aHex(url)));
+  expect(app.texts().join(" ")).toContain("各地区仓储成本下降");
+  await app.press("id:nav-tags-page");
+  await app.press("id:tag-tree-child-运营/成本");
+  expect(app.texts().join(" ")).toContain("各地区仓储成本下降");
+  await app.press("id:nav-x");
+  await app.press("id:source-chip-ext:x_team");
+  expect(app.shows("id:x-post-title")).toBe(true);
+  await app.type("id:main-search-input", "各地区仓储成本下降");
+  expect(app.shows("id:x-detail")).toBe(true);
+  await app.press("id:nav-organize-page");
+  expect(app.enabled("id:start-ai-organize-btn")).toBe(true);
+  expect(app.texts().join(" ")).toContain("待处理：1 条书签");
+  expect(app.texts().join(" ")).toContain("1 条 X 帖子正文");
+  expect(app.enabled("id:ai-fetch-site-switch")).toBe(false);
+  expect(app.enabled("id:run-auto-organize-btn")).toBe(false);
+  await app.press("id:organize-scope-btn-all");
+  expect(app.texts().join(" ")).toContain("2 条 X 帖子正文");
+});
+
+test("small X view keeps model choices in reach and never silently falls back to a different account", async () => {
+  const app = await open("./App.tsx", {
+    width: 860, height: 520, platform: "macos", locale: "en-US", modules: mockLibrary(),
+    storage: { "x.autoTag.providers": JSON.stringify({ "ext:x_personal": "removed" }) },
+  });
+  await app.press("id:nav-x");
+  await app.press("id:source-chip-ext:x_personal");
+  await app.press("id:x-auto");
+  expect(app.shows("id:x-retry")).toBe(true);
+  await app.press("id:x-stop");
+  expect(JSON.parse(app.storage()["x.autoTag.providers"])).toEqual({});
+  await app.press("id:x-translate");
+  for (const id of ["nav-x", "nav-settings-page", "x-open-history", "x-auto",
+    "x-tag-codex", "x-translate-codex", "inspector-open-btn"]) {
+    const box = app.layout("id:" + id)!;
+    expect([id, box.clipped, box.x + box.width <= 860]).toEqual([id, false, true]);
+  }
+  expect(app.texts().join(" ")).toContain("Enable for @personal");
+  expect(app.texts().join(" ")).not.toContain("运营/成本");
+});

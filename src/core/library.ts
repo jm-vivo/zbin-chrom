@@ -7,9 +7,11 @@ import type {
   Occurrence,
   RawBookmark,
   UserData,
+  XPost,
 } from "./types";
 
 interface GroupBucket {
+  xPost?: XPost;
   id: string;
   canonicalUrl: string;
   url: string;
@@ -30,6 +32,7 @@ export function buildLibrary(
   userData: UserData = {},
   normalizeOpts?: Partial<NormalizeOptions>,
   healthByCanonicalUrl: Record<string, HealthState> = {},
+  preferredSource?: string | null,
 ): LibraryItem[] {
   const buckets = new Map<string, GroupBucket>();
 
@@ -57,9 +60,15 @@ export function buildLibrary(
       buckets.set(canonical, bucket);
     }
 
+    // A browser bookmark of the same URL may have a newer title but no post body.
+    if (bm.xPost && (!bucket.xPost || bm.xPost.text.length > bucket.xPost.text.length)) {
+      bucket.xPost = bm.xPost;
+    }
+
     if (!bucket.seenKeys.has(occKey)) {
       bucket.seenKeys.add(occKey);
       bucket.occurrences.push({
+        xPost: bm.xPost,
         sourceId: bm.sourceId,
         guid: bm.guid,
         folderPath: [...bm.folderPath],
@@ -100,8 +109,13 @@ export function buildLibrary(
     const meta = userData[bucket.id];
     if (meta?.hidden) continue;
 
-    const preferredTitle =
-      meta?.title && meta.title.trim() ? meta.title.trim() : bucket.title;
+    const occurrence = bucket.xPost && preferredSource
+      ? bucket.occurrences.find(o => o.sourceId === preferredSource && o.xPost)
+      : undefined;
+    const post = occurrence?.xPost ?? bucket.xPost;
+    const postHash = post && fnv1aHex(post.text);
+    const preferredTitle = (postHash && meta?.xTitles?.[postHash]) ||
+      meta?.title?.trim() || occurrence?.title || bucket.title;
     const tags = meta?.tags
       ? Array.from(
           new Set(meta.tags.map((t) => t.trim()).filter((t) => t.length > 0)),
@@ -113,6 +127,8 @@ export function buildLibrary(
 
     items.push({
       id: bucket.id,
+      xPost: post,
+      translation: postHash && meta?.xTranslations?.[postHash],
       url: bucket.url,
       canonicalUrl: bucket.canonicalUrl,
       title: preferredTitle,

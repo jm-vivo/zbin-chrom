@@ -9,6 +9,7 @@ import type {
   RawBookmark,
   Source,
   SourceIdentityKind,
+  XPost,
 } from "./types";
 import { pruneSnapshots } from "./sync-diff";
 
@@ -461,6 +462,59 @@ export function buildInjectedSource(
   return { source, bookmarks };
 }
 
+const X_HANDLE = /^[A-Za-z0-9_]{1,15}$/;
+
+/** X snapshots are per signed-in handle, independent of the browser's own account. */
+export function buildXSource(text: string): { source: Source; bookmarks: RawBookmark[] } {
+  const snapshot = JSON.parse(text) as {
+    schemaVersion: number;
+    browser: BrowserKind;
+    handle: string;
+    syncedAt: number;
+    bookmarks: XPost[];
+  };
+  if (snapshot?.schemaVersion !== 1 || !VALID_BROWSERS.has(snapshot.browser)
+    || typeof snapshot.handle !== "string" || !X_HANDLE.test(snapshot.handle)
+    || !Number.isSafeInteger(snapshot.syncedAt) || snapshot.syncedAt < 0
+    || !Array.isArray(snapshot.bookmarks)) {
+    throw new Error("Invalid X bookmark snapshot");
+  }
+  const account = `@${snapshot.handle}`;
+  const id = `ext:x_${snapshot.handle.toLowerCase()}`;
+  const source: Source = {
+    id,
+    browser: snapshot.browser,
+    profileDir: account,
+    name: `X · ${account}`,
+    account,
+    origin: "x",
+    bookmarksPath: "https://x.com/i/bookmarks",
+    enabled: true,
+    lastSyncedAt: snapshot.syncedAt,
+    mtimeMs: snapshot.syncedAt,
+  };
+  const bookmarks = snapshot.bookmarks.map((post): RawBookmark => {
+    if (typeof post?.id !== "string" || !/^[1-9][0-9]{0,19}$/.test(post.id)
+      || typeof post.author !== "string" || !X_HANDLE.test(post.author)
+      || typeof post.text !== "string" || (post.text.length > 30000 && Array.from(post.text).length > 30000)
+      || !Number.isSafeInteger(post.publishedAt) || post.publishedAt < 0 || post.publishedAt > 8640000000000000) {
+      throw new Error("Invalid X post");
+    }
+    const summary = post.text.trim().replace(/\s+/g, " ");
+    const prefix = summary.length > 80 ? Array.from(summary).slice(0, 80).join("") : summary;
+    return {
+      sourceId: id,
+      guid: `${id}:${post.id}`,
+      title: `@${post.author} · ${prefix || post.id}${prefix.length < summary.length ? "…" : ""}`,
+      url: `https://x.com/${post.author}/status/${post.id}`,
+      folderPath: ["X", account],
+      dateAdded: post.publishedAt,
+      xPost: post,
+    };
+  });
+  return { source, bookmarks };
+}
+
 function resolveInjectedDir(dataDirOverride?: string | null): string | null {
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
@@ -830,6 +884,10 @@ export async function readInjectedSignature(
       const stats = await fsImpl.stat(join(dir, file));
       if (typeof stats.isFile === "function" && !stats.isFile()) continue;
       parts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+      if (file.startsWith("x_") && await fsImpl.exists(join(dir, file + ".delta"))) {
+        const delta = await fsImpl.stat(join(dir, file + ".delta"));
+        parts.push(`${file}.delta:${Math.floor(delta.mtimeMs)}:${delta.size}`);
+      }
     }
     const statePath = resolveMigrationStatePath(dir);
     if (await fsImpl.exists(statePath)) {
@@ -861,6 +919,9 @@ export async function removeInjectedAccount(
   try {
     const filePath = join(dir, `${key}.json`);
     if (await fsImpl.exists(filePath)) {
+      if (key.startsWith("x_") && await fsImpl.exists(filePath + ".delta")) {
+        await fsImpl.unlink(filePath + ".delta");
+      }
       await fsImpl.unlink(filePath);
       removed = true;
     }
@@ -1707,13 +1768,28 @@ export async function loadInjectedAccounts(
       if (typeof stats.isFile === "function" && !stats.isFile()) continue;
       sigParts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
       const text = await fsImpl.readFile(fullPath, "utf8");
-      const payload = parseInjectedPayload(text);
+      const isX = file.startsWith("x_");
       const fileKey = file.slice(0, -".json".length);
-      const built = buildInjectedSource(payload, { storageKey: fileKey });
+      let built = isX ? buildXSource(text) : buildInjectedSource(parseInjectedPayload(text), { storageKey: fileKey });
+      if (isX && await fsImpl.exists(fullPath + ".delta")) {
+        const delta = await fsImpl.stat(fullPath + ".delta");
+        sigParts.push(`${file}.delta:${Math.floor(delta.mtimeMs)}:${delta.size}`);
+        const lines = (await fsImpl.readFile(fullPath + ".delta", "utf8")).split("\n");
+        lines.pop(); // A batch is committed only after its trailing newline.
+        const entries = new Map(built.bookmarks.map(item => [item.guid, item]));
+        for (const line of lines) {
+          const next = buildXSource(line);
+          if (next.source.id !== built.source.id) throw new Error("X account mismatch");
+          built.source = next.source;
+          for (const item of next.bookmarks) entries.set(item.guid, item);
+        }
+        built.bookmarks = [...entries.values()];
+      }
+      if (isX && built.source.id !== `ext:${fileKey}`) continue;
       loadedKeys.add(built.source.id.slice("ext:".length));
       loadedKeys.add(fileKey);
       sources.push(built.source);
-      rawBookmarks.push(...built.bookmarks);
+      for (const bookmark of built.bookmarks) rawBookmarks.push(bookmark);
     } catch {
       // Skip corrupted files cleanly
     }
@@ -1744,6 +1820,7 @@ export async function loadInjectedAccounts(
 
 /**
  * Self-contained loopback-only (127.0.0.1) Python 3 HTTP sync bridge for the companion Chrome extension.
+ * Atomically saves browser profiles and incremental X histories into `${dataDir}/injected/`.
  * Enforces the exact same persistent profile identity, UTF-8 FNV-1a hashing, backup-first legacy
  * upgrade protection, and ambiguity review protocol as TypeScript `account-bridge.ts`.
  */
@@ -1754,6 +1831,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
 MAX_BYTES = 32 * 1024 * 1024
+BROWSERS = ("chrome", "edge", "brave", "arc", "vivaldi", "chromium")
+X_WRITE_LOCK = threading.Lock()
 LEGACY_BACKUP_DIR = os.path.join(INJECTED_DIR, "legacy-backup")
 MIGRATIONS_DIR = os.path.join(INJECTED_DIR, "migrations")
 MIGRATION_STATE_PATH = os.path.join(MIGRATIONS_DIR, "state.json")
@@ -1820,6 +1899,117 @@ def count_urls(nodes):
         if isinstance(children, list):
             stack.extend(children)
     return total
+
+def save_snapshot(target, payload):
+    # Ignore unfinished files in desktop polling and /health.
+    fd, tmp = tempfile.mkstemp(dir=INJECTED_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            # NSH cannot load a single file larger than 64 MiB.
+            if f.tell() > 64 * 1024 * 1024:
+                raise OverflowError()
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def valid_handle(value):
+    return isinstance(value, str) and re.fullmatch("[A-Za-z0-9_]{1,15}", value)
+
+def valid_post(post):
+    return (isinstance(post, dict)
+        and isinstance(post.get("id"), str) and re.fullmatch("[1-9][0-9]{0,19}", post["id"])
+        and valid_handle(post.get("author"))
+        and isinstance(post.get("text"), str) and len(post["text"]) <= 30000
+        and type(post.get("publishedAt")) is int and 0 <= post["publishedAt"] <= 8640000000000000)
+
+class InvalidSnapshot(Exception):
+    pass
+
+def read_x_history(target, handle):
+    posts = {}
+    latest = {}
+    if not os.path.exists(target):
+        if os.path.exists(target + ".delta"):
+            raise InvalidSnapshot()
+        return posts, latest
+    def apply(record):
+        if (not isinstance(record, dict) or record.get("schemaVersion") != 1
+            or not valid_handle(record.get("handle")) or record["handle"].lower() != handle.lower()
+            or not isinstance(record.get("bookmarks"), list) or not all(map(valid_post, record["bookmarks"]))
+            or type(record.get("syncedAt")) is not int):
+            raise InvalidSnapshot()
+        posts.update((item["id"], item) for item in record["bookmarks"])
+        latest.update(record)
+    try:
+        with open(target, encoding="utf-8") as f:
+            apply(json.load(f))
+        if os.path.exists(target + ".delta"):
+            with open(target + ".delta", "rb") as f:
+                for line in f:
+                    # A crash can leave a partial final record. Only newlines commit batches.
+                    if line.endswith(bytes([10])):
+                        apply(json.loads(line))
+    except (ValueError, RecursionError) as e:
+        raise InvalidSnapshot() from e
+    return posts, latest
+
+def append_x_delta(path, record):
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + bytes([10])
+    with open(path, "a+b") as f:
+        size = f.tell()
+        if size:
+            f.seek(-1, 2)
+            if f.read(1) != bytes([10]):
+                f.seek(0)
+                size = f.read().rfind(bytes([10])) + 1
+                f.truncate(size)
+        if size + len(line) > 64 * 1024 * 1024:
+            raise OverflowError()
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+def merge_x_bookmarks(data, browser):
+    handle, batch = data.get("handle"), data["bookmarks"]
+    if (type(data.get("schemaVersion")) is not int or data["schemaVersion"] != 1
+        or not valid_handle(handle) or not 1 <= len(batch) <= 100):
+        raise ValueError()
+    incremental = data.get("incremental") is True
+    failed = []
+    for item in batch:
+        if not valid_post(item):
+            if not incremental or not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                raise ValueError()
+            failed.append(item["id"])
+    target = os.path.join(INJECTED_DIR, "x_" + handle.lower() + ".json")
+    with X_WRITE_LOCK:
+        posts, previous = read_x_history(target, handle)
+        changed = {}
+        for item in batch:
+            if item["id"] in failed:
+                continue
+            old = posts.get(item["id"], {})
+            text = item["text"].strip()
+            if not text or (text.endswith("…") and old.get("text", "").startswith(text[:-1])):
+                text = old.get("text", text)
+            post = {
+                "id": item["id"], "author": item["author"], "text": text,
+                "publishedAt": item["publishedAt"] or old.get("publishedAt", 0),
+            }
+            if old != post:
+                changed[item["id"]] = posts[item["id"]] = post
+        stamp = previous.get("syncedAt", 0)
+        if changed:
+            stamp = max(stamp + 1, int(time.time() * 1000))
+            record = {"schemaVersion": 1, "handle": handle, "browser": browser, "syncedAt": stamp}
+            if previous and (incremental or os.path.exists(target + ".delta")):
+                append_x_delta(target + ".delta", dict(record, bookmarks=list(changed.values())))
+            else:
+                save_snapshot(target, dict(record, bookmarks=list(posts.values())))
+        return {"ok": True, "bookmarkCount": len(posts), "syncedAt": stamp,
+                "written": len(changed), "failedIds": failed}
 
 def atomic_write_text(target_path, text):
     parent = os.path.dirname(target_path)
@@ -1966,7 +2156,8 @@ def classify_legacy_matches(profile_name, account_email, account_id, legacy_list
 
     return ("none", None, [])
 
-def list_accounts_and_migrations():
+def list_accounts_and_migrations(include_x=False):
+    x_accounts = []
     items = []
     existing_keys = set()
     try:
@@ -1978,6 +2169,13 @@ def list_accounts_and_migrations():
                 continue
             file_key = fn[:-5]
             try:
+                if fn.startswith("x_"):
+                    with X_WRITE_LOCK:
+                        posts, d = read_x_history(p, fn[2:-5])
+                    x_accounts.append({
+                        "handle": d["handle"], "syncedAt": d["syncedAt"], "bookmarkCount": len(posts),
+                    })
+                    continue
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
                 if not isinstance(d, dict):
@@ -2028,7 +2226,7 @@ def list_accounts_and_migrations():
             copy_rev = dict(rev)
             copy_rev["candidates"] = cands
             pending.append(copy_rev)
-    return items, pending
+    return (items, pending, x_accounts) if include_x else (items, pending)
 
 def ingest_payload(data):
     browser = normalize_browser(data.get("browser"))
@@ -2217,11 +2415,25 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         return
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        self.extension_origin = None
+        if (host not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+            or (origin is not None and not re.fullmatch("chrome-extension://[a-p]{32}", origin))):
+            self._send_json(403, {"ok": False, "error": "forbidden"})
+            return False
+        self.extension_origin = origin
+        return True
+
     def _cors(self):
-        origin = self.headers.get("Origin", "*")
-        self.send_header("Access-Control-Allow-Origin", origin if origin else "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        if self.extension_origin:
+            self.send_header("Access-Control-Allow-Origin", self.extension_origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Cache-Control", "no-store")
 
     def _send_json(self, status, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -2240,16 +2452,32 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health" or self.path == "/api/health":
             with STORAGE_LOCK:
-                accs, pending = list_accounts_and_migrations()
+                accs, pending, x_accounts = list_accounts_and_migrations(include_x=True)
             self._send_json(200, {
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
                 "accountsCount": len(accs),
                 "accounts": accs,
+                "xBookmarks": True, "xIncremental": True,
+                "xAccounts": x_accounts,
                 "pendingMigrationsCount": len(pending),
                 "pendingMigrations": pending,
             })
+            return
+        if self.path.startswith("/api/x-index/"):
+            handle = self.path.split("/")[-1].lower()
+            if not valid_handle(handle):
+                self._send_json(400, {"ok": False, "error": "invalid_handle"})
+                return
+            try:
+                with X_WRITE_LOCK:
+                    posts, latest = read_x_history(os.path.join(INJECTED_DIR, "x_" + handle + ".json"), handle)
+                signatures = {key: fnv1a_utf8(json.dumps([v["author"], v["publishedAt"], v["text"]],
+                              ensure_ascii=False, separators=(",", ":"))) for key, v in posts.items()}
+                self._send_json(200, {"ok": True, "signatures": signatures, "syncedAt": latest.get("syncedAt", 0)})
+            except (InvalidSnapshot, OSError):
+                self._send_json(409, {"ok": False, "error": "invalid_snapshot"})
             return
         if self.path == "/api/accounts":
             with STORAGE_LOCK:
@@ -2264,8 +2492,11 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
-        if self.path not in ("/api/inject", "/api/v2/inject"):
+        if self.path not in ("/api/inject", "/api/v2/inject", "/api/x-bookmarks"):
             self._send_json(404, {"ok": False, "error": "not_found"})
+            return
+        if self.headers.get_content_type() != "application/json":
+            self._send_json(415, {"ok": False, "error": "json_required"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -2282,6 +2513,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not isinstance(data, dict) or not isinstance(data.get("bookmarks"), list):
             self._send_json(400, {"ok": False, "error": "missing_bookmarks"})
+            return
+
+        browser = str(data.get("browser", "chrome" if self.path == "/api/inject" else "")).lower()
+        if browser not in BROWSERS:
+            self._send_json(400, {"ok": False, "error": "invalid_browser"})
+            return
+        if self.path == "/api/x-bookmarks":
+            try:
+                result = merge_x_bookmarks(data, browser)
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "invalid_x_bookmarks"})
+            except InvalidSnapshot:
+                self._send_json(409, {"ok": False, "error": "invalid_snapshot"})
+            except OverflowError:
+                self._send_json(413, {"ok": False, "error": "snapshot_too_large"})
+            except OSError:
+                self._send_json(500, {"ok": False, "error": "snapshot_write_failed"})
+            else:
+                self._send_json(200, result)
             return
 
         if (self.path == "/api/v2/inject" or data.get("schemaVersion") == 2) and not normalize_profile_id(data.get("profileId")):
@@ -2313,6 +2563,7 @@ class ReusableServer(ThreadingHTTPServer):
 if "--no-serve" not in sys.argv[3:] and os.environ.get("ZBIN_BRIDGE_LIBRARY_ONLY") != "1":
     try:
         srv = ReusableServer(("127.0.0.1", PORT), Handler)
+        PORT = srv.server_port
     except OSError as e:
         print(json.dumps({"status": "port_in_use", "error": str(e)}), flush=True)
         sys.exit(0)

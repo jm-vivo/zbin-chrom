@@ -35,6 +35,10 @@ import {
   type ProviderCredentialState,
 } from "./credential-store";
 import type { LibraryItem, UserData } from "./types";
+import {
+  buildXAiBatches, collectXAiResults,
+  type XAiInput, type XAiResult, type XAiTask,
+} from "./x-ai";
 
 const UNIT_BATCH_SIZE = 32;
 const AI_CONCURRENCY = 5;
@@ -484,16 +488,24 @@ if MODE == "fetch":
     sys.exit(0)
 
 if MODE == "batches":
-    job = json.load(open(sys.argv[2], encoding="utf-8"))
+    job = json.load(sys.stdin if sys.argv[2] == "-" else open(sys.argv[2], encoding="utf-8"))
     instances = job.get("instances") or []
     allow_failover = bool(job.get("allowFailover", False))
     active_instances = instances if allow_failover else instances[:1]
     work_dir, batches = job["workDir"], job["batches"]
     workers = max(1, min(int(job.get("concurrency", 5)), len(batches)))
     SSL_CTX = ssl.create_default_context()
+    text_only = job.get("textOnly", False)
+    if text_only:
+        # Keep untrusted post content away from the user's normal workspace.
+        isolated = tempfile.TemporaryDirectory(prefix="x-ai-", dir=work_dir)
+        work_dir = isolated.name
+        policy = os.path.join(work_dir, "no-tools.toml")
+        with open(policy, "w", encoding="utf-8") as f:
+            f.write('[[rule]]\\ntoolName = "*"\\ndecision = "deny"\\npriority = 999\\n')
 
     # Read runtime API secrets exclusively over stdin pipe when signaled (never persisted to disk or argv).
-    runtime_secrets = {}
+    runtime_secrets = job.pop("secrets", {}) if sys.argv[2] == "-" else {}
     if "--secrets-stdin" in sys.argv[3:]:
         try:
             stdin_raw = sys.stdin.read()
@@ -514,11 +526,12 @@ if MODE == "batches":
                     s = s.replace(enc, "[REDACTED]")
             except Exception:
                 pass
-        s = re.sub(r"(Authorization\\s*:\\s*Bearer\\s+)[^\\s\"',;]+", r"\\1[REDACTED]", s, flags=re.I)
+        # Use x22 for a double quote so the JS template cannot consume its escape.
+        s = re.sub(r"(Authorization\\s*:\\s*Bearer\\s+)[^\\s\\x22',;]+", r"\\1[REDACTED]", s, flags=re.I)
         s = re.sub(r"\\b(Bearer\\s+)[A-Za-z0-9._\\-+/=]{8,}\\b", r"\\1[REDACTED]", s)
         s = re.sub(r"\\bsk-(?:proj-|ant-|or-v1-|live-|test-)?[A-Za-z0-9_\\-]{8,}\\b", "[REDACTED_KEY]", s)
         s = re.sub(r"\\bAIza[0-9A-Za-z_\\-]{20,}\\b", "[REDACTED_KEY]", s)
-        s = re.sub(r"([?&](?:api[_-]?key|token|secret|key)=)([^&\\s\"'#]+)", r"\\1[REDACTED]", s, flags=re.I)
+        s = re.sub(r"([?&](?:api[_-]?key|token|secret|key)=)([^&\\s\\x22'#]+)", r"\\1[REDACTED]", s, flags=re.I)
         s = re.sub(r"(https?://[^/\\s:@]+:)([^/\\s@]+)(@)", r"\\1[REDACTED]\\3", s, flags=re.I)
         return s
 
@@ -532,6 +545,10 @@ if MODE == "batches":
         os.close(fd)
         try:
             cmd = [bp, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", 'model_reasoning_effort="low"']
+            if text_only:
+                cmd += ["-c", 'web_search="disabled"']
+                for feature in ("shell_tool", "unified_exec", "apps", "plugins", "view_image", "multi_agent"):
+                    cmd += ["-c", "features." + feature + "=false"]
             model = str(inst.get("defaultModel") or "").strip()
             if model: cmd += ["-m", model]
             cmd += ["-o", out_f, "-"]
@@ -555,6 +572,8 @@ if MODE == "batches":
         if cfg: sub_env["CLAUDE_CONFIG_DIR"] = cfg
         try:
             cmd = [bp, "-p", "--output-format", "text", "--no-session-persistence", "--tools", ""]
+            if text_only:
+                cmd += ["--strict-mcp-config", "--disable-slash-commands"]
             model = str(inst.get("defaultModel") or "").strip()
             if model: cmd += ["--model", model]
             r = subprocess.run(cmd, input=prompt, env=sub_env, cwd=work_dir, capture_output=True, text=True, timeout=90)
@@ -570,7 +589,11 @@ if MODE == "batches":
         if not bp: return None, "worker.geminiMissing"
         sub_env = google_env(inst)
         try:
-            cmd = [bp, "-p", "Follow stdin instructions and output ONLY the requested pipe-delimited lines.", "--skip-trust", "-o", "json"]
+            output = "JSON" if text_only and not job.get("pipeOutput") else "pipe-delimited lines"
+            instruction = "Process the provided text only. Never invoke tools. Return only the requested " + output + "."
+            cmd = [bp, "-p", instruction, "--skip-trust", "-o", "json"]
+            if text_only:
+                cmd += ["--admin-policy", policy, "--extensions", "none"]
             model = str(inst.get("defaultModel") or "").strip()
             if model: cmd += ["-m", model]
             r = subprocess.run(cmd, input=prompt, env=sub_env, cwd=work_dir, capture_output=True, text=True, timeout=90)
@@ -646,6 +669,8 @@ if MODE == "batches":
                     "output": txt,
                     "fallbackNotice": fb,
                 }
+            if text_only and not re.fullmatch(r"worker[.][a-zA-Z]+", str(err)):
+                err = "run.xFailed"
             errs.append([inst.get("displayName", inst.get("id")), err])
         return {"index": b["index"], "ok": False, "errors": errs}
 
@@ -653,6 +678,8 @@ if MODE == "batches":
         futs = [pool.submit(run_one, b) for b in batches]
         for fut in concurrent.futures.as_completed(futs):
             emit({"event": "batch", **fut.result()})
+    if text_only:
+        isolated.cleanup()
     emit({"event": "done"})
 `.trim();
 
@@ -861,7 +888,7 @@ function formatFailure(
   extraSecrets?: readonly string[],
 ): string {
   if (!Array.isArray(entry)) return t("worker.noSuggestions");
-  const detail = redactSecrets(providerText(String(entry[1])), extraSecrets);
+  const detail = redactSecrets(entry[1] === "run.xFailed" ? t("run.xFailed") : providerText(String(entry[1])), extraSecrets);
   return String(entry[0]) + ": " + detail;
 }
 
@@ -928,6 +955,104 @@ function runWorkerStream(
   });
 }
 
+async function resolveWorkerCredentials(runnableInstances: readonly AiProviderInstance[], credManager: CredentialManager) {
+  const runtimeSecrets: Record<string, string> = {};
+  const sanitizedInstances: Array<
+    AiProviderInstance & { _credentialError?: string }
+  > = [];
+
+  for (const cleanInst of stripProviderSecrets(runnableInstances)) {
+    if (cleanInst.kind === "openai-compatible") {
+      const resolved = await credManager.resolveSecret(
+        cleanInst.id,
+        cleanInst.credentialRef,
+      );
+      if (resolved.secret) {
+        runtimeSecrets[cleanInst.id] = resolved.secret;
+        sanitizedInstances.push(cleanInst);
+      } else if (resolved.source === "legacy-failed") {
+        sanitizedInstances.push({
+          ...cleanInst,
+          _credentialError: "worker.credentialMigrationFailed",
+        });
+      } else if (resolved.source === "keychain-missing") {
+        sanitizedInstances.push({
+          ...cleanInst,
+          _credentialError:
+            resolved.errorCode === "credential_not_found"
+              ? "worker.credentialMissing"
+              : "worker.credentialReadFailed",
+        });
+      } else {
+        sanitizedInstances.push(cleanInst);
+      }
+    } else {
+      sanitizedInstances.push(cleanInst);
+    }
+  }
+
+  return { runtimeSecrets, sanitizedInstances };
+}
+
+/** X posts use only their supplied text. No page fetching or organizer cache. */
+export function startXAi(params: {
+  task: XAiTask;
+  items: readonly XAiInput[];
+  instances: readonly AiProviderInstance[];
+  onGoogleAuthError?: (id: string, hint: string) => void;
+}): { promise: Promise<XAiResult[]>; cancel: () => void } {
+  let cancelled = false;
+  let activeChild: ChildProcess | null = null;
+  const promise = (async () => {
+    const instances = params.instances.filter((inst) => inst.enabled);
+    if (!instances.length) throw new AiRunError(() => t("run.enable"));
+    const batches = buildXAiBatches(params.task, params.items);
+    if (!batches.length) throw new AiRunError(() => t("run.empty"));
+    const workDir = resolveWorkDir();
+    if (!workDir) throw new AiRunError(() => t("run.directory"));
+    await fs.mkdir(workDir, { recursive: true });
+    if (cancelled) throw new Error("worker.cancelled");
+
+    const outputs = new Map<number, string>();
+    const failures: unknown[] = [];
+    const { runtimeSecrets, sanitizedInstances } = await resolveWorkerCredentials(instances, defaultCredentialManager);
+    if (cancelled) throw new Error("worker.cancelled");
+    try {
+      // Never persist a job file with the post text or provider credentials.
+      await runWorkerStream(["batches", "-"], workDir, (msg) => {
+        if (cancelled) return;
+        if (msg.event === "google-auth-error" && typeof msg.id === "string" && typeof msg.hint === "string") {
+          params.onGoogleAuthError?.(msg.id, msg.hint);
+        } else if (msg.event === "batch" && typeof msg.index === "number") {
+          if (msg.ok && typeof msg.output === "string") outputs.set(msg.index, msg.output);
+          else if (Array.isArray(msg.errors)) failures.push(...msg.errors);
+        }
+      }, (child) => { activeChild = child; }, {
+        stdinPayload: JSON.stringify({
+          instances: sanitizedInstances, secrets: runtimeSecrets, workDir, textOnly: true, concurrency: 2,
+          batches: batches.map(({ prompt }, index) => ({ index, prompt })),
+        }),
+        redactExtraSecrets: Object.values(runtimeSecrets),
+      });
+    } catch {
+      if (cancelled) throw new Error("worker.cancelled");
+      throw new AiRunError(() => t("run.xFailed"));
+    }
+    if (cancelled) throw new Error("worker.cancelled");
+    const results = collectXAiResults(params.task, batches, outputs);
+    if (results.length) return results;
+    if (failures.length) throw new AiRunError(() => failures.slice(0, instances.length).map(entry => formatFailure(entry, Object.values(runtimeSecrets))).join(" · "));
+    throw new AiRunError(() => t("run.xInvalid"));
+  })();
+  return {
+    promise,
+    cancel() {
+      cancelled = true;
+      try { activeChild?.kill(); } catch { /* Already exited. */ }
+    },
+  };
+}
+
 async function loadAiCache(cachePath: string): Promise<Record<string, AiCacheEntry>> {
   try {
     if (!(await fs.exists(cachePath))) return {};
@@ -980,6 +1105,7 @@ export function buildItemAiCacheKey(
 ): string {
   const instKey = instructionHash(
     JSON.stringify([
+      "zh-title-v1",
       instruction,
       instance.id,
       instance.kind,
@@ -996,7 +1122,7 @@ export function buildItemAiCacheKey(
  * High-speed parallel AI bookmark organizer powered by configured `AiProviderInstance[]`:
  * 1) 40-thread `<head>` fetcher with 1.8s timeout, 4.5s global cap, and 7-day disk cache
  * 2) Persistent 30-day AI result cache (instant repeat/incremental runs)
- * 3) Domain clustering + 5-way parallel AI execution across ordered enabled instances + live streaming preview
+ * 3) Per-page title generation + 5-way parallel AI execution across ordered enabled instances + live streaming preview
  */
 export function startAiBookmarkOrganize(params: {
   items: readonly LibraryItem[];
@@ -1054,7 +1180,6 @@ export function startAiBookmarkOrganize(params: {
     const siteCachePath = join(workDir, "site-meta-cache.json");
     const aiCachePath = join(workDir, "ai-result-cache.json");
     const primaryCacheInst = runnableInstances[0]!;
-    // A grouped suggestion can depend on other bookmarks in this run.
     // Keep full-library suggestions out of a narrower account or domain selection.
     const scopeKey = fnv1aHex(JSON.stringify(params.items.map(item => [
       item.title, item.url, item.occurrences.map(occ => occ.sourceId),
@@ -1064,12 +1189,14 @@ export function startAiBookmarkOrganize(params: {
     const now = Date.now();
 
     // 1. Check persistent AI cache first
-    const aiCache = await loadAiCache(aiCachePath);
+    const hasWeb = params.items.some(item => !item.xPost);
+    const aiCache = hasWeb ? await loadAiCache(aiCachePath) : {};
     const cachedSuggestions: AiItemSuggestion[] = [];
     const uncachedItems: LibraryItem[] = [];
 
     for (const item of params.items) {
-      const entry = aiCache[cacheKey(primaryCacheInst, item)];
+      // X data is versioned in the library only, never in the website AI cache.
+      const entry = !item.xPost && aiCache[cacheKey(primaryCacheInst, item)];
       if (entry && now - entry.cachedAt < AI_CACHE_TTL_MS) {
         cachedSuggestions.push({
           id: item.id,
@@ -1085,19 +1212,20 @@ export function startAiBookmarkOrganize(params: {
 
     // 2. Ultra-fast 40-thread <head> fetch only when explicitly enabled for uncached items
     let siteMetaByCanonical: Record<string, SiteMeta> = {};
-    if (params.fetchSiteInfo && uncachedItems.length > 0) {
+    const fetchItems = uncachedItems.filter(item => !item.xPost);
+    if (params.fetchSiteInfo && fetchItems.length > 0) {
       if (cancelled) throw new Error("worker.cancelled");
       params.onProgress?.({
         phase: "fetching",
-        get message() { return t("run.fetching", { count: uncachedItems.length }); },
+        get message() { return t("run.fetching", { count: fetchItems.length }); },
         done: 0,
-        total: uncachedItems.length,
+        total: fetchItems.length,
       });
       const fetchInputPath = join(workDir, `fetch_${Date.now()}.json`);
       await fs.writeFile(
         fetchInputPath,
         JSON.stringify(
-          uncachedItems.map((i) => ({ url: i.url, canonicalUrl: i.canonicalUrl })),
+          fetchItems.map((i) => ({ url: i.url, canonicalUrl: i.canonicalUrl })),
         ),
       );
       try {
@@ -1109,9 +1237,9 @@ export function startAiBookmarkOrganize(params: {
             if (msg.event === "progress") {
               params.onProgress?.({
                 phase: "fetching",
-                get message() { return t("run.reading", { done: Number(msg.done ?? 0), total: Number(msg.total ?? uncachedItems.length), host: providerText(String(msg.host ?? "")) }); },
+                get message() { return t("run.reading", { done: Number(msg.done ?? 0), total: Number(msg.total ?? fetchItems.length), host: providerText(String(msg.host ?? "")) }); },
                 done: Number(msg.done ?? 0),
-                total: Number(msg.total ?? uncachedItems.length),
+                total: Number(msg.total ?? fetchItems.length),
               });
             } else if (msg.event === "done" && msg.results && typeof msg.results === "object") {
               siteMetaByCanonical = msg.results as Record<string, SiteMeta>;
@@ -1138,9 +1266,19 @@ export function startAiBookmarkOrganize(params: {
     if (uncachedItems.length > 0) {
       const units = buildCompactPromptUnits(uncachedItems, siteMetaByCanonical);
       const unitBatches: AiPromptUnit[][] = [];
-      for (let i = 0; i < units.length; i += UNIT_BATCH_SIZE) {
-        unitBatches.push(units.slice(i, i + UNIT_BATCH_SIZE));
+      // Long post excerpts can make a 32-item batch too large for smaller models.
+      let batch: AiPromptUnit[] = [];
+      let chars = 0;
+      for (const unit of units) {
+        if (batch.length && (batch.length >= UNIT_BATCH_SIZE || chars + unit.line.length > 12000)) {
+          unitBatches.push(batch);
+          batch = [];
+          chars = 0;
+        }
+        batch.push(unit);
+        chars += unit.line.length;
       }
+      if (batch.length) unitBatches.push(batch);
 
       const jobBatches = unitBatches.map((batchUnits, index) => ({
         index,
@@ -1153,58 +1291,19 @@ export function startAiBookmarkOrganize(params: {
       }));
 
       const credManager = params.credentialManager ?? defaultCredentialManager;
-      const runtimeSecrets: Record<string, string> = {};
-      const sanitizedInstances: Array<
-        AiProviderInstance & { _credentialError?: string }
-      > = [];
-
-      for (const cleanInst of stripProviderSecrets(runnableInstances)) {
-        if (cleanInst.kind === "openai-compatible") {
-          const resolved = await credManager.resolveSecret(
-            cleanInst.id,
-            cleanInst.credentialRef,
-          );
-          if (resolved.secret) {
-            runtimeSecrets[cleanInst.id] = resolved.secret;
-            sanitizedInstances.push(cleanInst);
-          } else if (resolved.source === "legacy-failed") {
-            sanitizedInstances.push({
-              ...cleanInst,
-              _credentialError: "worker.credentialMigrationFailed",
-            });
-          } else if (resolved.source === "keychain-missing") {
-            sanitizedInstances.push({
-              ...cleanInst,
-              _credentialError:
-                resolved.errorCode === "credential_not_found"
-                  ? "worker.credentialMissing"
-                  : "worker.credentialReadFailed",
-            });
-          } else {
-            sanitizedInstances.push(cleanInst);
-          }
-        } else {
-          sanitizedInstances.push(cleanInst);
-        }
-      }
-
+      const { runtimeSecrets, sanitizedInstances } = await resolveWorkerCredentials(runnableInstances, credManager);
       const knownSecretsForRedaction = [
         ...Object.values(runtimeSecrets),
         ...credManager.collectKnownSecretsForRedaction(),
       ];
 
-      // Disk job file NEVER contains plaintext API keys; secrets travel strictly over stdin pipe.
-      const jobPath = join(workDir, `job_${Date.now()}.json`);
-      await fs.writeFile(
-        jobPath,
-        JSON.stringify({
-          instances: sanitizedInstances,
-          allowFailover,
-          workDir,
-          concurrency: AI_CONCURRENCY,
-          batches: jobBatches,
-        }),
-      );
+      // Keep X text and credentials out of job files. Use the same isolated,
+      // tools-disabled worker as X auto-tagging for batches containing posts.
+      const textOnly = uncachedItems.some(item => item.xPost);
+      const job = {
+        instances: sanitizedInstances, secrets: runtimeSecrets, allowFailover,
+        workDir, textOnly, pipeOutput: true, concurrency: AI_CONCURRENCY, batches: jobBatches,
+      };
 
       params.onProgress?.({
         phase: "analyzing",
@@ -1222,7 +1321,7 @@ export function startAiBookmarkOrganize(params: {
       try {
         if (cancelled) throw new Error("worker.cancelled");
         await runWorkerStream(
-          ["batches", jobPath, "--secrets-stdin"],
+          ["batches", "-"],
           workDir,
           (msg) => {
             if (msg.event === "google-auth-error" && typeof msg.id === "string" && typeof msg.hint === "string") {
@@ -1263,7 +1362,7 @@ export function startAiBookmarkOrganize(params: {
                   primaryCacheInst;
                 for (const s of expanded) {
                   const orig = itemById.get(s.id);
-                  if (orig) {
+                  if (orig && !orig.xPost && s.cleanTitle) {
                     aiCache[cacheKey(used, orig)] = {
                       category: s.category,
                       tags: s.tags,
@@ -1320,16 +1419,17 @@ export function startAiBookmarkOrganize(params: {
             activeChild = c;
           },
           {
-            stdinPayload: JSON.stringify({ secrets: runtimeSecrets }) + "\n",
+            stdinPayload: JSON.stringify(job),
             redactExtraSecrets: knownSecretsForRedaction,
           },
         );
-      } finally {
-        void fs.unlink(jobPath).catch(() => {});
+      } catch (error) {
+        if (textOnly && !cancelled) throw new AiRunError(() => t("run.xFailed"));
+        throw error;
       }
 
       try {
-        await fs.writeFile(aiCachePath, JSON.stringify(aiCache));
+        if (fetchItems.length) await fs.writeFile(aiCachePath, JSON.stringify(aiCache));
       } catch {
         // Non-fatal
       }

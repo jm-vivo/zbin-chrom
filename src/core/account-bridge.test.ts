@@ -2,6 +2,7 @@ import { join } from "path";
 import { describe, expect, test } from "nsh/test";
 import {
   buildInjectedSource,
+  buildXSource,
   flattenExtensionTree,
   formatShortProfileId,
   ingestInjectedAccount,
@@ -295,6 +296,62 @@ describe("account-bridge", () => {
     const k1 = sanitizeAccountKey("chrome", "Alice@Company.dev", undefined, "A");
     const k2 = sanitizeAccountKey("chrome", "alice@company.dev", undefined, "B");
     expect(k1).toBe(k2);
+  });
+
+  const post = {
+    id: "1876543210456789012", author: "writer_1",
+    text: "The full post\n" + "🌱".repeat(100), publishedAt: 1750000000123,
+  };
+  const xSnapshot = {
+    schemaVersion: 1, browser: "edge", handle: "Me_2", syncedAt: 1797673200000,
+    bookmarks: [post, { ...post, id: "123", text: "", publishedAt: 0 }],
+  };
+
+  test("loads X history under the signed-in handle and keeps complete text and exact post IDs", () => {
+    const { source, bookmarks } = buildXSource(JSON.stringify(xSnapshot));
+    expect(source).toMatchObject({
+      origin: "x", browser: "edge", id: "ext:x_me_2", account: "@Me_2",
+      name: "X · @Me_2", bookmarksPath: "https://x.com/i/bookmarks",
+      lastSyncedAt: xSnapshot.syncedAt,
+    });
+    expect(bookmarks[0]).toMatchObject({
+      sourceId: source.id, dateAdded: post.publishedAt, xPost: post,
+      url: "https://x.com/writer_1/status/1876543210456789012",
+      title: "@writer_1 · The full post " + "🌱".repeat(66) + "…",
+    });
+    expect(bookmarks[1]).toMatchObject({ title: "@writer_1 · 123", dateAdded: 0 });
+    const otherBrowser = buildXSource(JSON.stringify({ ...xSnapshot, browser: "chrome", handle: "me_2" }));
+    expect(otherBrowser.source.id).toBe(source.id);
+    expect(otherBrowser.bookmarks[0]?.guid).toBe(bookmarks[0]?.guid);
+  });
+
+  test("loads only committed X changes, updates polling and removes the journal with the account", async () => {
+    const mem = makeMemBridgeFs();
+    const opts = { dataDir: "/data", fs: mem.fs };
+    const path = "/data/injected/x_me_2.json";
+    await mem.fs.writeFile(path, JSON.stringify(xSnapshot));
+    const before = await readInjectedSignature(opts);
+    const change = { ...xSnapshot, syncedAt: xSnapshot.syncedAt + 1,
+      bookmarks: [{ ...post, text: "updated" }, { ...post, id: "678" }] };
+    await mem.fs.writeFile(path + ".delta", JSON.stringify(change) + "\n{");
+    const loaded = await loadInjectedAccounts(opts);
+    expect(loaded.signature).not.toBe(before);
+    expect(loaded.signature).toBe(await readInjectedSignature(opts));
+    expect(loaded.sources[0]?.lastSyncedAt).toBe(change.syncedAt);
+    expect(loaded.rawBookmarks.length).toBe(3);
+    expect(loaded.rawBookmarks[0]?.xPost?.text).toBe("updated");
+    expect(await removeInjectedAccount("ext:x_me_2", opts)).toBe(true);
+    expect(await mem.fs.exists(path + ".delta")).toBe(false);
+  });
+
+  test("rejects invalid handles, non-string post IDs and malformed authors before building X links", () => {
+    for (const changes of [
+      { handle: "../someone" }, { browser: "other" },
+      { bookmarks: [{ ...post, id: 123 }] },
+      { bookmarks: [{ ...post, author: "writer/status/123" }] },
+    ]) {
+      expect(() => buildXSource(JSON.stringify({ ...xSnapshot, ...changes }))).toThrow();
+    }
   });
 
   test("normalizes persistent profile IDs, formats short tags, and enforces identity priority", () => {

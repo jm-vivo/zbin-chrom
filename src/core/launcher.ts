@@ -39,7 +39,7 @@ export function resolveProfileDirectory(
   source: Pick<Source, "profileDir" | "origin"> | undefined,
 ): string | null {
   if (!source) return null;
-  if (source.origin === "extension" || source.origin === "imported") {
+  if (source.origin === "extension" || source.origin === "imported" || source.origin === "x") {
     return null;
   }
   const dir = source.profileDir?.trim();

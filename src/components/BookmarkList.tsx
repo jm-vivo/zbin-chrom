@@ -19,6 +19,7 @@ import {
   sourceFilter,
   sources,
   viewCounts,
+  xSources,
 } from "../store";
 import { Button } from "../ui/Button";
 import { SearchField } from "../ui/SearchField";
@@ -31,6 +32,7 @@ import {
 } from "./BookmarkRow";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
+import { XFilters, XGuide, XToolbar } from "./XBookmarks";
 
 type LibraryListRow =
   | { kind: "item"; key: string; hit: SearchHit; expanded: boolean }
@@ -64,6 +66,7 @@ const EXTRA_VIEWS = [
 
 export function BookmarkList() {
   const filtersOpen = signal(false);
+  const inX = () => activeView() === "x";
   const expandedVariantIds = signal<ReadonlySet<string>>(new Set());
   const extraView = () => EXTRA_VIEWS.find((view) => activeView() === view.id);
   let list: ListRef | undefined;
@@ -174,7 +177,7 @@ export function BookmarkList() {
       <SearchField
         testID="main-search-input"
         value={query()}
-        placeholder={t("rail.search", { count: viewCounts().all })}
+        placeholder={inX() ? t("x.search", { count: viewCounts().x }) : t("rail.search", { count: viewCounts().all })}
         shortcutHint="⌘K"
         actionLabel={extraView() ? t(extraView()!.label) : t("rail.filters")}
         actionActive={filtersOpen() || !!extraView()}
@@ -186,8 +189,10 @@ export function BookmarkList() {
           if (first) void openItem(first.id, undefined, { surface: "main" });
         }}
       />
-      <SourceBar />
-      <If when={filtersOpen()}>
+      <If when={!inX() || xSources().length > 0}><SourceBar /></If>
+      <If when={inX() && xSources().length > 0}><XToolbar /></If>
+      <If when={filtersOpen() && inX()}><XFilters /></If>
+      <If when={filtersOpen() && !inX()}>
         <View testID="filter-options" class="flex-row flex-wrap items-center gap-1.5 rounded-xl bg-card/75 p-2">
           <Each of={EXTRA_VIEWS}>
             {(view) => {
@@ -265,20 +270,24 @@ export function BookmarkList() {
         estimatedItemSize={ROW_HEIGHT}
         keyExtractor={(row) => row.key}
         empty={
-          <If when={sources().length > 0} else={<PermissionNotice />}>
-            <View class="flex-1 items-center justify-center gap-3 p-8">
-              <Text class="text-sm text-muted-foreground">{t("search.empty")}</Text>
-              <If when={sources().some((s) => s.enabled)} else={
-                <Button size="sm" label={t("nav.manageSources")} onPress={() => setActivePage("sources")} />
-              }>
-                <Button testID="clear-library-filters" size="sm" label={t("list.clear")}
-                  onPress={() => {
-                    setQuery("");
-                    setSourceFilter(null);
-                    setActiveView("all");
-                  }} />
-              </If>
-            </View>
+          <If when={inX() && !xSources().length} else={
+            <If when={sources().length > 0} else={<PermissionNotice />}>
+              <View class="flex-1 items-center justify-center gap-3 p-8">
+                <Text class="text-sm text-muted-foreground">{t("search.empty")}</Text>
+                <If when={sources().some((s) => s.enabled)} else={
+                  <Button size="sm" label={t("nav.manageSources")} onPress={() => setActivePage("sources")} />
+                }>
+                  <Button testID="clear-library-filters" size="sm" label={t("list.clear")}
+                    onPress={() => {
+                      setQuery("");
+                      setSourceFilter(null);
+                      if (!inX()) setActiveView("all");
+                    }} />
+                </If>
+              </View>
+            </If>
+          }>
+            <XGuide />
           </If>
         }
       >
@@ -329,7 +338,7 @@ export function BookmarkList() {
               <Text class="text-xs" classList={{
                 "font-semibold text-accent-foreground": sortBy() === opt().field,
                 "text-muted-foreground": sortBy() !== opt().field,
-              }}>{t(opt().label)}</Text>
+              }}>{inX() && opt().field === "dateAdded" ? t("x.latest") : t(opt().label)}</Text>
             </View>
           )}
         </Each>

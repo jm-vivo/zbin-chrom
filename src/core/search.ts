@@ -30,6 +30,7 @@ interface IndexedEntry {
   foldersLower: string[];
   foldersPinyin: string[];
   noteLower: string;
+  postLower: string;
   sourceLabelsLower: string[];
   allSearchText: string;
 }
@@ -274,7 +275,7 @@ export function createIndex(
       urlPathsSet.add(urlSearchPath(occ.url));
       occUrlsSet.add(occ.url.toLowerCase());
       const occTitle = occ.title.trim().toLowerCase();
-      if (occTitle && occTitle !== titleLower) {
+      if (!occ.xPost && occTitle && occTitle !== titleLower) {
         occTitlesSet.add(occTitle);
       }
 
@@ -297,6 +298,9 @@ export function createIndex(
     const titlePinyin = toPinyinInitials(item.title);
     const sourceLabelsLower = Array.from(sourceLabelsSet);
     const noteLower = (item.note ?? "").toLowerCase();
+    const postLower = item.xPost
+      ? `@${item.xPost.author}\n${item.xPost.text}\n${item.translation ?? ""}`.toLowerCase()
+      : "";
     const urlPathsLower = Array.from(urlPathsSet);
     const occTitlesLower = Array.from(occTitlesSet);
 
@@ -313,6 +317,7 @@ export function createIndex(
       foldersLower,
       foldersPinyin,
       noteLower,
+      postLower,
       sourceLabelsLower,
       allSearchText: [
         titleLower,
@@ -323,6 +328,7 @@ export function createIndex(
         tagsLower.join(" "),
         foldersLower.join(" "),
         noteLower,
+        postLower,
       ].join(" "),
     };
   });
@@ -471,14 +477,9 @@ export function search(
           Math.max(sUrl, scoreTermInText(term, entry.noteLower)) *
           WEIGHT_URL_NOTE;
 
-        const best = Math.max(
-          sTitle,
-          sOccTitle,
-          sTag,
-          sHost,
-          sFolder,
-          sUrlNote,
-        );
+        // Subsequence matching across a long post would match almost any short word.
+        const sPost = entry.postLower.includes(term) ? 2 * WEIGHT_TAGS : 0;
+        const best = Math.max(sTitle, sOccTitle, sTag, sHost, sFolder, sUrlNote, sPost);
         if (best <= 0) {
           matchedAll = false;
           break;

@@ -95,6 +95,9 @@ function dedupeTags(tags: readonly string[]): string[] {
 
 function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   const out: UserItemMeta = {};
+  if (meta.xTranslations) out.xTranslations = { ...meta.xTranslations };
+  if (meta.xTitles) out.xTitles = { ...meta.xTitles };
+  if (meta.xTaggedHashes) out.xTaggedHashes = [...meta.xTaggedHashes];
   if (meta.tags !== undefined) {
     out.tags = dedupeTags(meta.tags);
   }
@@ -216,6 +219,9 @@ function validateSource(raw: unknown, index: number): Source {
     bookmarksPath: raw.bookmarksPath,
     enabled: raw.enabled,
   };
+  if (raw.origin === "x" || raw.origin === "extension" || raw.origin === "imported" || raw.origin === "local") {
+    source.origin = raw.origin;
+  }
   if (raw.account !== undefined) source.account = raw.account;
   if (raw.profileId !== undefined) source.profileId = raw.profileId;
   if (raw.accountId !== undefined) source.accountId = raw.accountId;
@@ -241,6 +247,18 @@ function validateUserData(raw: unknown): UserData {
       );
     }
     const meta: UserItemMeta = {};
+    if (Array.isArray(entry.xTaggedHashes)) {
+      meta.xTaggedHashes = entry.xTaggedHashes.filter(h => typeof h === "string" && /^[0-9a-f]{8}$/.test(h));
+    }
+    for (const field of ["xTranslations", "xTitles"] as const) {
+      const values = entry[field];
+      if (!isPlainObject(values)) continue;
+      const valid: Record<string, string> = {};
+      for (const [key, value] of Object.entries(values)) {
+        if (/^[0-9a-f]{8}$/.test(key) && typeof value === "string") valid[key] = value;
+      }
+      meta[field] = valid;
+    }
     if (entry.tags !== undefined) {
       if (
         !Array.isArray(entry.tags) ||
@@ -547,6 +565,11 @@ export function mergeUserData(base: UserData, incoming: UserData): UserData {
     if (!a || !b) continue;
 
     const merged: UserItemMeta = {};
+    if (a.xTranslations || b.xTranslations) merged.xTranslations = { ...b.xTranslations, ...a.xTranslations };
+    if (a.xTitles || b.xTitles) merged.xTitles = { ...b.xTitles, ...a.xTitles };
+    if (a.xTaggedHashes || b.xTaggedHashes) {
+      merged.xTaggedHashes = [...new Set([...(a.xTaggedHashes ?? []), ...(b.xTaggedHashes ?? [])])];
+    }
 
     const mergedTags = dedupeTags([...(a.tags ?? []), ...(b.tags ?? [])]);
     if (mergedTags.length > 0 || a.tags !== undefined || b.tags !== undefined) {

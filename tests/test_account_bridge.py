@@ -108,20 +108,12 @@ class AccountBridgeParityAndHttpTest(unittest.TestCase):
         if proc.stderr:
             proc.stderr.close()
 
-    def test_extension_bundle_matches_extension_directory_byte_for_byte(self):
-        ext_dir = ROOT / "extension"
-        for name in ("manifest.json", "background.js", "popup.html", "popup.js"):
-            m = re.search(rf'"{re.escape(name)}":\s*("(?:[^"\\]|\\.)*")', BUNDLE_TS)
-            self.assertIsNotNone(m, f"{name} missing from src/core/extension-bundle.ts")
-            embedded = json.loads(m.group(1))
-            actual = (ext_dir / name).read_text("utf-8")
-            self.assertEqual(embedded, actual, f"{name} out of sync with extension/{name}")
-
-        icon_m = re.search(r'export const EXTENSION_ICON_PNG_BASE64 = ("(?:[^"\\]|\\.)*");', BUNDLE_TS)
-        self.assertIsNotNone(icon_m)
-        embedded_icon = base64.b64decode(json.loads(icon_m.group(1)))
-        actual_icon = (ext_dir / "icon128.png").read_bytes()
-        self.assertEqual(embedded_icon, actual_icon)
+    def test_extension_bundle_uses_original_extension_assets(self):
+        for name in ("manifest.json", "background.js", "popup.html", "popup.js", "icon128.png", "x-bookmarks.js", "popup.css"):
+            asset = re.search(rf'import (\w+) from "../../extension/{re.escape(name)}\?url";', BUNDLE_TS)
+            self.assertIsNotNone(asset, name)
+            self.assertIn(f'"{name}": {asset.group(1)},', BUNDLE_TS)
+            self.assertTrue((ROOT / "extension" / name).is_file())
 
     def test_utf8_fnv1a_and_identity_resolution_parity(self):
         # Execute BRIDGE_PY in --no-serve mode to verify exact keys against TS FNV-1a UTF-8
@@ -366,8 +358,8 @@ function bootProfile(storage, account, bookmarks, request = global.fetch) {
       async setBadgeText() {},
     },
   };
-  const fn = new Function("chrome", "navigator", "fetch", "setTimeout", "clearTimeout", bgCode);
-  fn(chrome, { userAgent: "Mozilla/5.0 Chrome/131.0.0.0" }, request, () => 1, () => {});
+  const fn = new Function("chrome", "navigator", "fetch", "setTimeout", "clearTimeout", "importScripts", "getXStatus", bgCode);
+  fn(chrome, { userAgent: "Mozilla/5.0 Chrome/131.0.0.0" }, request, () => 1, () => {}, () => {}, async () => null);
   return (msg) => new Promise((resolve) => onMsg(msg, {}, resolve));
 }
 

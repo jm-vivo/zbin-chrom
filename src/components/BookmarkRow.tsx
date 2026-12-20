@@ -5,6 +5,7 @@ import { extractUrlFragment, occurrenceKey } from "../core/library";
 import { highlightTextRanges } from "../core/search";
 import type { LibraryItem, Occurrence, SearchHit } from "../core/types";
 import {
+  filterByTag,
   copyLink,
   formatSourceLabel, formatDistinctSourceLabel, preferredSourceId,
   openItem,
@@ -19,7 +20,7 @@ import {
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
-import { compactUrl } from "./format";
+import { compactUrl, formatRelativeTime } from "./format";
 import { HighlightedText } from "./HighlightedText";
 
 export const ROW_HEIGHT = 72;
@@ -106,8 +107,15 @@ export function BookmarkRow(props: {
             </If>
           </View>
           <View class="min-w-0 flex-row items-center gap-1.5">
-            <HighlightedText text={displayUrl()} ranges={urlRanges()}
-              class="min-w-0 shrink line-clamp-1 font-mono text-xs text-muted-foreground" />
+            <If when={item().xPost} else={
+              <HighlightedText text={displayUrl()} ranges={urlRanges()}
+                class="min-w-0 shrink line-clamp-1 font-mono text-xs text-muted-foreground" />
+            }>
+              <Text class="min-w-0 line-clamp-1 text-xs text-muted-foreground"
+                classList={{ "flex-1": !!item().translation, "shrink": !item().translation }}>
+                {item().translation || formatRelativeTime(item().xPost?.publishedAt ?? 0) || displayUrl()}
+              </Text>
+            </If>
             <If when={variantCount() >= 2 && props.onToggleExpand}>
               <View
                 testID={`bookmark-variants-toggle-${item().id}`}
@@ -137,10 +145,12 @@ export function BookmarkRow(props: {
             </If>
             <If when={item().tags.length > 0}>
               <Text class="text-xs text-muted-foreground/60">·</Text>
-              <Each of={item().tags.slice(0, 2)}>
+              <Each of={item().tags.slice(0, item().translation ? 1 : 2)}>
                 {(tag) => (
-                  <View role="button" tooltip={<Hint text={tag()} />} class="max-w-20" onPress={() => setActiveView(`tag:${tag()}`)}>
-                    <Text class="line-clamp-1 text-xs text-muted-foreground hover:text-primary">#{tag()}</Text>
+                  <View role="button" tooltip={<Hint text={tag()} />} class="min-w-0 shrink"
+                    style={{ maxWidth: item().xPost ? 114 : 80 }} onPress={() => filterByTag(tag())}>
+                    <Text class="line-clamp-1 text-xs hover:text-primary"
+                      classList={{ "text-primary": !!item().xPost, "text-muted-foreground": !item().xPost }}>#{tag()}</Text>
                   </View>
                 )}
               </Each>

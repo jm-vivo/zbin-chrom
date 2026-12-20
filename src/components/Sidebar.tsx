@@ -79,6 +79,9 @@ export function Sidebar() {
         <RailButton id="all" icon="◎" label={t("rail.all")}
           hint={`${t("nav.all")} · ${viewCounts().all}`}
           active={library() && activeView() === "all"} onPress={() => setActiveView("all")} />
+        <RailButton id="x" icon="X" label={t("x.nav")}
+          hint={`${t("x.heading")} · ${viewCounts().x}`}
+          active={library() && activeView() === "x"} onPress={() => setActiveView("x")} />
         <RailButton id="starred" icon="★" label={t("rail.starred")}
           hint={`${t("nav.starred")} · ${viewCounts().starred}`}
           active={library() && activeView() === "starred"} onPress={() => setActiveView("starred")} />

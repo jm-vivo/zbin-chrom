@@ -1,7 +1,10 @@
 import { basename } from "path";
 import { afterEach, describe, expect, test } from "nsh/test";
 import { loadSampleLibraryFixture } from "../tests/sample-fixture";
-import { buildAiOrganizePlan } from "./core/ai-organize";
+import { buildXSource } from "./core/account-bridge";
+import { buildAiOrganizePlan, buildAiOrganizePrompt, buildCompactPromptUnits,
+  expandUnitSuggestions, parseAiOrganizeResponse } from "./core/ai-organize";
+import { fnv1aHex } from "./core/hash";
 import {
   listBackupRecords,
   loadUserData,
@@ -12,6 +15,8 @@ import {
 import {
   addTag,
   aiApplyError,
+  aiConsentPlan,
+  aiScopeResolution,
   aiPendingPlan,
   applyPendingAiPlan,
   autoTagError,
@@ -24,6 +29,7 @@ import {
   isItemUnsaved,
   items,
   lastOrganizeReport,
+  offlineConsentPlan,
   organizePlan,
   reloadUserDataFromDiskForTesting,
   resetStoreForTesting,
@@ -40,12 +46,19 @@ import {
   saveError,
   saveState,
   seedLibraryForTesting,
+  setActiveView,
+  setAiFetchSiteInfo,
+  setAiScope,
+  setSourceFilter,
   setDuplicateTitleChoice,
   setNote,
   setPendingAiPlanForTesting,
   setPersistDebounceMsForTesting,
   toastMessage,
+  tagTree,
+  toggleAiExcludedSource,
   toggleStar,
+  undoLastOrganize,
   userDataSnapshot,
 } from "./store";
 
@@ -161,6 +174,104 @@ function setupFixtureStore(ctrl: ControllableFs) {
   });
   return dataset;
 }
+
+describe("One-click organization of X posts and web bookmarks", () => {
+  function setup() {
+    const { fs } = createControllableFs();
+    setPersistenceConfig({ dataDir: "/mock-data", fs });
+    const source = (handle: string, text: string) => buildXSource(JSON.stringify({
+      schemaVersion: 1, browser: "chrome", handle, syncedAt: 10000,
+      bookmarks: [
+        { id: "100", author: "reporter", text, publishedAt: 2000 },
+        { id: "101", author: "reporter", text: "  ", publishedAt: 1000 },
+      ],
+    }));
+    const team = source("team", "Warehouse costs fell. " + "a".repeat(120) + " Results by region.");
+    const personal = source("personal", "PRIVATE COPY " + "p".repeat(300));
+    const web = loadSampleLibraryFixture().sources[0]!;
+    const postId = fnv1aHex(team.bookmarks[0].url);
+    seedLibraryForTesting({
+      sources: [web, team.source, personal.source],
+      rawBookmarks: [
+        ...team.bookmarks, ...personal.bookmarks,
+        { sourceId: web.id, guid: "guide", title: "Dashboard guide", url: "https://example.org/guide", dateAdded: 500, folderPath: [] },
+        { sourceId: web.id, guid: "copy", title: "Web copy", url: team.bookmarks[0].url, dateAdded: 100, folderPath: [] },
+      ],
+      userData: { [postId]: { tags: ["手动"], note: "私人备注", starred: true } },
+    });
+    return { team: team.source.id, personal: personal.source.id, web: web.id, postId };
+  }
+
+  afterEach(() => {
+    setAiFetchSiteInfo(false);
+    resetStoreForTesting();
+    setPersistenceConfig(null);
+  });
+
+  test("uses only selected X text, skips media, excludes web copies and never requests X metadata", () => {
+    const { team, personal, web } = setup();
+    setAiFetchSiteInfo(true);
+    expect(aiScopeResolution().items).toHaveLength(2);
+    expect(aiConsentPlan().webCount).toBe(1);
+    expect(offlineConsentPlan().webCount).toBe(1);
+    setActiveView("x");
+    expect(aiScopeResolution().includedSourceIds).toEqual([team, personal]);
+    toggleAiExcludedSource(personal);
+    const scoped = aiScopeResolution().items;
+    expect(scoped).toHaveLength(1);
+    expect(aiConsentPlan().fetchSiteInfo).toBe(false);
+    expect(offlineConsentPlan().webCount).toBe(0);
+    const prompt = buildAiOrganizePrompt(scoped, {}, "整理");
+    expect(prompt).toContain("简体中文标题");
+    expect(prompt).toContain("Results by region.");
+    for (const forbidden of ["PRIVATE COPY", "私人备注", "reporter", "Web copy", "x.com/"]) {
+      expect(prompt).not.toContain(forbidden);
+    }
+    toggleAiExcludedSource(team);
+    expect(aiScopeResolution().items).toHaveLength(0);
+    toggleAiExcludedSource(team);
+    toggleAiExcludedSource(personal);
+    setActiveView("all");
+    setSourceFilter(web);
+    expect(aiScopeResolution().items.some(i => i.xPost)).toBe(false);
+    expect(buildAiOrganizePrompt(aiScopeResolution().items, {}, "整理")).toContain("Web copy");
+  });
+
+  test("previews, persists, searches by tag and undoes per-post Chinese titles without rewriting originals", async () => {
+    const { team, personal, postId } = setup();
+    setActiveView("x");
+    setSourceFilter(team);
+    const original = userDataSnapshot();
+    setAiScope("inbox");
+    expect(aiScopeResolution().items).toHaveLength(0);
+    setAiScope("filtered");
+    const scope = aiScopeResolution().items;
+    const units = buildCompactPromptUnits(scope, {});
+    const rows = parseAiOrganizeResponse(`${units[0].unitId}|运营/仓储|成本分析|各地区仓储成本下降|区域成本对比`);
+    const plan = buildAiOrganizePlan({
+      providerUsed: "codex", instruction: "整理", items: scope,
+      suggestions: expandUnitSuggestions(rows, units), siteMetaByCanonical: {}, currentUserData: original,
+    });
+    expect(plan.items[0].afterTitle).toBe("各地区仓储成本下降");
+    expect(userDataSnapshot()).toEqual(original);
+    setPendingAiPlanForTesting(plan);
+    addTag(postId, "新标签");
+    setNote(postId, "预览后新增的备注");
+    const beforeApply = userDataSnapshot();
+    expect(await applyPendingAiPlan()).toBe(true);
+    const saved = await reloadUserDataFromDiskForTesting();
+    expect(saved[postId].tags).toEqual(["手动", "新标签", "运营/仓储", "成本分析"]);
+    expect(saved[postId].note).toContain("预览后新增的备注");
+    expect(saved[postId].starred).toBe(true);
+    expect(items().find(i => i.id === postId)?.title).toBe("各地区仓储成本下降");
+    expect(tagTree().categories[0].children[0].samples[0].title).toBe("各地区仓储成本下降");
+    expect(items().find(i => i.id === postId)?.xPost?.text).toContain("Warehouse costs fell.");
+    setSourceFilter(personal);
+    expect(items().find(i => i.id === postId)?.title).not.toBe("各地区仓储成本下降");
+    expect(await undoLastOrganize()).toBe(true);
+    expect(await reloadUserDataFromDiskForTesting()).toEqual(beforeApply);
+  });
+});
 
 describe("Issue #22 (D04): backup versioning, write-safe batch ops & normal edit retry", () => {
   afterEach(() => {

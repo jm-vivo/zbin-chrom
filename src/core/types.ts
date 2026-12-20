@@ -8,7 +8,14 @@ export type BrowserKind =
 
 export type HealthState = "ok" | "dead" | "redirect";
 
-export type SourceOrigin = "local" | "extension" | "imported";
+export type SourceOrigin = "local" | "extension" | "imported" | "x";
+
+export interface XPost {
+  id: string;
+  author: string;
+  text: string;
+  publishedAt: number;
+}
 
 export type SourceIdentityKind =
   | "profile"
@@ -42,6 +49,7 @@ export interface Source {
 }
 
 export interface RawBookmark {
+  xPost?: XPost;
   sourceId: string;
   guid: string;
   title: string;
@@ -52,6 +60,7 @@ export interface RawBookmark {
 }
 
 export interface Occurrence {
+  xPost?: XPost;
   sourceId: string;
   guid: string;
   folderPath: string[];
@@ -62,6 +71,8 @@ export interface Occurrence {
 }
 
 export interface LibraryItem {
+  xPost?: XPost;
+  translation?: string;
   id: string;
   url: string;
   canonicalUrl: string;
@@ -77,6 +88,10 @@ export interface LibraryItem {
 }
 
 export interface UserItemMeta {
+  /** A status may have both a truncated and a full version in different accounts. */
+  xTaggedHashes?: string[];
+  xTitles?: Record<string, string>;
+  xTranslations?: Record<string, string>;
   tags?: string[];
   note?: string;
   starred?: boolean;
@@ -131,6 +146,7 @@ export type SortField = "dateAdded" | "dateLastUsed" | "title" | "occurrences";
 
 export type SmartView =
   | "all"
+  | "x"
   | "starred"
   | "recent"
   | "inbox"

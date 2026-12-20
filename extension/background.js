@@ -1,6 +1,8 @@
 const BRIDGE_BASE = "http://127.0.0.1:49271";
 const ALARM_NAME = "zbin-chrom-periodic-sync";
 
+importScripts("x-bookmarks.js");
+
 function detectBrowserKind() {
   const ua = (navigator.userAgent || "").toLowerCase();
   if (ua.includes("edg/")) return "edge";
@@ -193,7 +195,7 @@ async function syncCurrentAccount(overrideLabel) {
 
   try {
     await chrome.action.setBadgeBackgroundColor({
-      color: migrationStatus === "needs_review" ? "#B45309" : "#083884",
+      color: migrationStatus === "needs_review" ? "#B45309" : "#2F66F6",
     });
     await chrome.action.setBadgeText({
       text: migrationStatus === "needs_review" ? "!" : "✓",
@@ -297,6 +299,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         bookmarkCount: countTreeBookmarks(tree),
         prefs: { ...prefs, profileId },
         bridge,
+        x: await getXStatus().catch(() => null),
       });
     })();
     return true;

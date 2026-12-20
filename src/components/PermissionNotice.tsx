@@ -35,7 +35,7 @@ export function PermissionNotice() {
   );
 }
 
-export function ExtensionGuide() {
+export function ExtensionGuide(props: { x?: boolean }) {
   return (
     <View class="gap-4 px-4 py-5">
       <Text class="text-base font-semibold text-foreground">{t("permission.extension")}</Text>
@@ -44,7 +44,9 @@ export function ExtensionGuide() {
           {(step) => (
             <View class="gap-1">
               <Text class="text-xs font-semibold text-primary">{t(`permission.${step()}`)}</Text>
-              <Text class="text-xs leading-5 text-sidebar-foreground">{t(`permission.${step()}Hint`)}</Text>
+              <Text class="text-xs leading-5 text-sidebar-foreground">
+                {props.x && step() === "connect" ? t("x.how") : t(`permission.${step()}Hint`)}
+              </Text>
             </View>
           )}
         </Each>

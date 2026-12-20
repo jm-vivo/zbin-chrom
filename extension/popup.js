@@ -11,17 +11,121 @@ const connDot = document.getElementById("connDot");
 const connText = document.getElementById("connText");
 const accountEmailEl = document.getElementById("accountEmail");
 const browserLabelEl = document.getElementById("browserLabel");
-const profileIdLabelEl = document.getElementById("profileIdLabel");
 const bookmarkCountEl = document.getElementById("bookmarkCount");
 const profileInput = document.getElementById("profileInput");
 const syncBtn = document.getElementById("syncBtn");
+const syncLabel = document.getElementById("syncLabel");
 const autoSyncCheck = document.getElementById("autoSyncCheck");
 const statusMsg = document.getElementById("statusMsg");
+const accountsCard = document.getElementById("accounts");
+const accountCount = document.getElementById("accountCount");
+const accountRow = document.getElementById("accountRow");
 const syncedList = document.getElementById("syncedList");
+const accountsHint = document.getElementById("accountsHint");
+const xAuto = document.getElementById("xAuto");
+let xAllowed = false;
+const xBtn = document.getElementById("xBtn");
+const xSyncBtn = document.getElementById("xSyncBtn");
+const xOrigin = "https://x.com/*";
+const xReloadBtn = document.getElementById("xReloadBtn");
+const xHint = document.getElementById("xHint");
+const xStatus = document.getElementById("xStatus");
+let prefsLoaded = false;
+let xTabId = null;
+let xUnavailable = "";
+let xRunning = false;
 
-let isConnected = false;
-let retryTimer = null;
-let currentProfileId = "";
+// An unpacked popup can be newer than both the running worker and its permissions.
+// Opening the bookmarks URL works independently of either one.
+function updateX(x, bridge) {
+  const { permissions, optional_host_permissions } = chrome.runtime.getManifest();
+  const needsReload = !x?.incremental || !optional_host_permissions?.includes(xOrigin) ||
+    !permissions.includes("activeTab") || !permissions.includes("scripting");
+  xReloadBtn.hidden = !needsReload;
+  xAuto.disabled = needsReload;
+  xAuto.checked = !needsReload && x.auto !== false;
+  xAllowed = !!x?.allowed;
+  xTabId = needsReload ? null : x.tabId ?? null;
+  xUnavailable = needsReload ? "请先重新加载插件，再点开插件同步。"
+    : !bridge?.ok ? "打开桌面端「书签中枢」后即可同步。"
+    : !bridge.xBookmarks ? "请更新并重启桌面端，以支持 X 书签同步。" : "";
+  renderX(needsReload ? null : x.status);
+}
+
+function renderX(status) {
+  xRunning = xReloadBtn.hidden && !!status?.running;
+  xBtn.hidden = xTabId !== null;
+  xSyncBtn.disabled = !xRunning && !!xUnavailable;
+  xSyncBtn.textContent = xRunning ? "停止同步" : "同步 X 书签历史";
+  xHint.textContent = xRunning
+    ? "正在同步，请保留书签页。可关闭弹窗，稍后查看进度。"
+    : xUnavailable || (xAuto.checked && !xAllowed ? "自动同步待授权。点同步并允许访问 x.com 后生效。"
+    : xTabId !== null ? "仅同步新增、变更和未完成的书签。" : "首次同步后按账号自动检查新增书签。");
+  const count = status?.handle
+    ? `@${status.handle} · ${status.auto ? "自动" : "手动"} · 已同步 ${status.count} 条` : "";
+  const stats = status?.added != null
+    ? `新增 ${status.added} · 更新 ${status.updated} · 跳过 ${status.skipped} · 失败 ${status.failed}` : "";
+  const last = status?.lastSuccess ? "上次成功 " + formatSyncTime(status.lastSuccess) : "";
+  xStatus.textContent = [[count, last].filter(Boolean).join(" · "), stats, status?.error || status?.note].filter(Boolean).join("\n");
+  xStatus.className = status?.error ? "err" : "";
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "session" && changes.xSync) renderX(changes.xSync.newValue);
+});
+
+xReloadBtn.addEventListener("click", () => {
+  try {
+    chrome.runtime.reload();
+  } catch {
+    xHint.textContent = "请在浏览器的扩展管理页重新加载「书签中枢」。";
+  }
+});
+
+xBtn.addEventListener("click", () => chrome.tabs.create({ url: "https://x.com/i/bookmarks" }));
+
+xAuto.addEventListener("change", async () => {
+  xAuto.disabled = true;
+  if (xAuto.checked && !xAllowed) {
+    xAllowed = await chrome.permissions.request({ origins: [xOrigin] }).catch(() => false);
+    if (!xAllowed) xAuto.checked = false;
+  }
+  const result = await chrome.runtime.sendMessage({ type: "SET_X_AUTO", enabled: xAuto.checked }).catch(() => null);
+  refreshStatus();
+  if (!result?.ok) xStatus.textContent = "保存失败，请重新打开插件。";
+});
+
+xSyncBtn.addEventListener("click", async () => {
+  xSyncBtn.disabled = true;
+  xStatus.textContent = "";
+  const type = xRunning ? "STOP_X_SYNC" : "START_X_SYNC";
+  const tabId = xTabId;
+  if (!xRunning && !xAllowed && (tabId === null || xAuto.checked)) {
+    // activeTab only covers the current tab. Ask on a user gesture before opening another.
+    const granted = await chrome.permissions.request({ origins: [xOrigin] }).catch(() => false);
+    xAllowed = granted;
+    if (!granted && tabId === null) {
+      xStatus.textContent = "未获 x.com 访问权限。可点「打开 X 书签」，在书签页点开插件直接同步。";
+      xStatus.className = "err";
+      xSyncBtn.disabled = false;
+      return;
+    }
+  }
+  const result = await chrome.runtime.sendMessage({ type, tabId }).catch(() => null);
+  if (!result?.ok) {
+    updateX(null);
+    xStatus.textContent = "插件未响应，请重新加载后再试。";
+    xStatus.className = "err";
+  }
+});
+
+// Chrome keeps the installed manifest in memory even after an unpacked popup
+// has changed on disk. Use the packaged paths for the already pinned button.
+async function refreshToolbarIcon() {
+  const response = await fetch("manifest.json");
+  const { action } = await response.json();
+  await chrome.action.setIcon({ path: action.default_icon });
+}
 
 function formatShortProfileId(profileId) {
   if (!profileId || typeof profileId !== "string") return "";
@@ -32,66 +136,34 @@ function formatShortProfileId(profileId) {
   return (stripped || cleaned.replace(/[^a-z0-9]/g, "")).slice(0, 8);
 }
 
-function renderAccounts(accounts) {
-  syncedList.textContent = "";
-  if (!Array.isArray(accounts) || accounts.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "hint";
-    empty.textContent = "尚未同步配置，点击上方按钮即可一键注入。";
-    syncedList.appendChild(empty);
-    return;
-  }
+function renderAccounts(accounts, current) {
+  syncedList.replaceChildren();
+  accountCount.textContent = accounts.length;
+  accountsHint.textContent = accounts.length
+    ? "添加账号时，请在对应的浏览器窗口打开插件并同步。"
+    : "首次同步后，你可以在这里查看已接入的账号。";
 
-  const baseLabels = accounts.map(
-    (a) => a.accountEmail || a.profileName || "默认账号",
-  );
-
-  for (let i = 0; i < accounts.length; i += 1) {
-    const a = accounts[i];
-    const row = document.createElement("div");
-    row.className = "synced-item";
-
-    const left = document.createElement("span");
-    const label = baseLabels[i];
-    const isDuplicateLabel =
-      baseLabels.indexOf(label) !== baseLabels.lastIndexOf(label);
-    const shortId = formatShortProfileId(a.profileId);
-    const tags = [];
-    if ((!a.accountEmail || isDuplicateLabel) && shortId) {
-      tags.push(`#${shortId}`);
-    }
-    if (a.isLegacy) {
-      tags.push("旧版");
-    }
-    if (currentProfileId && a.profileId && a.profileId === currentProfileId) {
-      tags.push("当前");
-    }
-    const suffix = tags.length > 0 ? ` [${tags.join(" · ")}]` : "";
-    const b = BROWSER_NAMES[a.browser] || a.browser || "Chrome";
-    left.textContent = `✓ ${label}${suffix}（${b}）`;
-
-    const right = document.createElement("span");
-    right.className = "mono";
-    right.textContent = `${a.bookmarkCount || 0} 条`;
-
-    row.appendChild(left);
-    row.appendChild(right);
+  for (const account of accounts) {
+    const row = accountRow.content.firstElementChild.cloneNode(true);
+    const name = row.querySelector(".synced-name");
+    const shortId = formatShortProfileId(account.profileId);
+    name.textContent = (account.accountEmail || account.profileName || "默认账号") + (shortId ? ` · #${shortId}` : "");
+    name.title = name.textContent;
+    row.querySelector(".dot").dataset.browser = account.browser;
+    row.querySelector(".browser").textContent = BROWSER_NAMES[account.browser] || account.browser;
+    row.querySelector(".count").textContent = `${account.bookmarkCount || 0} 条`;
+    row.querySelector(".current-badge").hidden = !current.profileId ||
+      account.profileId !== current.profileId || account.browser !== current.browser;
     syncedList.appendChild(row);
   }
 }
 
 function showMsg(kind, text) {
-  statusMsg.className = `status-msg ${kind}`;
+  statusMsg.className = kind;
   statusMsg.textContent = text;
 }
 
-function clearMsg() {
-  statusMsg.className = "status-msg";
-  statusMsg.textContent = "";
-}
-
 function formatSyncTime(ts) {
-  if (!ts) return "";
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
   if (diffSec < 60) return "刚刚";
   if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
@@ -99,110 +171,67 @@ function formatSyncTime(ts) {
   return `${Math.floor(diffSec / 86400)} 天前`;
 }
 
-function scheduleReconnectPoll() {
-  if (retryTimer) return;
-  retryTimer = setInterval(() => {
-    if (isConnected) {
-      clearInterval(retryTimer);
-      retryTimer = null;
-      return;
-    }
-    refreshStatus(true);
-  }, 2500);
-}
-
-function refreshStatus(silent) {
+function refreshStatus(afterSync = false) {
   chrome.runtime.sendMessage({ type: "GET_STATUS" }, (res) => {
-    if (!res || !res.ok) {
-      if (!silent) showMsg("err", "读取浏览器书签失败，请重试。");
+    if (chrome.runtime.lastError || !res?.ok) {
+      updateX(null);
+      connText.textContent = "无法读取账号";
+      accountEmailEl.textContent = "当前浏览器账号";
+      showMsg("err", "读取浏览器书签失败，请重新打开插件。");
       return;
     }
 
-    currentProfileId = res.profileId || (res.prefs && res.prefs.profileId) || "";
-    const shortId = formatShortProfileId(currentProfileId);
     const email = res.accountEmail || "";
-    accountEmailEl.textContent = email || "当前浏览器配置（未读取到邮箱）";
-    browserLabelEl.textContent = BROWSER_NAMES[res.browser] || "Google Chrome";
-    if (profileIdLabelEl) {
-      profileIdLabelEl.textContent = shortId ? `配置 #${shortId}` : "配置 #--------";
-    }
+    accountEmailEl.textContent = email || "当前浏览器配置";
+    accountEmailEl.title = accountEmailEl.textContent;
+    const shortId = formatShortProfileId(res.profileId);
+    browserLabelEl.textContent = (BROWSER_NAMES[res.browser] || "Google Chrome") + (shortId ? ` · #${shortId}` : "");
     bookmarkCountEl.textContent = `${res.bookmarkCount || 0} 条书签`;
 
-    if (res.prefs) {
-      if (res.prefs.customLabel && !profileInput.value) {
-        profileInput.value = res.prefs.customLabel;
-      } else if (email && !profileInput.value) {
-        profileInput.value = email.split("@")[0] || "";
-      }
+    // Reconnecting must not overwrite edits made while the desktop app was offline.
+    if (res.prefs && !prefsLoaded) {
+      profileInput.value = res.prefs.customLabel || email.split("@")[0];
       autoSyncCheck.checked = res.prefs.autoSync !== false;
+      prefsLoaded = true;
     }
 
-    if (res.bridge && res.bridge.ok) {
-      const wasDisconnected = !isConnected;
-      isConnected = true;
-      connDot.classList.add("on");
-      connText.textContent = "已连接书签中枢";
-      syncBtn.disabled = false;
-      renderAccounts(res.bridge.accounts || []);
-      if (res.bridge.pendingMigrationsCount > 0 && !silent) {
-        showMsg(
-          "warn",
-          `检测到 ${res.bridge.pendingMigrationsCount} 项旧版同步快照待核对（已保留备份，未自动合并），请在桌面端「来源管理」中确认。`,
-        );
-      } else if (wasDisconnected && silent) {
-        clearMsg();
-      } else if (!silent && res.prefs && res.prefs.lastSyncAt) {
-        showMsg(
-          "ok",
-          `已同步过本配置（上次同步：${formatSyncTime(res.prefs.lastSyncAt)}），可随时再次点击一键更新。`,
-        );
-      }
-    } else {
-      isConnected = false;
-      connDot.classList.remove("on");
-      connText.textContent = "未检测到桌面端";
-      syncBtn.disabled = true;
-      showMsg("err", "请先打开桌面上的「书签中枢.app」，打开后本按钮会自动激活。");
-      scheduleReconnectPoll();
+    const connected = Boolean(res.bridge?.ok);
+    updateX(res.x, res.bridge);
+    connDot.classList.toggle("on", connected);
+    connText.textContent = connected ? "已连接桌面端" : "桌面端未连接";
+    syncBtn.disabled = !connected;
+    accountsCard.hidden = !connected;
+    if (!connected) {
+      showMsg("err", "请打开桌面端「书签中枢」，插件会自动连接。");
+      setTimeout(refreshStatus, 2500);
+      return;
+    }
+
+    renderAccounts(res.bridge.accounts || [], res);
+    if (!afterSync) {
+      const lastSync = res.prefs?.lastSyncAt;
+      showMsg("", lastSync ? `上次同步 · ${formatSyncTime(lastSync)}` : "");
     }
   });
 }
 
 syncBtn.addEventListener("click", () => {
   syncBtn.disabled = true;
-  syncBtn.textContent = "正在注入书签…";
+  syncBtn.setAttribute("aria-busy", "true");
+  syncLabel.textContent = "正在同步…";
+  showMsg("", "");
   chrome.runtime.sendMessage(
     { type: "SYNC_NOW", customLabel: profileInput.value.trim() },
     (res) => {
       syncBtn.disabled = false;
-      syncBtn.textContent = "✦ 一键注入当前配置书签 →";
-      if (res && res.ok) {
-        const shortId = formatShortProfileId(res.profileId);
-        const who =
-          res.accountEmail ||
-          (shortId ? `${res.profileName} (#${shortId})` : res.profileName);
-        if (res.migration && res.migration.status === "needs_review") {
-          showMsg(
-            "warn",
-            `✓ 已同步 ${res.bookmarkCount} 条书签（${who}）。检测到旧版快照存在歧义，已保留备份副本且未自动合并，请在桌面端「来源管理」中核对。`,
-          );
-        } else if (res.migration && res.migration.status === "migrated") {
-          showMsg(
-            "ok",
-            `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），并已安全升级旧版快照（原始副本已备份）！`,
-          );
-        } else {
-          showMsg(
-            "ok",
-            `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），书签中枢已自动更新！`,
-          );
-        }
+      syncBtn.removeAttribute("aria-busy");
+      syncLabel.textContent = "同步当前账号书签";
+      if (res?.ok) {
+        if (res.migration?.status === "needs_review") showMsg("err", "同步成功，请在桌面端「来源」确认旧配置归属。");
+        else showMsg("ok", `已同步 ${res.bookmarkCount} 条书签`);
         refreshStatus(true);
       } else {
-        showMsg(
-          "err",
-          `注入失败：${(res && res.error) || "请确认「书签中枢.app」正在运行"}`,
-        );
+        showMsg("err", `同步失败：${res?.error || "请确认桌面端已打开"}`);
       }
     },
   );
@@ -215,4 +244,7 @@ autoSyncCheck.addEventListener("change", () => {
   });
 });
 
-refreshStatus(false);
+if (chrome.action?.setIcon) {
+  refreshToolbarIcon().catch((error) => console.warn("工具栏图标更新失败", error));
+}
+refreshStatus();

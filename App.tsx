@@ -1,6 +1,7 @@
 import { t } from "nsh/i18n";
 import { cleanup, effect, keymap, mount, untracked } from "nsh";
 import { Application, GlobalShortcut, Tray, Window } from "nsh/desktop";
+import { refreshInstalledExtension } from "./src/core/extension-bundle";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
@@ -26,12 +27,14 @@ import {
   syncIntervalSec,
   toggleQuickOpen,
   toggleStar,
+  xAssistant,
 } from "./src/store";
 
 function AppRoot() {
   effect(() => {
     untracked(() => {
       void ensureBridgeStarted();
+      void refreshInstalledExtension().catch((err) => console.warn("Extension update failed", err));
       void syncAll();
     });
 
@@ -77,13 +80,14 @@ function AppRoot() {
       { when: "notEditing" },
     );
 
-    // Fast 2.5s check for newly injected Google accounts from companion Chrome extension
+    // Check browser and X account snapshots from the companion extension.
     const injectPollTimer = setInterval(() => {
       void pollInjectedChanges();
     }, 2500);
 
     cleanup(() => {
       cancelAiOrganize();
+      xAssistant.stop();
       offReopen();
       offSecondInstance();
       clearInterval(injectPollTimer);

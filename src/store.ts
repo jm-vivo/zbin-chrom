@@ -25,6 +25,7 @@ import {
   applyAiOrganizePlan,
   AI_ORGANIZE_PRESETS,
   type AiOrganizePreset,
+  prepareAiChanges,
   revertAiOrganizePlan,
   type AiOrganizePlan,
   type AiOrganizeScope,
@@ -150,6 +151,7 @@ import {
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
+import { createXAssistant, xDestination } from "./core/x-assistant";
 import type { TagTone } from "./core/tag-tone";
 import {
   buildTagTree,
@@ -894,11 +896,32 @@ const _items = computed<LibraryItem[]>(() => {
     _userData(),
     _normalizeOptions(),
     _healthMap(),
+    _sourceFilter()?.startsWith("ext:x_") ? _sourceFilter() : null,
   );
 });
 
 export function items(): LibraryItem[] {
   return _items();
+}
+
+export const xSources = computed(() => _sources().filter(s => s.origin === "x" && s.enabled));
+export const xAccount = computed(() =>
+  xSources().find(s => s.id === sourceFilter()) ?? (xSources().length === 1 ? xSources()[0] : undefined),
+);
+export const xAssistant = createXAssistant({
+  items, providers: aiProviderInstances, data: _userData, notify: showToast,
+  pendingWrite: () => _batchApplying()
+    ? new Promise<void>(resolve => deferredEdits.push(resolve))
+    : undefined,
+  save(data) {
+    _userData.set(data);
+    schedulePersist();
+  },
+});
+
+export async function openX(searchText = "") {
+  const result = await openInSource(undefined, xDestination(searchText));
+  if (!result.opened) showToast(t("x.openFailed"));
 }
 
 const _duplicateGroups = computed<DuplicateGroup[]>(() =>
@@ -909,10 +932,13 @@ export function duplicateGroups(): DuplicateGroup[] {
   return _duplicateGroups();
 }
 
+// Domain rules and link checks do not apply to synced X posts.
+const _webItems = computed(() => _items().filter(item => !item.xPost));
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
 
 export interface ViewCounts {
   all: number;
+  x: number;
   starred: number;
   recent: number;
   inbox: number;
@@ -928,6 +954,7 @@ const _viewCounts = computed<ViewCounts>(() => {
   const cutoff = now - RECENT_DAYS_MS;
 
   let starred = 0;
+  let x = 0;
   let recent = 0;
   let inbox = 0;
   let dead = 0;
@@ -935,6 +962,7 @@ const _viewCounts = computed<ViewCounts>(() => {
   const tagMap = new Map<string, number>();
 
   for (const item of allItems) {
+    if (item.xPost) x += 1;
     if (item.starred) starred += 1;
     if (item.dateAdded >= cutoff) recent += 1;
     if (item.tags.length === 0) inbox += 1;
@@ -960,6 +988,7 @@ const _viewCounts = computed<ViewCounts>(() => {
 
   return {
     all: allItems.length,
+    x,
     starred,
     recent,
     inbox,
@@ -989,6 +1018,7 @@ function matchesActiveView(
   explicitPrimaryKeys: ReadonlySet<string>,
 ): boolean {
   if (view === "all") return true;
+  if (view === "x") return !!item.xPost;
   if (view === "starred") return item.starred;
   if (view === "recent") return item.dateAdded >= cutoff;
   if (view === "inbox") return item.tags.length === 0;
@@ -1067,6 +1097,7 @@ const _results = computed<SearchHit[]>(() => {
           b.item.dateAdded - a.item.dateAdded
         );
       }
+      if (view === "x") return (b.item.xPost?.publishedAt ?? 0) - (a.item.xPost?.publishedAt ?? 0);
       return b.item.dateAdded - a.item.dateAdded;
     });
     return sorted;
@@ -1098,33 +1129,36 @@ export function aiScope(): AiOrganizeScope {
   return _aiScope();
 }
 
-const _aiScopeResolution = computed<AiScopeResolution>(() =>
-  resolveAiScope({
+function resolveOrganizeScope(webOnly: boolean): AiScopeResolution {
+  const filtered = _results().map(h => h.item);
+  return resolveAiScope({
     scope: _aiScope(),
-    allItems: _items(),
-    filteredItems: _results().map((h) => h.item),
+    allItems: webOnly ? _webItems() : _items(),
+    filteredItems: webOnly ? filtered.filter(i => !i.xPost) : filtered,
+    xOnly: _activeView() === "x",
     sources: _sources(),
     // A disappearing source must yield zero targets until the filter is cleared.
     librarySourceFilter: _sourceFilter(),
     libraryQuery: _query(),
     excludedSourceIds: _aiExcludedSourceIds(),
     excludedDomains: parseExcludedDomains(_aiExcludedDomainsText()),
-  }),
-);
+  });
+}
+
+const _aiScopeResolution = computed(() => resolveOrganizeScope(false));
+const _offlineScopeResolution = computed(() => resolveOrganizeScope(true));
 
 export function aiScopeResolution(): AiScopeResolution {
   return _aiScopeResolution();
 }
 
-const _aiTargetItems = computed<LibraryItem[]>(() => _aiScopeResolution().items);
-
 export function aiTargetCount(): number {
-  return _aiTargetItems().length;
+  return _aiScopeResolution().items.length;
 }
 
 const _organizePlan = computed<OrganizePlan>(() =>
   analyzeOrganizePlan(
-    _aiTargetItems(),
+    _offlineScopeResolution().items,
     _sources(),
     _userData(),
     _organizeOptions(),
@@ -1180,7 +1214,7 @@ const _offlineConsentPlan = computed<AiExecutionConsentPlan>(() =>
   buildOfflineConsentPlan({
     scope: _aiScope(),
     hasActiveLibraryFilter: _hasActiveLibraryFilter(),
-    scopeResolution: _aiScopeResolution(),
+    scopeResolution: _offlineScopeResolution(),
   }),
 );
 
@@ -1304,6 +1338,7 @@ export function sourceById(id: string): Source | undefined {
 export function formatSourceLabel(sourceId: string): string {
   const src = sourceById(sourceId);
   if (!src) return sourceId;
+  if (src.origin === "x") return src.name;
   const meta = getBrowserMeta(src.browser);
   const browserPrefix = src.channel ?? meta.shortLabel;
   return `${browserPrefix}·${src.name}`;
@@ -1543,11 +1578,21 @@ export function setSourceFilter(id: string | null): void {
 
 export function setActiveView(view: ActiveView): void {
   batch(() => {
+    if (view === "x" && !xSources().some(s => s.id === sourceFilter())) setSourceFilter(null);
+    if (view === "all" && _activeView() === "x") setSourceFilter(null);
     _activeView.set(view);
     _activePage.set("library");
     _aiScopeOverride.set(null);
     _aiConfirmOpen.set(false);
   });
+}
+
+export function filterByTag(tag: string): void {
+  if (_activeView() === "x") {
+    setQuery(`tag:"${tag.replace(/"/g, "")}"`);
+  } else {
+    setActiveView(`tag:${tag}`);
+  }
 }
 
 export function setActivePage(page: AppPage): void {
@@ -1716,6 +1761,7 @@ export function toggleSource(sourceId: string): void {
       list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
     );
   });
+  if (xAssistant.bindings()[sourceId] && !sourceById(sourceId)?.enabled) xAssistant.configure(sourceId);
 }
 
 export function toggleStar(id: string): void {
@@ -1940,6 +1986,7 @@ export async function syncAll(options?: {
       const loaded = await loadAndMigrateProviderInstances({
         credentialManager: _credentialManager,
       });
+      await xAssistant.load();
       _initializedProviders = true;
       batch(() => {
         _aiProviderInstances.set(loaded.instances);
@@ -2037,6 +2084,7 @@ export async function syncAll(options?: {
       _lastSyncedAt.set(now);
       _syncStatus.set("ready");
     });
+    void xAssistant.refresh();
 
     if (!options?.silent && mergedSources.length > 0) {
       const extPart =
@@ -2098,7 +2146,7 @@ export async function pollSourceChanges(): Promise<void> {
 
   for (const src of current) {
     if (!src.enabled) continue;
-    if (src.origin === "extension" || src.origin === "imported") continue;
+    if (src.origin && src.origin !== "local") continue;
     try {
       const stats = await fs.stat(src.bookmarksPath);
       if (src.mtimeMs !== undefined && stats.mtimeMs !== src.mtimeMs) {
@@ -2870,8 +2918,12 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
   const src = untracked(() => sourceById(sourceId));
   if (!src) return;
 
-  if (src.origin === "extension") {
-    await removeInjectedAccount(sourceId);
+  if (src.origin === "extension" || src.origin === "x") {
+    if (src.origin === "x") xAssistant.configure(sourceId);
+    if (!await removeInjectedAccount(sourceId)) {
+      showToast(t("x.removeFailed"));
+      return;
+    }
     _lastInjectedSignature = await readInjectedSignature();
   } else if (src.origin === "imported") {
     await removeImportedSource(sourceId);
@@ -3007,7 +3059,7 @@ export async function openItem(
   });
   const targetSourceId = options.mode === "default" ? undefined : options.sourceId ?? resolved.sourceId;
   const src = targetSourceId ? sourceById(targetSourceId) : undefined;
-  const url = options.confirmedUrl ?? resolved.url;
+  const url = options.confirmedUrl ?? (item.xPost ? `https://x.com/${item.xPost.author}/status/${item.xPost.id}` : resolved.url);
   const plan = planLaunch(src, url, options.platform);
   const sourceLabel = src ? formatDistinctSourceLabel(src.id) : undefined;
 
@@ -3478,7 +3530,7 @@ export async function runAutoTagRules(options?: {
 
   const currentUserData = cloneUserData(untracked(() => _userData()));
   const res = applyRulesToLibrary(
-    untracked(() => _items()),
+    untracked(() => _webItems()),
     DEFAULT_AUTO_TAG_RULES,
     currentUserData,
     untracked(() => _sources()),
@@ -3912,6 +3964,7 @@ export async function loginGoogleProvider(id: string): Promise<void> {
 }
 
 export function toggleAiProviderEnabled(id: string, enabled: boolean): void {
+  if (!enabled) disconnectXProvider(id);
   batch(() => {
     _aiProviderInstances.update((list) =>
       list.map((inst) => (inst.id === id ? { ...inst, enabled } : inst)),
@@ -3937,6 +3990,9 @@ export function updateAiProviderInstance(
   id: string,
   patch: Partial<AiProviderInstance>,
 ): void {
+  const current = _aiProviderInstances().find(p => p.id === id);
+  if (current && (["kind", "apiBaseUrl", "binaryPath", "configDir", "credentialRef", "defaultModel", "enabled"] as const)
+    .some(key => key in patch && current[key] !== patch[key])) disconnectXProvider(id);
   if ("binaryPath" in patch || "configDir" in patch) invalidateProvider(id);
   // Defensively ensure no plaintext apiKey can ever be attached via untyped callers.
   const safePatch = { ...patch } as Record<string, unknown>;
@@ -4138,6 +4194,12 @@ export function addAiProviderInstance(
   return created;
 }
 
+function disconnectXProvider(id: string) {
+  for (const [account, provider] of Object.entries(xAssistant.bindings())) {
+    if (provider === id) xAssistant.configure(account);
+  }
+}
+
 export function removeAiProviderInstance(id: string): boolean {
   const existing = untracked(() => _aiProviderInstances());
   if (existing.length <= 1) {
@@ -4147,6 +4209,7 @@ export function removeAiProviderInstance(id: string): boolean {
   const target = existing.find((i) => i.id === id);
   if (!target) return false;
   const remaining = existing.filter((i) => i.id !== id);
+  disconnectXProvider(id);
   if (target.kind === "openai-compatible") {
     void _credentialManager.deleteSecret(id, target.credentialRef).then(() => {
       bumpCredentialState();
@@ -4179,6 +4242,7 @@ export function removeAiProviderInstance(id: string): boolean {
 export function resetAiProviderInstance(id: string): void {
   const target = untracked(() => _aiProviderInstances()).find((i) => i.id === id);
   if (!target) return;
+  disconnectXProvider(id);
   const meta = AI_PROVIDER_KIND_META[target.kind];
   if (target.kind === "openai-compatible") {
     void _credentialManager.deleteSecret(id, target.credentialRef).then(() => {
@@ -4465,7 +4529,8 @@ export async function applyPendingAiPlan(options?: {
     }
 
     await waitForInFlightPersist();
-    const nextData = applyAiOrganizePlan(currentUserData, plan);
+    const appliedPlan = { ...plan, ...prepareAiChanges(plan.items, currentUserData) };
+    const nextData = applyAiOrganizePlan(currentUserData, appliedPlan);
     const saveRes = await saveUserDataResult(nextData);
     if (!saveRes.ok) {
       _aiApplyError.set({
@@ -4512,7 +4577,7 @@ export async function applyPendingAiPlan(options?: {
           return next;
         });
       }
-      _lastAiPlan.set(plan);
+      _lastAiPlan.set(appliedPlan);
       _lastOrganizePlan.set(null);
       _lastUndoKind.set("ai");
       _aiPendingPlan.set(null);

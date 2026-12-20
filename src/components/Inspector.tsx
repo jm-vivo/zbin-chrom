@@ -27,6 +27,7 @@ import {
   sources,
   toggleStar,
   describePersistenceError, isItemUnsaved, retrySaveUserData, saveError, saveState,
+  activeView, filterByTag, xSources, preferredSourceId,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Badge } from "../ui/Badge";
@@ -36,6 +37,7 @@ import { TagPill } from "../ui/TagPill";
 import { compactUrl, formatRelativeTime } from "./format";
 import { ExtensionGuide } from "./PermissionNotice";
 import { syncLabel } from "./StatusBar";
+import { XPostDetail } from "./XBookmarks";
 
 function capabilityBadgeLabel(cap: ReturnType<typeof launchCapability>): string {
   if (cap === "profile") return t("launch.badgeProfile");
@@ -58,6 +60,7 @@ function OpenActions(props: { item: LibraryItem }) {
   });
   const plan = computed(() => planLaunch(target(), props.item.url));
   const action = () => {
+    if (props.item.xPost) return t("x.openPost");
     const src = target();
     const p = plan();
     if (!src) return t("actions.openDefault");
@@ -102,7 +105,7 @@ function OpenActions(props: { item: LibraryItem }) {
   };
   const menuOptions = computed<OpenMenuOption[]>(() => {
     const out: OpenMenuOption[] = [];
-    for (const src of sources().filter((s) => s.enabled)) {
+    for (const src of sources().filter((s) => s.enabled && (s.origin !== "x" || props.item.occurrences.some(o => o.sourceId === s.id)))) {
       const srcResolved = resolveItemOccurrence(props.item, { sourceId: src.id });
       if (srcResolved.occurrence?.sourceId === src.id && srcResolved.hasMultipleVariants) {
         for (const occ of srcResolved.variants) {
@@ -200,6 +203,16 @@ function OpenActions(props: { item: LibraryItem }) {
 export function Inspector() {
   const tagDraft = signal("");
   const currentId = computed(() => selectedItem()?.id);
+  const lastSync = () => {
+    const item = selectedItem();
+    if (item?.xPost) {
+      const source = sourceById(preferredSourceId(item) ?? "");
+      if (source?.origin === "x" && source.lastSyncedAt) {
+        return t("status.synced", { time: formatRelativeTime(source.lastSyncedAt) });
+      }
+    }
+    return syncLabel();
+  };
   let content: ScrollRef | undefined;
   effect(() => {
     if (currentId()) content?.scrollTo({ y: 0, animated: false });
@@ -218,7 +231,7 @@ export function Inspector() {
       style={{ boxShadow: `0 6px 20px ${token("soft-shadow")}` }}>
       <View class="flex-row items-center justify-between gap-2 px-4 pt-3">
         <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">
-          {t("app.name")} · {syncLabel()}
+          {t("app.name")} · {lastSync()}
         </Text>
         <If when={selectedItem()}>
           {(item) => (
@@ -240,12 +253,12 @@ export function Inspector() {
         </If>
       </View>
       <If when={selectedItem()} else={
-        <If when={sources().length === 0} else={
+        <If when={sources().length === 0 || (activeView() === "x" && xSources().length === 0)} else={
           <View class="flex-1 items-center justify-center p-5">
             <Text class="text-sm text-muted-foreground">{t("inspector.empty")}</Text>
           </View>
         }>
-          <Scroll class="flex-1"><ExtensionGuide /></Scroll>
+          <Scroll class="flex-1"><ExtensionGuide x={activeView() === "x"} /></Scroll>
         </If>
       }>
         {(item) => {
@@ -303,9 +316,13 @@ export function Inspector() {
                 )}
               </If>
                 <View class="gap-1.5">
+                <If when={item().xPost} else={
                   <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
                     {item().title}
                   </Text>
+                }>
+                  <XPostDetail item={item()} />
+                </If>
                   <View selectable tooltip={<Hint text={resolved().url} />}>
                     <Text testID="inspector-url" class="line-clamp-3 font-mono text-xs leading-5 text-primary">
                       {resolved().url}
@@ -412,7 +429,7 @@ export function Inspector() {
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={item().tags}>
                         {(tag) => (
-                          <TagPill tag={tag()} emphasis="tinted" onPress={() => setActiveView(`tag:${tag()}`)}
+                          <TagPill tag={tag()} emphasis="tinted" onPress={() => filterByTag(tag())}
                             onRemove={() => removeTag(item().id, tag())} />
                         )}
                       </Each>

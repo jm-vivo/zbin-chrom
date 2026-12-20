@@ -12,7 +12,10 @@ import threading
 import unittest
 
 SOURCE = (Path(__file__).resolve().parents[1] / "src/core/ai-runner.ts").read_text()
-WORKER = re.search(r"const UNIFIED_AI_WORKER_PY = `(.*?)`\.trim", SOURCE, re.S)[1].replace("\\\\", "\\")
+# Match the JS template literal's decoding of quotes as well as backslashes.
+# Otherwise a broken Python string can pass here while the desktop worker fails to start.
+TEMPLATE = re.search(r"const UNIFIED_AI_WORKER_PY = `(.*?)`\.trim", SOURCE, re.S)[1]
+WORKER = re.sub(r'\\(["\\])', r'\1', TEMPLATE).strip()
 
 
 def start_mock_openai_server(fail=False, redirect=None):
@@ -79,6 +82,31 @@ class AiFailoverGuardTest(unittest.TestCase):
             timeout=12,
         )
         return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+    def test_x_organizer_uses_stdin_and_tool_restrictions_with_five_column_output(self):
+        cli = self.root / "fake-gemini"
+        cli.write_text('''#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+assert "--admin-policy" in sys.argv and "--extensions" in sys.argv
+assert Path(sys.argv[sys.argv.index("--admin-policy")+1]).is_file()
+assert "pipe-delimited" in sys.argv[sys.argv.index("-p")+1]
+assert sys.stdin.read() == 'x1|X|"Warehouse costs fell"'
+print(json.dumps({"response":"x1|运营/仓储|费用|仓储成本下降|对比费用"}))
+''')
+        cli.chmod(0o700)
+        job = dict(workDir=str(self.root), textOnly=True, pipeOutput=True,
+                   instances=[dict(id="fake", kind="google", binaryPath=str(cli),
+                                   configDir=str(self.root))],
+                   batches=[dict(index=0, prompt='x1|X|"Warehouse costs fell"')])
+        out = subprocess.check_output(
+            [sys.executable, "-c", WORKER, "batches", "-"],
+            input=json.dumps(job), cwd=self.root, text=True, timeout=12,
+        )
+        batch = json.loads(out.splitlines()[0])
+        self.assertTrue(batch["ok"])
+        self.assertEqual(json.loads(batch["output"])["response"].split("|")[3], "仓储成本下降")
+        self.assertEqual(list(self.root.iterdir()), [cli])
 
     def test_fetch_cache_cannot_reuse_personal_url_for_work(self):
         # Loopback is skipped by fetch_one, so a cache miss needs no network.

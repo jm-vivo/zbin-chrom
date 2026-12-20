@@ -17,6 +17,7 @@ import {
   discoveryErrors,
   extensionDir,
   openSystemPrivacySettings,
+  openX,
   pendingMigrations,
   pickAndImportFiles,
   pickAndUpdateImportedSource,
@@ -24,6 +25,8 @@ import {
   removeSavedSource,
   resolveLegacyMigration,
   setActivePage,
+  setActiveView,
+  setSourceFilter,
   sources,
   syncAll,
   syncStatus,
@@ -35,6 +38,7 @@ import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
 
 function originBadgeLabel(origin?: SourceOrigin): string {
+  if (origin === "x") return t("x.nav");
   if (origin === "extension") return t("sources.live");
   if (origin === "imported") return t("sources.file");
   return t("sources.local");
@@ -43,7 +47,7 @@ function originBadgeLabel(origin?: SourceOrigin): string {
 function originBadgeVariant(
   origin?: SourceOrigin,
 ): "accent" | "default" | "warning" {
-  if (origin === "extension") return "accent";
+  if (origin === "extension" || origin === "x") return "accent";
   if (origin === "imported") return "warning";
   return "default";
 }
@@ -236,6 +240,16 @@ export function SourcesPage() {
           </Text>
         </View>
 
+        <View testID="sources-x-guide" class="gap-2 rounded-(--radius) border border-border bg-card p-4">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="flex-1 text-sm font-semibold text-foreground">{t("x.heading")}</Text>
+            <Button size="sm" variant="ghost" label={t("x.view")} onPress={() => setActiveView("x")} />
+            <Button size="sm" label={t("x.open")} onPress={() => void openX()} />
+          </View>
+          <Text class="text-xs leading-5 text-sidebar-foreground">{t("x.how")}</Text>
+          <Text class="text-xs leading-5 text-muted-foreground">{t("x.reload")}</Text>
+        </View>
+
         {/* Subtle permission hint if local scan had EPERM */}
         <If when={discoveryErrors().length > 0}>
           <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card px-4 py-2.5">
@@ -396,7 +410,7 @@ export function SourcesPage() {
                   const meta = () => getBrowserMeta(src().browser);
                   const count = () => viewCounts().bySource[src().id] ?? 0;
                   const canRemove = () =>
-                    src().origin === "extension" || src().origin === "imported";
+                    src().origin === "extension" || src().origin === "imported" || src().origin === "x";
                   return (
                     <View class="overflow-hidden rounded-(--radius) border border-border bg-card">
                       {/* Archival pigment top accent line */}
@@ -437,12 +451,18 @@ export function SourcesPage() {
                                 />
                               </View>
                               <Text class="line-clamp-1 text-xs text-muted-foreground">
-                                {sourceSubtitle(src())}
+                                {src().origin === "x" ? t("x.local") : sourceSubtitle(src())}
                               </Text>
                             </View>
                           </View>
 
                           <View class="flex-row items-center gap-3">
+                            <If when={src().origin === "x" && src().enabled}>
+                              <Button size="sm" variant="ghost" label={t("x.view")} onPress={() => {
+                                setSourceFilter(src().id);
+                                setActiveView("x");
+                              }} />
+                            </If>
                             <Text class="font-mono text-xs font-semibold text-foreground">
                               {t("status.total", { count: count() })}
                             </Text>

@@ -3,7 +3,7 @@ import { Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatShortProfileId } from "../core/account-bridge";
 import type { Source } from "../core/types";
-import { formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts } from "../store";
+import { activeView, formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts, xSources } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
 
@@ -58,7 +58,7 @@ export function SourceBar() {
   let scroller: ScrollRef | undefined;
   const width = signal(0);
   const profiles = computed(() => {
-    const enabled = sources().filter((s) => s.enabled);
+    const enabled = activeView() === "x" ? xSources() : sources().filter((s) => s.enabled);
     const names = enabled.map((s) => formatSourceLabel(s.id));
     const firstPass = enabled.map((source, index) => {
       const name = names[index]!;
@@ -88,7 +88,7 @@ export function SourceBar() {
   });
   return (
     <View testID="source-bar" class="h-8 flex-row items-center gap-1.5">
-      <SourceChip label={t("rail.allSources")} />
+      <SourceChip label={activeView() === "x" ? t("x.accounts") : t("rail.allSources")} />
       <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1.5"
         ref={(node) => { scroller = node; }} onLayout={(e) => width.set(e.bounds.size.width)}>
         <Each of={profiles()}>

@@ -20,7 +20,6 @@ import {
   aiError,
   aiExcludedDomainsText,
   aiExcludedSourceIds,
-  aiFetchSiteInfo,
   aiInstruction,
   aiPendingPlan,
   aiProbing,
@@ -60,6 +59,7 @@ import {
   requestAiOrganizeConfirm,
   runAutoOrganize,
   setActivePage,
+  setActiveView,
   setAiAllowFallback,
   setAiExcludedDomainsText,
   setAiFetchSiteInfo,
@@ -73,6 +73,7 @@ import {
   toggleAiExcludedDomain,
   toggleAiExcludedSource,
   undoLastOrganize,
+  xSources,
 } from "../store";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
@@ -126,9 +127,9 @@ export function OrganizePage() {
     aiExcludedSourceIds().length > 0 || aiExcludedDomainsText().trim().length > 0;
   const totalExcluded = () =>
     scopeRes().excludedBySourceCount + scopeRes().excludedByDomainCount;
-  const activeSourceNames = () => {
-    const names = scopeRes()
-      .availableSources.filter((s) => scopeRes().includedSourceIds.includes(s.sourceId))
+  const activeSourceNames = (scope = scopeRes()) => {
+    const names = scope
+      .availableSources.filter((s) => scope.includedSourceIds.includes(s.sourceId))
       .map((s) => s.account ? `${s.label} (${s.account})` : s.label);
     return names.length > 0 ? names.join(fieldSep()) : t("consent.noSources");
   };
@@ -206,6 +207,12 @@ export function OrganizePage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        <If when={xSources().length}>
+          <View class="flex-row items-center gap-2 rounded-xl bg-card px-3 py-2">
+            <Text class="flex-1 text-xs text-sidebar-foreground">{t("x.organizeHint")}</Text>
+            <Button size="sm" label={t("x.view")} onPress={() => setActiveView("x")} />
+          </View>
+        </If>
         {/* Rule Organize / Undo Write Failure Banner */}
         <If when={ruleOrganizeError()}>
           {(err) => (
@@ -623,7 +630,8 @@ export function OrganizePage() {
             <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
               <Switch
                 testID="ai-fetch-site-switch"
-                checked={aiFetchSiteInfo()}
+                disabled={!consent().webCount}
+                checked={consent().fetchSiteInfo}
                 onChange={(e) => setAiFetchSiteInfo(e.checked)}
                 trackClass="h-5 w-9 shrink-0 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
                 thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
@@ -825,7 +833,8 @@ export function OrganizePage() {
                 </View>
                 <Switch
                   testID="confirm-fetch-switch"
-                  checked={aiFetchSiteInfo()}
+                  disabled={!consent().webCount}
+                  checked={consent().fetchSiteInfo}
                   onChange={(e) => setAiFetchSiteInfo(e.checked)}
                   trackClass="h-5 w-9 shrink-0 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
                   thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
@@ -1078,6 +1087,11 @@ export function OrganizePage() {
                   </View>
                 </View>
 
+                <If when={!aiRunning() && pending().skippedCount > 0}>
+                  <Text class="text-xs text-destructive">
+                    {t("organize.skipped", { count: pending().skippedCount })}
+                  </Text>
+                </If>
                 <If when={aiApplyError()}>
                   {(err) => (
                     <View
@@ -1189,7 +1203,7 @@ export function OrganizePage() {
             <View class="min-w-0 flex-1 gap-1">
               <View class="flex-row flex-wrap items-center gap-2">
                 <Text class="text-xs font-semibold text-primary">
-                  {t("organize.offline", { count: aiTargetCount() })}
+                  {t("organize.offline", { count: offlineConsent().webCount })}
                 </Text>
                 <If when={offlineConsent().primaryDisclosure}>
                   {(disc) => (
@@ -1245,9 +1259,9 @@ export function OrganizePage() {
                   </Text>
                   <Text class="min-w-0 flex-1 text-xs text-foreground">
                     {t("consent.offlineSummary", {
-                      count: aiTargetCount(),
-                      sources: scopeRes().includedSourceIds.length,
-                    })} · {activeSourceNames()}
+                      count: offlineConsent().webCount,
+                      sources: offlineConsent().scopeResolution.includedSourceIds.length,
+                    })} · {activeSourceNames(offlineConsent().scopeResolution)}
                   </Text>
                 </View>
                 <View class="flex-row flex-wrap gap-1">

@@ -68,7 +68,7 @@ describe("ai-organize", () => {
     expect(prompt).toContain("Build one app in TSX");
   });
 
-  test("compresses repetitive single-product hosts into compact units and expands pipe-delimited AI output", () => {
+  test("keeps a distinct Chinese title per page on the same host and accepts older four-column output", () => {
     const raw: RawBookmark[] = [
       ...Array.from({ length: 5 }, (_, idx) => ({
         sourceId: "chrome:Profile 1",
@@ -90,13 +90,11 @@ describe("ai-organize", () => {
     const items = buildLibrary(raw);
     const units = buildCompactPromptUnits(items, {});
 
-    // 5 figma.com pages compressed into 1 cluster unit + 1 individual GitHub unit = 2 units total!
-    expect(units).toHaveLength(2);
-    const cluster = units.find((u) => u.itemIds.length === 5)!;
-    const gh = units.find((u) => u.itemIds.length === 1)!;
-
+    expect(units).toHaveLength(6);
+    const gh = units.find(u => u.line.includes("github.com"))!;
+    const figma = units.filter(u => u.line.includes("figma.com"));
     const pipeOutput = [
-      `${cluster.unitId}|设计/UI协作|Figma,原型设计|在线多人协作界面设计平台`,
+      ...figma.map((u, i) => `${u.unitId}|设计/UI协作|Figma,原型设计|Figma 界面设计第${i + 1}版|在线多人协作`),
       `${gh.unitId}|开发/跨端框架|Rust,NativeShell|Rust驱动跨平台原生UI框架`,
     ].join("\n");
 
@@ -107,10 +105,24 @@ describe("ai-organize", () => {
     const expanded = expandUnitSuggestions(parsed, units);
 
     expect(expanded).toHaveLength(6);
+    expect(new Set(expanded.map(i => i.cleanTitle)).size).toBe(6);
+    expect(expanded[0].summary).toBe("在线多人协作");
+    expect(expanded.find(e => e.id === gh.itemId)?.cleanTitle).toBe("Rust驱动跨平台原生UI框架");
     expect(expanded.filter((e) => e.category === "设计/UI协作")).toHaveLength(5);
     expect(expanded.find((e) => e.id === gh.unitId)?.category).toBe(
       "开发/跨端框架",
     );
+  });
+
+  test("accepts a Chinese title without a summary, rejects untitled rows and falls back to a Chinese summary", () => {
+    const parsed = parseAiOrganizeResponse([
+      "a|开发/文档|文档|接口调用指南|",
+      "b|开发/文档|文档|English only|English summary",
+      "c|开发/文档|文档|https://example.org/示例|如何部署网站。",
+    ].join("\n"));
+    expect(parsed.map(row => [row.id, row.cleanTitle, row.summary])).toEqual([
+      ["a", "接口调用指南", ""], ["c", "如何部署网站", "如何部署网站。"],
+    ]);
   });
 
   test("parseAiOrganizeResponse handles raw JSON, markdown fences, and Gemini CLI envelope", () => {

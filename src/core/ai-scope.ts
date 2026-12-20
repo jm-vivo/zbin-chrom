@@ -10,7 +10,7 @@ import {
 } from "./ai-providers";
 import { getBrowserMeta } from "./browsers";
 import { parseQuery } from "./query";
-import type { LibraryItem, Source } from "./types";
+import type { LibraryItem, Occurrence, Source } from "./types";
 
 export interface AiScopeResolutionInput {
   scope: AiOrganizeScope;
@@ -21,6 +21,8 @@ export interface AiScopeResolutionInput {
   librarySourceFilter: string | null;
   /** Active Library search query (may contain `in:<source>` tokens). */
   libraryQuery: string;
+  /** X view must not fall back to a web copy of the same URL. */
+  xOnly?: boolean;
   /** Explicit source IDs excluded by the user prior to execution. */
   excludedSourceIds?: readonly string[];
   /** Explicit domains excluded by the user prior to execution. */
@@ -74,6 +76,7 @@ export interface AiExecutionConsentPlan {
   widenedFromFilter: boolean;
   scopeResolution: AiScopeResolution;
   fetchSiteInfo: boolean;
+  webCount: number;
   websiteAccessLabel: string;
   outboundFields: string[];
   primaryProvider?: AiProviderInstance;
@@ -129,8 +132,13 @@ function sourceSearchLabels(src: Source): string[] {
 
 function formatSourceDisplay(src: Source | undefined, sourceId: string): string {
   if (!src) return sourceId;
+  if (src.origin === "x") return src.account ? "X" : src.name;
   const meta = getBrowserMeta(src.browser);
   return `${meta.shortLabel}·${src.name}`;
+}
+
+function hasContent(occ: Occurrence): boolean {
+  return !occ.xPost || !!occ.xPost.text.trim();
 }
 
 /**
@@ -147,7 +155,7 @@ export function projectItemToAllowedSources(
   allowedSourceIds: ReadonlySet<string>,
 ): { item: LibraryItem; wasIsolated: boolean } {
   const allowedOccs = item.occurrences.filter((o) =>
-    allowedSourceIds.has(o.sourceId),
+    allowedSourceIds.has(o.sourceId) && hasContent(o),
   );
   if (allowedOccs.length === item.occurrences.length) {
     return { item, wasIsolated: false };
@@ -180,11 +188,19 @@ export function projectItemToAllowedSources(
 
   const finalUrl = chosenUrl || item.canonicalUrl;
   const finalTitle = chosenTitle || finalUrl;
+  // The merged post may come from a different account, including a longer
+  // version of the same status. Re-select solely from the allowed copies.
+  let xPost: LibraryItem["xPost"];
+  for (const occ of allowedOccs) {
+    if (occ.xPost && (!xPost || occ.xPost.text.length > xPost.text.length)) xPost = occ.xPost;
+  }
 
   return {
     wasIsolated: true,
     item: {
       ...item,
+      xPost,
+      translation: undefined,
       url: finalUrl,
       title: finalTitle,
       occurrences: allowedOccs,
@@ -219,6 +235,12 @@ export function resolveAiScope(input: AiScopeResolutionInput): AiScopeResolution
 
   let restrictedToLibrarySources = false;
   if (input.scope !== "all") {
+    if (input.xOnly) {
+      const xIds = new Set(baseCandidates.flatMap(i => i.occurrences.filter(o => o.xPost).map(o => o.sourceId)));
+      for (const id of scopeAllowedSourceIds) {
+        if (!xIds.has(id)) scopeAllowedSourceIds.delete(id);
+      }
+    }
     if (input.librarySourceFilter) {
       restrictedToLibrarySources = true;
       for (const id of Array.from(scopeAllowedSourceIds)) {
@@ -249,7 +271,7 @@ export function resolveAiScope(input: AiScopeResolutionInput): AiScopeResolution
 
   for (const item of baseCandidates) {
     const scopeOccs = item.occurrences.filter((o) =>
-      scopeAllowedSourceIds.has(o.sourceId),
+      scopeAllowedSourceIds.has(o.sourceId) && hasContent(o),
     );
     if (scopeOccs.length === 0) continue;
     inScopeCandidates.push(item);
@@ -299,7 +321,7 @@ export function resolveAiScope(input: AiScopeResolutionInput): AiScopeResolution
   const afterSourceFilter: LibraryItem[] = [];
   let excludedBySourceCount = 0;
   for (const item of inScopeCandidates) {
-    if (item.occurrences.some((o) => finalAllowedSourceIds.has(o.sourceId))) {
+    if (item.occurrences.some((o) => finalAllowedSourceIds.has(o.sourceId) && hasContent(o))) {
       afterSourceFilter.push(item);
     } else {
       excludedBySourceCount += 1;
@@ -376,17 +398,18 @@ export function resolveAiScope(input: AiScopeResolutionInput): AiScopeResolution
 export function describeOutboundFields(
   mode: "ai" | "offline-rules",
   fetchSiteInfo: boolean,
+  xCount = 0,
+  hasWeb = true,
 ): string[] {
   if (mode === "offline-rules") return [];
-  const fields = [
+  const fields = hasWeb ? [
     t("consent.fieldTitle"),
     t("consent.fieldHost"),
     t("consent.fieldPath"),
-    t("consent.fieldInstruction"),
-  ];
-  if (fetchSiteInfo) {
-    fields.splice(3, 0, t("consent.fieldSiteMeta"));
-  }
+  ] : [];
+  if (hasWeb && fetchSiteInfo) fields.push(t("consent.fieldSiteMeta"));
+  if (xCount) fields.push(t("consent.fieldX", { count: xCount }));
+  fields.push(t("consent.fieldInstruction"));
   return fields;
 }
 
@@ -401,6 +424,7 @@ export function buildOfflineConsentPlan(params: {
     widenedFromFilter: params.hasActiveLibraryFilter && params.scope === "all",
     scopeResolution: params.scopeResolution,
     fetchSiteInfo: false,
+    webCount: params.scopeResolution.items.length,
     websiteAccessLabel: t("consent.fetchOffline"),
     outboundFields: [],
     primaryDisclosure: describeOfflineRulesDisclosure(),
@@ -452,9 +476,11 @@ export function buildAiConsentPlan(params: {
         }))
       : [];
 
-  const targetCount = params.scopeResolution.items.length;
-  const websiteAccessLabel = params.fetchSiteInfo
-    ? t("consent.fetchOn", { count: targetCount })
+  const xCount = params.scopeResolution.items.filter(i => i.xPost).length;
+  const webCount = params.scopeResolution.items.length - xCount;
+  const fetchSiteInfo = params.fetchSiteInfo && webCount > 0;
+  const websiteAccessLabel = fetchSiteInfo
+    ? t("consent.fetchOn", { count: webCount })
     : t("consent.fetchOff");
 
   return {
@@ -462,9 +488,10 @@ export function buildAiConsentPlan(params: {
     scope: params.scope,
     widenedFromFilter: params.hasActiveLibraryFilter && params.scope === "all",
     scopeResolution: params.scopeResolution,
-    fetchSiteInfo: params.fetchSiteInfo,
+    fetchSiteInfo,
+    webCount,
     websiteAccessLabel,
-    outboundFields: describeOutboundFields("ai", params.fetchSiteInfo),
+    outboundFields: describeOutboundFields("ai", fetchSiteInfo, xCount, webCount > 0),
     primaryProvider,
     primaryDisclosure,
     authorizedInstances,

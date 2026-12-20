@@ -1,50 +1,69 @@
+import { token } from "nsh";
 import { describe, expect, test } from "nsh/test";
-import {
-  EXTENSION_ICON_PNG_BASE64,
-  EXTENSION_TEXT_FILES,
-} from "./extension-bundle";
+import { loadExtensionBundle, needsExtensionUpdate } from "./extension-bundle";
 
 describe("extension-bundle", () => {
-  test("embeds a complete valid Manifest V3 extension package with persistent profile identity", () => {
-    const fileNames = Object.keys(EXTENSION_TEXT_FILES);
-    expect(fileNames).toContain("manifest.json");
-    expect(fileNames).toContain("background.js");
-    expect(fileNames).toContain("popup.html");
-    expect(fileNames).toContain("popup.js");
-    expect(fileNames).toContain("使用说明.txt");
+  test("upgrades only older, matching extensions and compares version numbers numerically", () => {
+    const bundled = { name: "书签中枢", version: "0.2.10" };
+    const needsUpdate = (version: string, name = bundled.name) =>
+      needsExtensionUpdate({ name, version }, bundled);
+    expect(needsUpdate("0.2.9")).toBe(true);
+    expect(needsUpdate("0.2.10.0")).toBe(false);
+    expect(needsUpdate("0.2.10.1")).toBe(false);
+    expect(needsExtensionUpdate({ ...bundled, version: "0.3.1" }, { ...bundled, version: "0.3.1.2" })).toBe(true);
+    expect(needsUpdate("0.3.0")).toBe(false);
+    expect(needsUpdate("invalid")).toBe(false);
+    expect(needsUpdate("0.2.0", "another extension")).toBe(false);
+  });
 
-    const manifest = JSON.parse(EXTENSION_TEXT_FILES["manifest.json"]!) as {
-      manifest_version: number;
-      version: string;
-      permissions: string[];
-      host_permissions: string[];
-      background: { service_worker: string };
-    };
+  test("ships the working MV3 popup and its local assets in the desktop app", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const text = (name: string) => new TextDecoder().decode(files[name]);
+    const manifest = JSON.parse(text("manifest.json"));
+
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.version).toBe("0.3.0");
+    expect(needsExtensionUpdate({ name: "书签中枢 · 多账号一键同步", version: "0.2.1" }, manifest)).toBe(true);
+    expect(needsExtensionUpdate({ name: manifest.name, version: "0.3.0" }, manifest)).toBe(true);
     expect(manifest.permissions).toContain("bookmarks");
     expect(manifest.permissions).toContain("identity");
     expect(manifest.permissions).toContain("identity.email");
-    expect(manifest.permissions).toContain("storage");
-    expect(manifest.host_permissions).toContain("http://127.0.0.1:49271/*");
+    expect(manifest.permissions).toContain("activeTab");
+    expect(manifest.permissions).toContain("scripting");
+    expect(manifest.host_permissions).toEqual(["http://127.0.0.1:49271/*"]);
+    expect(manifest.optional_host_permissions).toEqual(["https://x.com/*"]);
+    expect(text("background.js")).toContain("getOrCreateProfileId");
+    expect(text("background.js")).toContain("schemaVersion: 2");
+    expect(text("popup.js")).toContain("account.profileId !== current.profileId");
     expect(manifest.background.service_worker).toBe("background.js");
+    expect(text(manifest.background.service_worker)).toContain("GET_STATUS");
+    expect(text(manifest.background.service_worker)).toContain('importScripts("x-bookmarks.js")');
+    expect(text("x-bookmarks.js")).toContain("/api/x-bookmarks");
+    expect(text("popup.js")).toContain("START_X_SYNC");
+    expect(text("popup.js")).toContain("STOP_X_SYNC");
+    expect(text("使用说明.txt")).toContain("同步 X 书签");
+    for (const size of [16, 24, 32, 48, 128]) {
+      const path = `icon${size}.png`;
+      if (size !== 128) expect(manifest.action.default_icon[size]).toBe(path);
+      if (size !== 24) expect(manifest.icons[size]).toBe(path);
+      const icon = files[path];
+      expect([...icon.slice(0, 4)]).toEqual([137, 80, 78, 71]);
+      const header = new DataView(icon.buffer, icon.byteOffset, icon.byteLength);
+      expect(header.getUint32(16)).toBe(size);
+      expect(header.getUint32(20)).toBe(size);
+    }
 
-    const bg = EXTENSION_TEXT_FILES["background.js"]!;
-    expect(bg).toContain("getOrCreateProfileId");
-    expect(bg).toContain("schemaVersion: 2");
-    expect(bg).toContain("profileId");
-    expect(bg).toContain("chrome.storage.local");
-
-    const popupHtml = EXTENSION_TEXT_FILES["popup.html"]!;
-    expect(popupHtml).toContain("profileIdLabel");
-    expect(popupHtml).toContain("status-msg.warn");
-
-    const popupJs = EXTENSION_TEXT_FILES["popup.js"]!;
-    expect(popupJs).toContain("formatShortProfileId");
-    expect(popupJs).toContain("needs_review");
-    expect(popupJs).toContain("pendingMigrationsCount");
-
-    // Embedded icon128.png starts with PNG magic header in base64 ("iVBORw")
-    expect(EXTENSION_ICON_PNG_BASE64.startsWith("iVBORw")).toBe(true);
+    const html = text(manifest.action.default_popup);
+    expect(html).toContain('href="popup.css"');
+    expect(html).toContain('src="icon128.png"');
+    expect(html).toContain('src="popup.js"');
+    expect(text("popup.js")).toContain("SYNC_NOW");
+    expect(text("使用说明.txt")).toContain("同步当前账号书签");
+    const css = text("popup.css");
+    for (const key of ["primary", "background", "card", "foreground", "border", "muted-foreground", "input", "accent", "accent-foreground", "mist"] as const) {
+      const color = css.match(new RegExp(`--${key}:\\s*(#[0-9a-f]{6});`, "i"))?.[1];
+      // NSH adds an opaque alpha channel to theme colors.
+      expect(color?.toLowerCase()).toBe(token(key).slice(0, 7).toLowerCase());
+    }
+    expect(css).toContain(`--radius: ${token("radius")}px`);
   });
 });
