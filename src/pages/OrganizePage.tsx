@@ -41,6 +41,7 @@ import {
 } from "../store";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { TagPill } from "../ui/TagPill";
 
 const MAX_PREVIEW = 8;
 const MAX_AI_PREVIEW = 16;
@@ -477,7 +478,11 @@ export function OrganizePage() {
                             </If>
                           </View>
                           <View class="flex-row flex-wrap items-center gap-1">
-                            <Badge label={row().category} variant="accent" />
+                            <TagPill
+                              tag={row().category}
+                              label={row().category}
+                              emphasis="solid"
+                            />
                             <If when={row().siteDead}>
                               <Badge
                                 label={`HTTP ${row().siteStatus ?? "失效"}`}
@@ -499,7 +504,7 @@ export function OrganizePage() {
                           </Text>
                           <Text class="text-xs text-muted-foreground/45">|</Text>
                           <Each of={row().afterTags}>
-                            {(tg) => <Badge label={`#${tg()}`} variant="default" />}
+                            {(tg) => <TagPill tag={tg()} />}
                           </Each>
                         </View>
                       </View>
@@ -668,7 +673,7 @@ export function OrganizePage() {
                       <View class="flex-row flex-wrap items-center gap-1">
                         <Each of={act().addedTags}>
                           {(tag) => (
-                            <Badge label={`+#${tag()}`} variant="accent" />
+                            <TagPill tag={tag()} label={`+#${tag()}`} />
                           )}
                         </Each>
                       </View>

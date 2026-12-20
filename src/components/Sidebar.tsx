@@ -14,6 +14,7 @@ import {
   viewCounts,
 } from "../store";
 import { SourceDot } from "../ui/SourceDot";
+import { TagPill } from "../ui/TagPill";
 
 interface SmartViewDef {
   id: SmartView;
@@ -313,12 +314,34 @@ export function Sidebar() {
         </View>
 
         {/* Tags */}
-        <View class="gap-1.5">
-          <View class="gap-1 px-1.5">
-            <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-sidebar-foreground/75">
-              {t("nav.tags")}
-            </Text>
-            <View class="h-px w-5 bg-sidebar-foreground/45" />
+        <View class="gap-2">
+          <View class="flex-row items-end justify-between px-1.5">
+            <View class="gap-1">
+              <Text class="font-(family-name:--font-serif) text-xs tracking-widest text-sidebar-foreground/85">
+                {t("nav.tags")}
+              </Text>
+              <View class="h-px w-5 bg-sidebar-foreground/55" />
+            </View>
+            <View
+              testID="nav-tags-page"
+              role="button"
+              onPress={() => setActivePage("tags")}
+              class="rounded-(--radius) px-1.5 py-0.5 transition-colors"
+              classList={{
+                "bg-sidebar-primary": activePage() === "tags",
+                "hover:bg-sidebar-accent": activePage() !== "tags",
+              }}
+            >
+              <Text
+                class="text-xs font-medium"
+                classList={{
+                  "text-sidebar-primary-foreground": activePage() === "tags",
+                  "text-sidebar-primary/95": activePage() !== "tags",
+                }}
+              >
+                全部标签 →
+              </Text>
+            </View>
           </View>
           <If
             when={viewCounts().byTag.length > 0}
@@ -335,36 +358,13 @@ export function Sidebar() {
                   const active = () =>
                     activePage() === "library" && activeView() === tagView();
                   return (
-                    <View
-                      role="button"
+                    <TagPill
+                      tag={entry().tag}
+                      count={entry().count}
+                      surface="sidebar"
+                      active={active()}
                       onPress={() => setActiveView(tagView())}
-                      class="flex-row items-center gap-1 rounded-(--radius) border px-2 py-0.5 transition-colors"
-                      classList={{
-                        "border-sidebar-primary bg-sidebar-primary": active(),
-                        "border-sidebar-foreground/25 bg-sidebar-accent/40 hover:bg-sidebar-accent":
-                          !active(),
-                      }}
-                    >
-                      <Text
-                        class="text-xs"
-                        classList={{
-                          "font-semibold text-sidebar-primary-foreground":
-                            active(),
-                          "text-sidebar-foreground/90": !active(),
-                        }}
-                      >
-                        #{entry().tag}
-                      </Text>
-                      <Text
-                        class="font-mono text-xs"
-                        classList={{
-                          "text-sidebar-primary-foreground/80": active(),
-                          "text-sidebar-foreground/60": !active(),
-                        }}
-                      >
-                        {entry().count}
-                      </Text>
-                    </View>
+                    />
                   );
                 }}
               </Each>

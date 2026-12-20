@@ -80,7 +80,7 @@ import type {
   UserItemMeta,
 } from "./core/types";
 
-export type AppPage = "library" | "organize" | "sources" | "settings";
+export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
 
 export interface OrganizeReport {
@@ -710,6 +710,36 @@ export function removeTag(id: string, tag: string): void {
     id,
     current.filter((t) => t !== tag),
   );
+}
+
+/**
+ * Removes a tag across every bookmark in the library (used by TagsPage).
+ */
+export function deleteTagGlobal(rawTag: string): number {
+  const target = rawTag.trim().toLowerCase();
+  if (!target) return 0;
+  const allItems = untracked(() => _items());
+  let touched = 0;
+
+  _userData.update((prev) => {
+    const next: UserData = { ...prev };
+    for (const item of allItems) {
+      if (!item.tags.some((t) => t.toLowerCase() === target)) continue;
+      const filtered = item.tags.filter((t) => t.toLowerCase() !== target);
+      next[item.id] = { ...(next[item.id] ?? {}), tags: filtered };
+      touched += 1;
+    }
+    return next;
+  });
+
+  if (touched > 0) {
+    if (untracked(() => _activeView()) === `tag:${rawTag}`) {
+      _activeView.set("all");
+    }
+    schedulePersist();
+    showToast(`已从 ${touched} 条书签中移除标签 #${rawTag}`);
+  }
+  return touched;
 }
 
 export function setNote(id: string, note: string): void {

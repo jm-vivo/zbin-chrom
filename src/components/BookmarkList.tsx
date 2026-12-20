@@ -2,6 +2,7 @@ import { List, Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { SortField } from "../core/types";
 import {
+  activeView,
   discoveryErrors,
   loadDemo,
   openItem,
@@ -11,6 +12,7 @@ import {
   searchFocusTick,
   selectedItem,
   setActivePage,
+  setActiveView,
   setQuery,
   setQuickOpen,
   setSortBy,
@@ -19,6 +21,7 @@ import {
 } from "../store";
 import { Button } from "../ui/Button";
 import { SearchField } from "../ui/SearchField";
+import { TagPill } from "../ui/TagPill";
 import { BookmarkRow } from "./BookmarkRow";
 import { PermissionNotice } from "./PermissionNotice";
 
@@ -39,6 +42,10 @@ const SYNTAX_CHIPS: readonly { label: string; snippet: string }[] = [
 export function BookmarkList() {
   const showPermissionBanner = () =>
     sources().length === 0 && discoveryErrors().length > 0;
+  const activeTag = () => {
+    const v = activeView();
+    return v.startsWith("tag:") ? v.slice("tag:".length) : null;
+  };
 
   const appendChip = (snippet: string) => {
     const curr = query().trim();
@@ -135,6 +142,41 @@ export function BookmarkList() {
           </View>
         </View>
       </View>
+
+      {/* Active Tag Highlight Banner */}
+      <If when={activeTag()}>
+        {(tag) => (
+          <View
+            testID="active-tag-banner"
+            class="flex-row items-center justify-between gap-2 border-b border-border bg-card px-4 py-2.5"
+          >
+            <View class="flex-row items-center gap-2">
+              <Text class="font-(family-name:--font-serif) text-xs font-semibold text-muted-foreground">
+                ✦ 标签筛选
+              </Text>
+              <TagPill
+                tag={tag()}
+                count={results().length}
+                emphasis="solid"
+              />
+            </View>
+            <View class="flex-row items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="secondary"
+                label="标签总览"
+                onPress={() => setActivePage("tags")}
+              />
+              <Button
+                size="sm"
+                variant="ghost"
+                label="清除筛选 ×"
+                onPress={() => setActiveView("all")}
+              />
+            </View>
+          </View>
+        )}
+      </If>
 
       {/* Permission banner or virtualized list */}
       <If when={showPermissionBanner()}>

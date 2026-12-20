@@ -4,11 +4,13 @@ import {
   formatSourceLabel,
   openItem,
   selectedItem,
+  setActiveView,
   setSelectedId,
   sourceById,
   toggleStar,
 } from "../store";
 import { Badge } from "../ui/Badge";
+import { TagPill } from "../ui/TagPill";
 import { compactUrl, formatRelativeTime } from "./format";
 import { HighlightedText } from "./HighlightedText";
 
@@ -119,7 +121,13 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
               </Text>
             </If>
             <Each of={item().tags.slice(0, 3)}>
-              {(tag) => <Badge label={`#${tag()}`} variant="accent" />}
+              {(tag) => (
+                <TagPill
+                  tag={tag()}
+                  emphasis={isSelected() ? "solid" : "tinted"}
+                  onPress={() => setActiveView(`tag:${tag()}`)}
+                />
+              )}
             </Each>
           </View>
           <Text class="shrink-0 font-mono text-xs text-muted-foreground">

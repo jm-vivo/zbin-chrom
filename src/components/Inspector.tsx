@@ -9,6 +9,7 @@ import {
   openItem,
   removeTag,
   selectedItem,
+  setActiveView,
   setNote,
   sourceById,
   sources,
@@ -17,6 +18,7 @@ import {
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
+import { TagPill } from "../ui/TagPill";
 import { formatRelativeTime } from "./format";
 
 export function Inspector() {
@@ -232,18 +234,12 @@ export function Inspector() {
                 <View class="flex-row flex-wrap gap-1.5">
                   <Each of={item().tags}>
                     {(tag) => (
-                      <View class="flex-row items-center gap-1 rounded-(--radius) border border-primary/30 bg-accent px-2 py-0.5">
-                        <Text class="text-xs font-medium text-accent-foreground">
-                          #{tag()}
-                        </Text>
-                        <View
-                          role="button"
-                          onPress={() => removeTag(item().id, tag())}
-                          class="px-0.5"
-                        >
-                          <Text class="text-xs text-muted-foreground">×</Text>
-                        </View>
-                      </View>
+                      <TagPill
+                        tag={tag()}
+                        emphasis="solid"
+                        onPress={() => setActiveView(`tag:${tag()}`)}
+                        onRemove={() => removeTag(item().id, tag())}
+                      />
                     )}
                   </Each>
                 </View>

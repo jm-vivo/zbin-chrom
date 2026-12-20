@@ -39,7 +39,24 @@
       "chromium": "#475569",
       "star": "#B7791F",
       "warning": "#B45309",
-      "success": "#166534"
+      "success": "#166534",
+      "tag-foreground": "#FFFFFF",
+      "tag-ai": "#6D28D9",
+      "tag-dev": "#1D4ED8",
+      "tag-docs": "#0F766E",
+      "tag-design": "#BE185D",
+      "tag-work": "#B45309",
+      "tag-read": "#15803D",
+      "tag-media": "#C2410C",
+      "tag-cleanup": "#B91C1C",
+      "tag-ai-vivid": "#D8B4FE",
+      "tag-dev-vivid": "#93C5FD",
+      "tag-docs-vivid": "#5EEAD4",
+      "tag-design-vivid": "#F9A8D4",
+      "tag-work-vivid": "#FCD34D",
+      "tag-read-vivid": "#86EFAC",
+      "tag-media-vivid": "#FDBA74",
+      "tag-cleanup-vivid": "#FCA5A5"
     },
     "dark": {
       "background": "#06204D",
@@ -76,7 +93,24 @@
       "chromium": "#94A3B8",
       "star": "#F2C96B",
       "warning": "#F5B759",
-      "success": "#6EE7B7"
+      "success": "#6EE7B7",
+      "tag-foreground": "#051B42",
+      "tag-ai": "#C4B5FD",
+      "tag-dev": "#60A5FA",
+      "tag-docs": "#2DD4BF",
+      "tag-design": "#F472B6",
+      "tag-work": "#FBBF24",
+      "tag-read": "#4ADE80",
+      "tag-media": "#FB923C",
+      "tag-cleanup": "#F87171",
+      "tag-ai-vivid": "#D8B4FE",
+      "tag-dev-vivid": "#93C5FD",
+      "tag-docs-vivid": "#5EEAD4",
+      "tag-design-vivid": "#F9A8D4",
+      "tag-work-vivid": "#FCD34D",
+      "tag-read-vivid": "#86EFAC",
+      "tag-media-vivid": "#FDBA74",
+      "tag-cleanup-vivid": "#FCA5A5"
     }
   }
 }

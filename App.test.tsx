@@ -59,6 +59,17 @@ describe("书签中枢 App E2E", () => {
       { timeout: 5000 },
     );
 
+    // Test dedicated TagsPage overview & clicking a tag pill to show active-tag-banner
+    await app.press("id:nav-tags-page");
+    await app.waitUntil(() => app.shows("id:tags-page"), { timeout: 5000 });
+    expect(app.texts().some((t) => t.includes("标签与分类色彩总览"))).toBe(
+      true,
+    );
+    await app.press("id:tag-pill-dev");
+    await app.waitUntil(() => app.shows("id:active-tag-banner"), {
+      timeout: 5000,
+    });
+
     // Test One-Click Automated Organize & Undo flow (+ AI NL workspace rendered)
     await app.press("id:nav-organize-page");
     await app.waitUntil(() => app.shows("id:organize-page"), { timeout: 5000 });
