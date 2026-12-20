@@ -10,6 +10,51 @@ function detectBrowserKind() {
   return "chrome";
 }
 
+function normalizeProfileId(raw) {
+  if (typeof raw !== "string") return "";
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 128);
+}
+
+function generateProfileId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `prof_${crypto.randomUUID().toLowerCase()}`;
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `prof_${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+let profileIdPromise = null;
+async function getOrCreateProfileId() {
+  if (profileIdPromise) return profileIdPromise;
+  profileIdPromise = (async () => {
+    const data = await chrome.storage.local.get(["profileId"]);
+    const existing = normalizeProfileId(data.profileId);
+    if (existing) return existing;
+    const created = normalizeProfileId(generateProfileId());
+    await chrome.storage.local.set({ profileId: created });
+    return created;
+  })();
+  try {
+    return await profileIdPromise;
+  } catch (err) {
+    profileIdPromise = null;
+    throw err;
+  }
+}
+
 function getProfileAccountInfo() {
   return new Promise((resolve) => {
     if (!chrome.identity || !chrome.identity.getProfileUserInfo) {
@@ -64,35 +109,50 @@ function countTreeBookmarks(nodes) {
 
 async function getStoredPrefs() {
   const data = await chrome.storage.local.get([
+    "profileId",
     "customLabel",
     "autoSync",
     "lastSyncAt",
     "lastCount",
+    "lastSourceId",
+    "lastMigrationStatus",
   ]);
   return {
+    profileId: normalizeProfileId(data.profileId),
     customLabel: typeof data.customLabel === "string" ? data.customLabel : "",
     autoSync: data.autoSync !== false,
     lastSyncAt: typeof data.lastSyncAt === "number" ? data.lastSyncAt : 0,
     lastCount: typeof data.lastCount === "number" ? data.lastCount : 0,
+    lastSourceId: typeof data.lastSourceId === "string" ? data.lastSourceId : "",
+    lastMigrationStatus:
+      typeof data.lastMigrationStatus === "string"
+        ? data.lastMigrationStatus
+        : "none",
   };
 }
 
 async function syncCurrentAccount(overrideLabel) {
-  const [account, tree, prefs] = await Promise.all([
+  const [profileId, account, tree, prefs] = await Promise.all([
+    getOrCreateProfileId(),
     getProfileAccountInfo(),
     getBookmarkTree(),
     getStoredPrefs(),
   ]);
 
   const browser = detectBrowserKind();
+  const hasExplicitOverride = overrideLabel !== undefined;
+  const effectiveCustomLabel = (
+    hasExplicitOverride ? String(overrideLabel) : prefs.customLabel
+  ).trim();
   const label =
-    (overrideLabel !== undefined ? overrideLabel : prefs.customLabel).trim() ||
+    effectiveCustomLabel ||
     (account.email ? account.email.split("@")[0] : "") ||
     "默认账号";
 
   const payload = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     browser,
+    profileId,
     profileName: label,
     accountEmail: account.email || undefined,
     accountId: account.id || undefined,
@@ -100,28 +160,44 @@ async function syncCurrentAccount(overrideLabel) {
     bookmarks: tree,
   };
 
-  const resp = await fetch(`${BRIDGE_BASE}/api/inject`, {
+  // Older receivers would ignore profileId and overwrite same-name snapshots.
+  const resp = await fetch(`${BRIDGE_BASE}/api/v2/inject`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 
+  if (resp.status === 404) {
+    throw new Error("请先升级并重启「书签中枢」桌面端，以支持独立配置同步。");
+  }
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
   }
 
   const result = await resp.json();
   const bookmarkCount = result.bookmarkCount ?? countTreeBookmarks(tree);
+  const migrationStatus =
+    (result.migration && result.migration.status) || "none";
 
-  await chrome.storage.local.set({
-    customLabel: label,
+  const storageUpdate = {
+    profileId,
     lastSyncAt: payload.syncedAt,
     lastCount: bookmarkCount,
-  });
+    lastSourceId: typeof result.sourceId === "string" ? result.sourceId : "",
+    lastMigrationStatus: migrationStatus,
+  };
+  if (hasExplicitOverride) {
+    storageUpdate.customLabel = effectiveCustomLabel;
+  }
+  await chrome.storage.local.set(storageUpdate);
 
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: "#083884" });
-    await chrome.action.setBadgeText({ text: "✓" });
+    await chrome.action.setBadgeBackgroundColor({
+      color: migrationStatus === "needs_review" ? "#B45309" : "#083884",
+    });
+    await chrome.action.setBadgeText({
+      text: migrationStatus === "needs_review" ? "!" : "✓",
+    });
     setTimeout(() => {
       chrome.action.setBadgeText({ text: "" });
     }, 3500);
@@ -132,10 +208,17 @@ async function syncCurrentAccount(overrideLabel) {
   return {
     ok: true,
     browser,
+    profileId,
+    sourceId: typeof result.sourceId === "string" ? result.sourceId : "",
+    identityKind:
+      typeof result.identityKind === "string" ? result.identityKind : "profile",
     accountEmail: account.email,
+    accountId: account.id,
     profileName: label,
     bookmarkCount,
     accountsCount: result.accountsCount ?? 1,
+    pendingMigrationsCount: result.pendingMigrationsCount ?? 0,
+    migration: result.migration || { status: "none" },
   };
 }
 
@@ -161,10 +244,12 @@ chrome.bookmarks.onMoved.addListener(scheduleAutoSync);
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
+  getOrCreateProfileId().catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
+  await getOrCreateProfileId().catch(() => {});
   const prefs = await getStoredPrefs();
   if (!prefs.autoSync || !prefs.lastSyncAt) return;
   try {
@@ -190,7 +275,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === "GET_STATUS") {
     (async () => {
-      const [account, tree, prefs] = await Promise.all([
+      const [profileId, account, tree, prefs] = await Promise.all([
+        getOrCreateProfileId(),
         getProfileAccountInfo(),
         getBookmarkTree(),
         getStoredPrefs(),
@@ -205,9 +291,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       sendResponse({
         ok: true,
         browser: detectBrowserKind(),
+        profileId,
         accountEmail: account.email,
+        accountId: account.id,
         bookmarkCount: countTreeBookmarks(tree),
-        prefs,
+        prefs: { ...prefs, profileId },
         bridge,
       });
     })();

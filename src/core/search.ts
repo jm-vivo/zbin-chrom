@@ -190,6 +190,7 @@ export function createIndex(
         sourceLabelsSet.add(meta.label.toLowerCase());
         sourceLabelsSet.add(src.name.toLowerCase());
         sourceLabelsSet.add(src.profileDir.toLowerCase());
+        if (src.profileId) sourceLabelsSet.add(src.profileId.toLowerCase());
         sourceLabelsSet.add(`${meta.shortLabel}·${src.name}`.toLowerCase());
         if (src.account) sourceLabelsSet.add(src.account.toLowerCase());
         if (src.gaiaName) sourceLabelsSet.add(src.gaiaName.toLowerCase());

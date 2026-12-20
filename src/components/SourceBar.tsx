@@ -1,6 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View, type ScrollRef, type ViewRef } from "nsh";
 import { Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
+import { formatShortProfileId } from "../core/account-bridge";
 import type { Source } from "../core/types";
 import { formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts } from "../store";
 import { Hint } from "../ui/Hint";
@@ -59,11 +60,23 @@ export function SourceBar() {
   const profiles = computed(() => {
     const enabled = sources().filter((s) => s.enabled);
     const names = enabled.map((s) => formatSourceLabel(s.id));
-    return enabled.map((source, index) => {
+    const firstPass = enabled.map((source, index) => {
       const name = names[index]!;
       const shared = names.indexOf(name) !== names.lastIndexOf(name);
-      const detail = source.account?.split("@")[0] || source.profileDir;
-      return { source, label: shared ? `${name} · ${detail}` : name };
+      if (!shared) return { source, label: name };
+      const shortId = formatShortProfileId(source.profileId);
+      const detail =
+        source.account?.split("@")[0] ||
+        (shortId ? `#${shortId}` : source.profileDir);
+      return { source, label: `${name} · ${detail}` };
+    });
+    const labels = firstPass.map((p) => p.label);
+    return firstPass.map((entry, index) => {
+      const label = labels[index]!;
+      if (labels.indexOf(label) === labels.lastIndexOf(label)) return entry;
+      const shortId = formatShortProfileId(entry.source.profileId);
+      const fallbackTag = shortId || entry.source.id.slice(-6);
+      return { ...entry, label: `${label} (#${fallbackTag})` };
     });
   });
   // Size complete chips to the available width, keeping the reset and menu in reach.

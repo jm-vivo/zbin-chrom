@@ -49,7 +49,7 @@
   .eyebrow { font-size: 10px; letter-spacing: 0.14em; color: #083884; text-transform: uppercase; }
   .rule { width: 18px; height: 1px; background: rgba(8, 56, 132, 0.45); margin-top: 2px; }
   .acc-email { font-size: 14px; font-weight: 600; color: #0A2B63; word-break: break-all; }
-  .meta { font-size: 11.5px; color: #4A6594; display: flex; gap: 8px; align-items: center; }
+  .meta { font-size: 11.5px; color: #4A6594; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .label-row { display: flex; flex-direction: column; gap: 4px; }
   .label-row label { font-size: 11px; color: #4A6594; }
   .label-row input {
@@ -94,11 +94,13 @@
     display: none;
   }
   .status-msg.ok { border-color: #166534; background: rgba(22, 101, 52, 0.08); color: #166534; display: block; }
+  .status-msg.warn { border-color: #B45309; background: rgba(180, 83, 9, 0.1); color: #92400E; display: block; }
   .status-msg.err { border-color: #A61B1B; background: rgba(166, 27, 27, 0.08); color: #A61B1B; display: block; }
   .synced-list { display: flex; flex-direction: column; gap: 5px; }
   .synced-item {
     display: flex;
     justify-content: space-between;
+    gap: 8px;
     font-size: 11.5px;
     padding: 4px 0;
     border-bottom: 1px solid rgba(212, 199, 170, 0.6);
@@ -115,20 +117,22 @@
   <div class="main">
     <div class="card">
       <div>
-        <div class="eyebrow serif">CURRENT ACCOUNT · 当前浏览器账号</div>
+        <div class="eyebrow serif">CURRENT PROFILE · 当前浏览器配置</div>
         <div class="rule"></div>
       </div>
-      <div id="accountEmail" class="acc-email serif">正在识别 Google 账号…</div>
+      <div id="accountEmail" class="acc-email serif">正在识别浏览器配置…</div>
       <div class="meta">
         <span id="browserLabel">Google Chrome</span>
+        <span>|</span>
+        <span id="profileIdLabel" class="mono">配置 #--------</span>
         <span>|</span>
         <span id="bookmarkCount" class="mono">0 条书签</span>
       </div>
       <div class="label-row">
-        <label for="profileInput">账号显示名称（例如：工作账号 / 个人账号）</label>
-        <input id="profileInput" type="text" placeholder="自动使用邮箱前缀" />
+        <label for="profileInput">显示名称（仅用于展示，改名不会影响同步身份）</label>
+        <input id="profileInput" type="text" placeholder="留空自动使用邮箱前缀或默认名" />
       </div>
-      <button id="syncBtn" class="cta" disabled>✦ 一键注入当前账号书签 →</button>
+      <button id="syncBtn" class="cta" disabled>✦ 一键注入当前配置书签 →</button>
       <label class="toggle-row">
         <span>书签变动自动联网同步（推荐）</span>
         <input id="autoSyncCheck" type="checkbox" checked />
@@ -138,13 +142,13 @@
 
     <div class="card">
       <div>
-        <div class="eyebrow serif">SYNCED ACCOUNTS · 已汇总账号</div>
+        <div class="eyebrow serif">SYNCED PROFILES · 已汇总配置</div>
         <div class="rule"></div>
       </div>
       <div id="syncedList" class="synced-list">
-        <div class="hint">尚未同步账号，点击上方按钮即可一键注入。</div>
+        <div class="hint">尚未同步配置，点击上方按钮即可一键注入。</div>
       </div>
-      <div class="hint">提示：切换到其他 Chrome / Edge 账号窗口，再点一次即可汇总全部 Google 账号书签。</div>
+      <div class="hint">提示：每个浏览器配置均有独立持久标识，即使未登录邮箱或同名也可分别同步互不覆盖。</div>
     </div>
   </div>
   <script src="popup.js"></script>

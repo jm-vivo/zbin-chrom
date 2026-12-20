@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { sanitizeAccountKey } from "./src/core/account-bridge";
 import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
@@ -294,6 +295,385 @@ describe("书签中枢 App E2E", () => {
       timeout: 5000,
     });
     expect(app.window("main").state()).not.toBeNull();
+  });
+
+  test("Issue #17 (S10): displays and isolates two no-email same-name Chrome profiles in SourceBar and SourcesPage", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    await app.waitUntil(
+      () => app.shows("id:pick-import-btn") || app.shows("id:bookmark-list"),
+      { timeout: 5000 },
+    );
+
+    const enc = new TextEncoder();
+    const pidA = "prof_1111aaaa-0000-4000-8000-000000000001";
+    const pidB = "prof_2222bbbb-0000-4000-8000-000000000002";
+    const idA = `ext:${sanitizeAccountKey("chrome", undefined, undefined, "默认账号", pidA)}`;
+    const idB = `ext:${sanitizeAccountKey("chrome", undefined, undefined, "默认账号", pidB)}`;
+    expect(idA).not.toBe(idB);
+
+    app.onPick(() => [
+      {
+        name: "chrome_profile_a.json",
+        type: "application/json",
+        data: enc.encode(
+          JSON.stringify({
+            schemaVersion: 2,
+            browser: "chrome",
+            profileId: pidA,
+            profileName: "默认账号",
+            syncedAt: 1797673201000,
+            bookmarks: [
+              {
+                id: "0",
+                title: "",
+                children: [
+                  {
+                    id: "1",
+                    title: "Bookmarks bar",
+                    children: [
+                      {
+                        id: "a1",
+                        title: "Alpha Only Bookmark",
+                        url: "https://alpha-only.example.com",
+                        dateAdded: 1797673201000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      },
+      {
+        name: "chrome_profile_b.json",
+        type: "application/json",
+        data: enc.encode(
+          JSON.stringify({
+            schemaVersion: 2,
+            browser: "chrome",
+            profileId: pidB,
+            profileName: "默认账号",
+            syncedAt: 1797673202000,
+            bookmarks: [
+              {
+                id: "0",
+                title: "",
+                children: [
+                  {
+                    id: "1",
+                    title: "Bookmarks bar",
+                    children: [
+                      {
+                        id: "b1",
+                        title: "Beta Only Bookmark",
+                        url: "https://beta-only.example.com",
+                        dateAdded: 1797673202000,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        ),
+      },
+    ]);
+
+    if (app.shows("id:pick-import-btn")) {
+      await app.press("id:pick-import-btn");
+    } else {
+      await app.press("id:nav-sources-page");
+      await app.press("id:sources-pick-file-btn");
+    }
+
+    await app.waitUntil(
+      () =>
+        app.shows(`id:source-chip-${idA}`) &&
+        app.shows(`id:source-chip-${idB}`),
+      { timeout: 5000 },
+    );
+
+    const barTexts = app.texts().join(" ");
+    expect(barTexts).toContain("#1111aaaa");
+    expect(barTexts).toContain("#2222bbbb");
+
+    // Filtering by Profile A shows only Alpha's bookmark
+    await app.press(`id:source-chip-${idA}`);
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Alpha Only Bookmark")),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((t) => t.includes("Beta Only Bookmark"))).toBe(false);
+
+    // Filtering by Profile B shows only Beta's bookmark
+    await app.press(`id:source-chip-${idB}`);
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("Beta Only Bookmark")),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((t) => t.includes("Alpha Only Bookmark"))).toBe(false);
+  });
+
+  test("Issue #17 (S10): SourcesPage renders ambiguous legacy snapshot review in zh-CN & en-US and resolves Keep Separate / Link & Replace", async () => {
+    const pidA = "prof_1111aaaa-0000-4000-8000-000000000001";
+    const keyA = sanitizeAccountKey("chrome", undefined, undefined, "默认账号", pidA);
+    const legacyKey = "chrome_legacydft";
+
+    const vFiles = new Map<string, string>();
+    const vDirs = new Set<string>([
+      "/",
+      "/s10",
+      "/s10/injected",
+      "/s10/injected/legacy-backup",
+      "/s10/injected/migrations",
+    ]);
+
+    const legacyRaw = JSON.stringify({
+      schemaVersion: 1,
+      browser: "chrome",
+      profileName: "默认账号",
+      syncedAt: 1797600000000,
+      bookmarks: [
+        {
+          id: "0",
+          title: "",
+          children: [
+            {
+              id: "1",
+              title: "Bookmarks bar",
+              children: [
+                {
+                  id: "l1",
+                  title: "Legacy Bookmark",
+                  url: "https://legacy-review.example.com",
+                  dateAdded: 1797600000000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    vFiles.set(`/s10/injected/${legacyKey}.json`, legacyRaw);
+    vFiles.set(`/s10/injected/legacy-backup/${legacyKey}_deadbeef.json`, legacyRaw);
+    vFiles.set(
+      `/s10/injected/${keyA}.json`,
+      JSON.stringify({
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pidA,
+        profileName: "默认账号",
+        syncedAt: 1797673201000,
+        bookmarks: [
+          {
+            id: "0",
+            title: "",
+            children: [
+              {
+                id: "1",
+                title: "Bookmarks bar",
+                children: [
+                  {
+                    id: "a1",
+                    title: "Upgraded Profile Bookmark",
+                    url: "https://upgraded-profile.example.com",
+                    dateAdded: 1797673201000,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    vFiles.set(
+      "/s10/injected/migrations/state.json",
+      JSON.stringify({
+        schemaVersion: 1,
+        pending: [
+          {
+            id: `mig:${keyA}`,
+            browser: "chrome",
+            targetSourceId: `ext:${keyA}`,
+            targetStorageKey: keyA,
+            targetProfileId: pidA,
+            targetProfileName: "默认账号",
+            targetBookmarkCount: 1,
+            reason: "legacy_label_ambiguous",
+            candidates: [
+              {
+                sourceId: `ext:${legacyKey}`,
+                storageKey: legacyKey,
+                browser: "chrome",
+                profileName: "默认账号",
+                bookmarkCount: 1,
+                syncedAt: 1797600000000,
+                backupPath: `/s10/injected/legacy-backup/${legacyKey}_deadbeef.json`,
+              },
+            ],
+            createdAt: 1797673201000,
+            updatedAt: 1797673201000,
+          },
+        ],
+        dismissedPairs: [],
+      }),
+    );
+
+    const norm = (p: string) => p.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+    const ensureParents = (p: string) => {
+      const segs = norm(p).split("/").filter(Boolean);
+      let cur = "";
+      for (let i = 0; i < segs.length - 1; i += 1) {
+        cur += `/${segs[i]}`;
+        vDirs.add(cur);
+      }
+    };
+
+    const fsStub = {
+      exists: async (p: string) => vFiles.has(norm(p)) || vDirs.has(norm(p)),
+      readFile: async (p: string) => {
+        const val = vFiles.get(norm(p));
+        if (val === undefined) {
+          const e = new Error(`ENOENT: ${p}`) as Error & { code: string };
+          e.code = "ENOENT";
+          throw e;
+        }
+        return val;
+      },
+      writeFile: async (p: string, data: string) => {
+        const np = norm(p);
+        ensureParents(np);
+        vFiles.set(np, String(data));
+      },
+      readdir: async (p: string) => {
+        const np = norm(p);
+        const prefix = np === "/" ? "/" : `${np}/`;
+        const names = new Set<string>();
+        for (const k of vFiles.keys()) {
+          if (k.startsWith(prefix)) {
+            const seg = k.slice(prefix.length).split("/")[0];
+            if (seg) names.add(seg);
+          }
+        }
+        for (const d of vDirs) {
+          if (d.startsWith(prefix)) {
+            const seg = d.slice(prefix.length).split("/")[0];
+            if (seg) names.add(seg);
+          }
+        }
+        return Array.from(names).sort();
+      },
+      stat: async (p: string) => {
+        const np = norm(p);
+        if (vFiles.has(np)) {
+          return {
+            mtimeMs: 1797673201000,
+            size: vFiles.get(np)!.length,
+            isFile: () => true,
+            isDirectory: () => false,
+          };
+        }
+        if (vDirs.has(np)) {
+          return {
+            mtimeMs: 1797673201000,
+            size: 0,
+            isFile: () => false,
+            isDirectory: () => true,
+          };
+        }
+        const e = new Error(`ENOENT: ${p}`) as Error & { code: string };
+        e.code = "ENOENT";
+        throw e;
+      },
+      mkdir: async (p: string) => {
+        const segs = norm(p).split("/").filter(Boolean);
+        let cur = "";
+        for (const s of segs) {
+          cur += `/${s}`;
+          vDirs.add(cur);
+        }
+      },
+      unlink: async (p: string) => {
+        vFiles.delete(norm(p));
+      },
+      rename: async (from: string, to: string) => {
+        const nf = norm(from);
+        const nt = norm(to);
+        const val = vFiles.get(nf);
+        if (val !== undefined) {
+          ensureParents(nt);
+          vFiles.delete(nf);
+          vFiles.set(nt, val);
+        }
+      },
+    };
+
+    const app = await open("./App.tsx", {
+      width: 860,
+      height: 520,
+      platform: "macos",
+      locale: "zh-CN",
+      modules: {
+        "fs/promises": {
+          "default.exists": fsStub.exists,
+          "default.readFile": fsStub.readFile,
+          "default.writeFile": fsStub.writeFile,
+          "default.readdir": fsStub.readdir,
+          "default.stat": fsStub.stat,
+          "default.mkdir": fsStub.mkdir,
+          "default.unlink": fsStub.unlink,
+          "default.rename": fsStub.rename,
+        },
+        process: {
+          "default.dataDir": "/s10",
+          "default.platform": "macos",
+          "default.spawn": () => ({ on: () => {}, kill: () => {} }),
+        },
+      },
+    });
+
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:legacy-migration-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("旧版同步快照待核对"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("已保留原始备份副本"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("配置 #1111aaaa"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("旧版快照"))).toBe(true);
+
+    // Switch to English and verify zero untranslated keys / Chinese UI leaks in review panel
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-general");
+    await app.press("id:locale-en");
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:legacy-migration-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("Legacy Snapshots Need Review"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("Link & Replace Legacy"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("Keep Separate"))).toBe(true);
+
+    // Claim & replace legacy snapshot -> panel resolves, legacy file removed, backup preserved
+    await app.press(`id:migration-claim-mig:${keyA}-${legacyKey}`);
+    await app.waitUntil(() => !app.shows("id:legacy-migration-panel"), {
+      timeout: 5000,
+    });
+    expect(vFiles.has(`/s10/injected/${legacyKey}.json`)).toBe(false);
+    const upgraded = JSON.parse(vFiles.get(`/s10/injected/${keyA}.json`)!) as {
+      migratedFrom?: string[];
+    };
+    expect(upgraded.migratedFrom).toEqual([`ext:${legacyKey}`]);
+    const backupFiles = Array.from(vFiles.keys()).filter((k) =>
+      k.startsWith("/s10/injected/legacy-backup/"),
+    );
+    expect(backupFiles.length).toBeGreaterThan(0);
   });
 });
 

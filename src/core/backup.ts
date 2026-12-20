@@ -1,5 +1,12 @@
 import type { AutoTagRule, Collection } from "./rules";
-import type { BrowserKind, Source, UserData, UserItemMeta } from "./types";
+import type {
+  BrowserKind,
+  Source,
+  SourceIdentityKind,
+  SourceOrigin,
+  UserData,
+  UserItemMeta,
+} from "./types";
 
 export const BACKUP_SCHEMA_VERSION = 1 as const;
 
@@ -10,6 +17,19 @@ const VALID_BROWSERS: ReadonlySet<string> = new Set<BrowserKind>([
   "arc",
   "vivaldi",
   "chromium",
+]);
+
+const VALID_ORIGINS: ReadonlySet<string> = new Set<SourceOrigin>([
+  "local",
+  "extension",
+  "imported",
+]);
+
+const VALID_IDENTITY_KINDS: ReadonlySet<string> = new Set<SourceIdentityKind>([
+  "profile",
+  "account_id",
+  "account_email",
+  "legacy_label",
 ]);
 
 export interface BackupPayload {
@@ -117,6 +137,41 @@ function validateSource(raw: unknown, index: number): Source {
       `Invalid source at index ${index}: account must be string`,
     );
   }
+  if (raw.profileId !== undefined && typeof raw.profileId !== "string") {
+    throw new BackupParseError(
+      `Invalid source at index ${index}: profileId must be string`,
+    );
+  }
+  if (raw.accountId !== undefined && typeof raw.accountId !== "string") {
+    throw new BackupParseError(
+      `Invalid source at index ${index}: accountId must be string`,
+    );
+  }
+  if (
+    raw.identityKind !== undefined &&
+    (typeof raw.identityKind !== "string" || !VALID_IDENTITY_KINDS.has(raw.identityKind))
+  ) {
+    throw new BackupParseError(
+      `Invalid source at index ${index}: unsupported identityKind "${String(raw.identityKind)}"`,
+    );
+  }
+  if (
+    raw.origin !== undefined &&
+    (typeof raw.origin !== "string" || !VALID_ORIGINS.has(raw.origin))
+  ) {
+    throw new BackupParseError(
+      `Invalid source at index ${index}: unsupported origin "${String(raw.origin)}"`,
+    );
+  }
+  if (
+    raw.migratedFrom !== undefined &&
+    (!Array.isArray(raw.migratedFrom) ||
+      !raw.migratedFrom.every((entry) => typeof entry === "string"))
+  ) {
+    throw new BackupParseError(
+      `Invalid source at index ${index}: migratedFrom must be string[]`,
+    );
+  }
   if (
     raw.lastSyncedAt !== undefined &&
     (typeof raw.lastSyncedAt !== "number" || !Number.isFinite(raw.lastSyncedAt))
@@ -143,6 +198,13 @@ function validateSource(raw: unknown, index: number): Source {
     enabled: raw.enabled,
   };
   if (raw.account !== undefined) source.account = raw.account;
+  if (raw.profileId !== undefined) source.profileId = raw.profileId;
+  if (raw.accountId !== undefined) source.accountId = raw.accountId;
+  if (raw.identityKind !== undefined) {
+    source.identityKind = raw.identityKind as SourceIdentityKind;
+  }
+  if (raw.origin !== undefined) source.origin = raw.origin as SourceOrigin;
+  if (raw.migratedFrom !== undefined) source.migratedFrom = [...raw.migratedFrom];
   if (raw.lastSyncedAt !== undefined) source.lastSyncedAt = raw.lastSyncedAt;
   if (raw.mtimeMs !== undefined) source.mtimeMs = raw.mtimeMs;
   return source;
@@ -335,7 +397,10 @@ export function exportBackupJson(input: BackupExportInput): string {
   const payload: BackupPayload = {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     exportedAt: input.exportedAt ?? Date.now(),
-    sources: (input.sources ?? []).map((s) => ({ ...s })),
+    sources: (input.sources ?? []).map((s) => ({
+      ...s,
+      ...(s.migratedFrom ? { migratedFrom: [...s.migratedFrom] } : {}),
+    })),
     userData: cloneUserData(input.userData ?? {}),
     collections: (input.collections ?? []).map((c) => ({
       ...c,

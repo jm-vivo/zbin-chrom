@@ -1,10 +1,160 @@
+import { join } from "path";
 import { describe, expect, test } from "nsh/test";
 import {
   buildInjectedSource,
   flattenExtensionTree,
+  formatShortProfileId,
+  ingestInjectedAccount,
+  loadInjectedAccounts,
+  normalizeProfileId,
   parseInjectedPayload,
+  readInjectedSignature,
+  removeInjectedAccount,
+  resolveLegacyMigrationReview,
+  resolveSourceIdentity,
   sanitizeAccountKey,
+  type AccountInjectPayload,
+  type BridgeFsLike,
 } from "./account-bridge";
+
+function normalizePath(p: string): string {
+  return p.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
+}
+
+function makeMemBridgeFs(): {
+  fs: BridgeFsLike;
+  files: Map<string, { content: string; mtimeMs: number }>;
+  dirs: Set<string>;
+} {
+  const files = new Map<string, { content: string; mtimeMs: number }>();
+  const dirs = new Set<string>(["/"]);
+  let clock = 1797673200000;
+
+  const ensureParents = (p: string) => {
+    const parts = normalizePath(p).split("/").filter(Boolean);
+    let cur = "";
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      cur += `/${parts[i]}`;
+      dirs.add(cur);
+    }
+  };
+
+  const fsImpl: BridgeFsLike = {
+    async exists(p: string) {
+      const np = normalizePath(p);
+      return files.has(np) || dirs.has(np);
+    },
+    async readFile(p: string) {
+      const np = normalizePath(p);
+      const entry = files.get(np);
+      if (!entry) {
+        const err = new Error(`ENOENT: ${np}`) as Error & { code: string };
+        err.code = "ENOENT";
+        throw err;
+      }
+      return entry.content;
+    },
+    async writeFile(p: string, data: string) {
+      const np = normalizePath(p);
+      ensureParents(np);
+      clock += 1;
+      files.set(np, { content: data, mtimeMs: clock });
+    },
+    async readdir(p: string) {
+      const np = normalizePath(p);
+      if (!dirs.has(np)) {
+        const err = new Error(`ENOENT: ${np}`) as Error & { code: string };
+        err.code = "ENOENT";
+        throw err;
+      }
+      const prefix = np === "/" ? "/" : `${np}/`;
+      const names = new Set<string>();
+      for (const fp of files.keys()) {
+        if (!fp.startsWith(prefix)) continue;
+        const rest = fp.slice(prefix.length);
+        const seg = rest.split("/")[0];
+        if (seg) names.add(seg);
+      }
+      for (const dp of dirs) {
+        if (!dp.startsWith(prefix)) continue;
+        const rest = dp.slice(prefix.length);
+        const seg = rest.split("/")[0];
+        if (seg) names.add(seg);
+      }
+      return Array.from(names).sort();
+    },
+    async stat(p: string) {
+      const np = normalizePath(p);
+      const entry = files.get(np);
+      if (entry) {
+        return {
+          mtimeMs: entry.mtimeMs,
+          size: new TextEncoder().encode(entry.content).length,
+          isFile: () => true,
+        };
+      }
+      if (dirs.has(np)) {
+        return { mtimeMs: clock, size: 0, isFile: () => false };
+      }
+      const err = new Error(`ENOENT: ${np}`) as Error & { code: string };
+      err.code = "ENOENT";
+      throw err;
+    },
+    async mkdir(p: string) {
+      const parts = normalizePath(p).split("/").filter(Boolean);
+      let cur = "";
+      for (const seg of parts) {
+        cur += `/${seg}`;
+        dirs.add(cur);
+      }
+    },
+    async unlink(p: string) {
+      const np = normalizePath(p);
+      if (!files.delete(np)) {
+        const err = new Error(`ENOENT: ${np}`) as Error & { code: string };
+        err.code = "ENOENT";
+        throw err;
+      }
+    },
+    async rename(from: string, to: string) {
+      const nf = normalizePath(from);
+      const nt = normalizePath(to);
+      const entry = files.get(nf);
+      if (!entry) {
+        const err = new Error(`ENOENT: ${nf}`) as Error & { code: string };
+        err.code = "ENOENT";
+        throw err;
+      }
+      ensureParents(nt);
+      files.delete(nf);
+      clock += 1;
+      files.set(nt, { content: entry.content, mtimeMs: clock });
+    },
+  };
+
+  return { fs: fsImpl, files, dirs };
+}
+
+function makeTree(urls: { id: string; title: string; url: string }[]) {
+  return [
+    {
+      id: "0",
+      title: "",
+      children: [
+        {
+          id: "1",
+          title: "Bookmarks bar",
+          children: urls.map((u, idx) => ({
+            id: u.id,
+            title: u.title,
+            url: u.url,
+            dateAdded: 1797604200000 + idx * 1000,
+          })),
+        },
+      ],
+    },
+  ];
+}
 
 describe("account-bridge", () => {
   const sampleTree = [
@@ -84,11 +234,555 @@ describe("account-bridge", () => {
     expect(source.account).toBe("alice@company.dev");
     expect(source.name).toBe("工作账号");
     expect(source.origin).toBe("extension");
+    expect(source.identityKind).toBe("account_email");
     expect(bookmarks).toHaveLength(3);
 
     // Same Google email produces identical deterministic key even if profile label changes
     const k1 = sanitizeAccountKey("chrome", "Alice@Company.dev", undefined, "A");
     const k2 = sanitizeAccountKey("chrome", "alice@company.dev", undefined, "B");
     expect(k1).toBe(k2);
+  });
+
+  test("normalizes persistent profile IDs, formats short tags, and enforces identity priority", () => {
+    expect(normalizeProfileId("  Prof_8F1C9A2E-4B7D  ")).toBe("prof_8f1c9a2e-4b7d");
+    expect(normalizeProfileId("   ")).toBeUndefined();
+    expect(formatShortProfileId("prof_8f1c9a2e-4b7d-4e21")).toBe("8f1c9a2e");
+
+    // profileId takes precedence over accountId, accountEmail, and display name
+    const p1 = resolveSourceIdentity({
+      browser: "chrome",
+      profileId: "prof_same",
+      profileName: "默认账号",
+    });
+    const p2 = resolveSourceIdentity({
+      browser: "chrome",
+      profileId: "prof_same",
+      accountId: "gaia-1",
+      accountEmail: "alice@example.com",
+      profileName: "工作配置",
+    });
+    expect(p1.sourceId).toBe("ext:chrome_p_prof_same");
+    expect(p1.kind).toBe("profile");
+    expect(p2.kind).toBe("profile");
+    expect(p1.sourceId).toBe(p2.sourceId);
+
+    // Legacy fallbacks when profileId is absent
+    expect(
+      resolveSourceIdentity({
+        browser: "chrome",
+        accountId: "gaia-1",
+        accountEmail: "a@b.com",
+        profileName: "A",
+      }).kind,
+    ).toBe("account_id");
+    expect(
+      resolveSourceIdentity({
+        browser: "chrome",
+        accountEmail: "a@b.com",
+        profileName: "A",
+      }).kind,
+    ).toBe("account_email");
+    expect(
+      resolveSourceIdentity({
+        browser: "chrome",
+        profileName: "默认账号",
+      }).kind,
+    ).toBe("legacy_label");
+  });
+
+  test("Issue #17 (S10): two no-email same-name Chrome profiles alternate sync without overwriting each other", async () => {
+    const mem = makeMemBridgeFs();
+    const opts = { dataDir: "/data", fs: mem.fs };
+
+    const profileA1: AccountInjectPayload = {
+      schemaVersion: 2,
+      browser: "chrome",
+      profileId: "prof_1111aaaa-0000-4000-8000-000000000001",
+      profileName: "默认账号",
+      syncedAt: 1797673201000,
+      bookmarks: makeTree([
+        { id: "a1", title: "Profile A Docs", url: "https://a.example.com/docs" },
+      ]),
+    };
+
+    const profileB1: AccountInjectPayload = {
+      schemaVersion: 2,
+      browser: "chrome",
+      profileId: "prof_2222bbbb-0000-4000-8000-000000000002",
+      profileName: "默认账号",
+      syncedAt: 1797673202000,
+      bookmarks: makeTree([
+        { id: "b1", title: "Profile B Design", url: "https://b.example.com/design" },
+      ]),
+    };
+
+    const rA1 = await ingestInjectedAccount(profileA1, opts);
+    const rB1 = await ingestInjectedAccount(profileB1, opts);
+    expect(rA1?.sourceId).toBeTruthy();
+    expect(rB1?.sourceId).toBeTruthy();
+    expect(rA1?.sourceId).not.toBe(rB1?.sourceId);
+    expect(rA1?.identityKind).toBe("profile");
+    expect(rB1?.identityKind).toBe("profile");
+
+    // Alternating second round: A updates, then B updates
+    const rA2 = await ingestInjectedAccount(
+      {
+        ...profileA1,
+        syncedAt: 1797673203000,
+        bookmarks: makeTree([
+          { id: "a1", title: "Profile A Docs", url: "https://a.example.com/docs" },
+          { id: "a2", title: "Profile A Repo", url: "https://a.example.com/repo" },
+        ]),
+      },
+      opts,
+    );
+    const rB2 = await ingestInjectedAccount(
+      {
+        ...profileB1,
+        syncedAt: 1797673204000,
+        bookmarks: makeTree([
+          { id: "b1", title: "Profile B Design", url: "https://b.example.com/design" },
+          { id: "b2", title: "Profile B Spec", url: "https://b.example.com/spec" },
+        ]),
+      },
+      opts,
+    );
+
+    expect(rA2?.sourceId).toBe(rA1?.sourceId);
+    expect(rB2?.sourceId).toBe(rB1?.sourceId);
+
+    const loaded = await loadInjectedAccounts(opts);
+    expect(loaded.sources).toHaveLength(2);
+    expect(loaded.pendingMigrations).toHaveLength(0);
+
+    const srcA = loaded.sources.find((s) => s.id === rA1!.sourceId);
+    const srcB = loaded.sources.find((s) => s.id === rB1!.sourceId);
+    expect(srcA?.name).toBe("默认账号");
+    expect(srcB?.name).toBe("默认账号");
+    expect(srcA?.account).toBeUndefined();
+    expect(srcB?.account).toBeUndefined();
+
+    const bmA = loaded.rawBookmarks.filter((b) => b.sourceId === rA1!.sourceId);
+    const bmB = loaded.rawBookmarks.filter((b) => b.sourceId === rB1!.sourceId);
+    expect(bmA.map((b) => b.url)).toEqual([
+      "https://a.example.com/docs",
+      "https://a.example.com/repo",
+    ]);
+    expect(bmB.map((b) => b.url)).toEqual([
+      "https://b.example.com/design",
+      "https://b.example.com/spec",
+    ]);
+  });
+
+  test("Issue #17 (S10): rename, reload/restart, sign-in, sign-out and re-login all track the exact same source", async () => {
+    const mem = makeMemBridgeFs();
+    const opts = { dataDir: "/data", fs: mem.fs };
+    const pid = "prof_9999cafe-1234-4000-8000-abcdef012345";
+
+    // 1. Initial sync with no email & default name
+    const s1 = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pid,
+        profileName: "默认账号",
+        syncedAt: 1797673200000,
+        bookmarks: makeTree([
+          { id: "1", title: "Initial", url: "https://example.com/1" },
+        ]),
+      },
+      opts,
+    );
+
+    // 2. User renames display name
+    const s2 = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pid,
+        profileName: "公司研发配置",
+        syncedAt: 1797673210000,
+        bookmarks: makeTree([
+          { id: "1", title: "Initial", url: "https://example.com/1" },
+          { id: "2", title: "Renamed", url: "https://example.com/2" },
+        ]),
+      },
+      opts,
+    );
+
+    // 3. Simulated app restart reload
+    const afterRestart = await loadInjectedAccounts(opts);
+    expect(afterRestart.sources).toHaveLength(1);
+    expect(afterRestart.sources[0]?.id).toBe(s1?.sourceId);
+    expect(afterRestart.sources[0]?.name).toBe("公司研发配置");
+
+    // 4. User signs into Google account inside the same profile
+    const s3 = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pid,
+        profileName: "公司研发配置",
+        accountEmail: "dev@company.com",
+        accountId: "gaia-8888",
+        syncedAt: 1797673220000,
+        bookmarks: makeTree([
+          { id: "1", title: "Initial", url: "https://example.com/1" },
+          { id: "3", title: "Signed In", url: "https://example.com/3" },
+        ]),
+      },
+      opts,
+    );
+
+    // 5. User signs out, then signs back in
+    const s4 = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pid,
+        profileName: "公司研发配置",
+        syncedAt: 1797673230000,
+        bookmarks: makeTree([
+          { id: "3", title: "Signed In", url: "https://example.com/3" },
+        ]),
+      },
+      opts,
+    );
+
+    const s5 = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: pid,
+        profileName: "工作主账号",
+        accountEmail: "dev@company.com",
+        accountId: "gaia-8888",
+        syncedAt: 1797673240000,
+        bookmarks: makeTree([
+          { id: "3", title: "Signed In", url: "https://example.com/3" },
+          { id: "4", title: "Re-logged In", url: "https://example.com/4" },
+        ]),
+      },
+      opts,
+    );
+
+    expect(s2?.sourceId).toBe(s1?.sourceId);
+    expect(s3?.sourceId).toBe(s1?.sourceId);
+    expect(s4?.sourceId).toBe(s1?.sourceId);
+    expect(s5?.sourceId).toBe(s1?.sourceId);
+
+    const finalLoaded = await loadInjectedAccounts(opts);
+    expect(finalLoaded.sources).toHaveLength(1);
+    expect(finalLoaded.sources[0]).toMatchObject({
+      id: s1?.sourceId,
+      profileId: pid,
+      account: "dev@company.com",
+      accountId: "gaia-8888",
+      name: "工作主账号",
+      identityKind: "profile",
+    });
+  });
+
+  test("Issue #17 (S10): upgrades unique legacy email snapshot after preserving an untouched backup copy", async () => {
+    const mem = makeMemBridgeFs();
+    const opts = { dataDir: "/data", fs: mem.fs };
+    const injectedDir = join("/data", "injected");
+    await mem.fs.mkdir(injectedDir, { recursive: true });
+
+    const legacyRaw = JSON.stringify({
+      schemaVersion: 1,
+      browser: "chrome",
+      profileName: "工作",
+      accountEmail: "alice@company.dev",
+      syncedAt: 1797600000000,
+      bookmarks: makeTree([
+        { id: "old1", title: "Legacy Bookmark", url: "https://legacy.example.com" },
+      ]),
+    });
+    const legacyKey = "chrome_oldemail1";
+    const legacyPath = join(injectedDir, `${legacyKey}.json`);
+    await mem.fs.writeFile(legacyPath, legacyRaw);
+
+    const upgraded = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_alice001-0000-4000-8000-000000000001",
+        profileName: "工作",
+        accountEmail: "alice@company.dev",
+        accountId: "gaia-alice",
+        syncedAt: 1797673250000,
+        bookmarks: makeTree([
+          { id: "new1", title: "Upgraded Bookmark", url: "https://upgraded.example.com" },
+        ]),
+      },
+      opts,
+    );
+
+    expect(upgraded?.migration.status).toBe("migrated");
+    expect(upgraded?.migration.migratedFrom).toEqual([`ext:${legacyKey}`]);
+    expect(upgraded?.migration.backupPaths).toHaveLength(1);
+
+    // Backup copy exists with exact untouched legacy content
+    const backupPath = upgraded!.migration.backupPaths![0]!;
+    expect(await mem.fs.exists(backupPath)).toBe(true);
+    expect(await mem.fs.readFile(backupPath, "utf8")).toBe(legacyRaw);
+
+    // Legacy file removed, single upgraded source exists with migratedFrom history
+    expect(await mem.fs.exists(legacyPath)).toBe(false);
+    const loaded = await loadInjectedAccounts(opts);
+    expect(loaded.sources).toHaveLength(1);
+    expect(loaded.sources[0]?.migratedFrom).toEqual([`ext:${legacyKey}`]);
+    expect(loaded.pendingMigrations).toHaveLength(0);
+  });
+
+  test("Issue #17 (S10): preserves backup and does NOT auto-merge ambiguous legacy label-only snapshot until user confirms", async () => {
+    const mem = makeMemBridgeFs();
+    const opts = { dataDir: "/data", fs: mem.fs };
+    const injectedDir = join("/data", "injected");
+    await mem.fs.mkdir(injectedDir, { recursive: true });
+
+    const legacyRaw = JSON.stringify({
+      schemaVersion: 1,
+      browser: "chrome",
+      profileName: "默认账号",
+      syncedAt: 1797600000000,
+      bookmarks: makeTree([
+        { id: "leg1", title: "Legacy Unnamed", url: "https://legacy-unnamed.example.com" },
+      ]),
+    });
+    const legacyKey = "chrome_legacydft";
+    const legacyPath = join(injectedDir, `${legacyKey}.json`);
+    await mem.fs.writeFile(legacyPath, legacyRaw);
+
+    // Profile A (no email, same name "默认账号") syncs
+    const resA = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_aaaa1111-0000-4000-8000-000000000001",
+        profileName: "默认账号",
+        syncedAt: 1797673260000,
+        bookmarks: makeTree([
+          { id: "a1", title: "Profile A", url: "https://a.example.com" },
+        ]),
+      },
+      opts,
+    );
+
+    expect(resA?.migration.status).toBe("needs_review");
+    expect(resA?.migration.review?.reason).toBe("legacy_label_ambiguous");
+    expect(resA?.migration.review?.candidates).toHaveLength(1);
+    expect(resA?.migration.backupPaths).toHaveLength(1);
+    expect(await mem.fs.readFile(resA!.migration.backupPaths![0]!, "utf8")).toBe(legacyRaw);
+
+    // Legacy file MUST still exist (not auto-merged!)
+    expect(await mem.fs.exists(legacyPath)).toBe(true);
+
+    // Profile B (no email, same name "默认账号") also syncs
+    const resB = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_bbbb2222-0000-4000-8000-000000000002",
+        profileName: "默认账号",
+        syncedAt: 1797673270000,
+        bookmarks: makeTree([
+          { id: "b1", title: "Profile B", url: "https://b.example.com" },
+        ]),
+      },
+      opts,
+    );
+
+    expect(resB?.migration.status).toBe("needs_review");
+    expect(resB?.sourceId).not.toBe(resA?.sourceId);
+
+    const loadedBefore = await loadInjectedAccounts(opts);
+    expect(loadedBefore.sources).toHaveLength(3);
+    expect(loadedBefore.pendingMigrations).toHaveLength(2);
+    expect(await readInjectedSignature(opts)).toContain("migrations:");
+
+    // User chooses "keep_separate" on Profile B
+    const keepRes = await resolveLegacyMigrationReview(
+      {
+        reviewId: resB!.migration.review!.id,
+        legacySourceId: `ext:${legacyKey}`,
+        action: "keep_separate",
+      },
+      opts,
+    );
+    expect(keepRes.ok).toBe(true);
+    expect(await mem.fs.exists(legacyPath)).toBe(true);
+
+    // Re-syncing Profile B does NOT re-trigger the dismissed legacy review
+    const resBAgain = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_bbbb2222-0000-4000-8000-000000000002",
+        profileName: "默认账号",
+        syncedAt: 1797673280000,
+        bookmarks: makeTree([
+          { id: "b1", title: "Profile B", url: "https://b.example.com" },
+        ]),
+      },
+      opts,
+    );
+    expect(resBAgain?.migration.status).toBe("none");
+
+    // User confirms Profile A owns the legacy snapshot ("claim")
+    const claimRes = await resolveLegacyMigrationReview(
+      {
+        reviewId: resA!.migration.review!.id,
+        legacySourceId: `ext:${legacyKey}`,
+        action: "claim",
+      },
+      opts,
+    );
+    expect(claimRes.ok).toBe(true);
+    expect(await mem.fs.exists(legacyPath)).toBe(false);
+    expect(await mem.fs.exists(claimRes.backupPath!)).toBe(true);
+
+    const loadedAfter = await loadInjectedAccounts(opts);
+    expect(loadedAfter.sources).toHaveLength(2);
+    expect(loadedAfter.pendingMigrations).toHaveLength(0);
+    const claimedTarget = loadedAfter.sources.find((s) => s.id === resA!.sourceId);
+    expect(claimedTarget?.migratedFrom).toEqual([`ext:${legacyKey}`]);
+
+    // Removing a source cleans disk cleanly
+    const removed = await removeInjectedAccount(resB!.sourceId, opts);
+    expect(removed).toBe(true);
+    const afterRemove = await loadInjectedAccounts(opts);
+    expect(afterRemove.sources).toHaveLength(1);
+  });
+
+  test("Issue #17 (S10): flags multiple same-email legacy files, accountId conflicts, and post-signin legacy matches for review", async () => {
+    // Case A: Multiple legacy snapshots sharing the same email -> never auto-merge
+    const memMulti = makeMemBridgeFs();
+    const optsMulti = { dataDir: "/multi", fs: memMulti.fs };
+    const injMulti = join("/multi", "injected");
+    await memMulti.fs.mkdir(injMulti, { recursive: true });
+    await memMulti.fs.writeFile(
+      join(injMulti, "chrome_dup1.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "Work 1",
+        accountEmail: "dup@example.com",
+        syncedAt: 1000,
+        bookmarks: makeTree([{ id: "1", title: "One", url: "https://one.example.com" }]),
+      }),
+    );
+    await memMulti.fs.writeFile(
+      join(injMulti, "chrome_dup2.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "Work 2",
+        accountEmail: "dup@example.com",
+        syncedAt: 2000,
+        bookmarks: makeTree([{ id: "2", title: "Two", url: "https://two.example.com" }]),
+      }),
+    );
+
+    const resMulti = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_multi001",
+        profileName: "Work",
+        accountEmail: "dup@example.com",
+        syncedAt: 3000,
+        bookmarks: makeTree([{ id: "3", title: "Three", url: "https://three.example.com" }]),
+      },
+      optsMulti,
+    );
+    expect(resMulti?.migration.status).toBe("needs_review");
+    expect(resMulti?.migration.review?.reason).toBe("multiple_account_email");
+    expect(resMulti?.migration.review?.candidates).toHaveLength(2);
+    expect(await memMulti.fs.exists(join(injMulti, "chrome_dup1.json"))).toBe(true);
+    expect(await memMulti.fs.exists(join(injMulti, "chrome_dup2.json"))).toBe(true);
+
+    // Case B: Email matches, but accountId conflicts -> never auto-merge
+    const memConflict = makeMemBridgeFs();
+    const optsConflict = { dataDir: "/conflict", fs: memConflict.fs };
+    const injConflict = join("/conflict", "injected");
+    await memConflict.fs.mkdir(injConflict, { recursive: true });
+    await memConflict.fs.writeFile(
+      join(injConflict, "chrome_oldaid.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "Corp",
+        accountEmail: "team@example.com",
+        accountId: "gaia-old-account",
+        syncedAt: 1000,
+        bookmarks: makeTree([{ id: "1", title: "Old", url: "https://old.example.com" }]),
+      }),
+    );
+
+    const resConflict = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_conflict01",
+        profileName: "Corp",
+        accountEmail: "team@example.com",
+        accountId: "gaia-different-account",
+        syncedAt: 2000,
+        bookmarks: makeTree([{ id: "2", title: "New", url: "https://new.example.com" }]),
+      },
+      optsConflict,
+    );
+    expect(resConflict?.migration.status).toBe("needs_review");
+    expect(resConflict?.migration.review?.reason).toBe("account_id_conflict");
+    expect(await memConflict.fs.exists(join(injConflict, "chrome_oldaid.json"))).toBe(true);
+
+    // Case C: Profile already existed signed-out, later logs in matching a legacy email snapshot
+    const memPost = makeMemBridgeFs();
+    const optsPost = { dataDir: "/post", fs: memPost.fs };
+    const injPost = join("/post", "injected");
+    await memPost.fs.mkdir(injPost, { recursive: true });
+    await memPost.fs.writeFile(
+      join(injPost, "chrome_oldsignin.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "Existing",
+        accountEmail: "relogin@example.com",
+        syncedAt: 1000,
+        bookmarks: makeTree([{ id: "1", title: "Old", url: "https://old.example.com" }]),
+      }),
+    );
+
+    const firstAnon = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_anon_then_login",
+        profileName: "本地配置",
+        syncedAt: 2000,
+        bookmarks: makeTree([{ id: "2", title: "Anon", url: "https://anon.example.com" }]),
+      },
+      optsPost,
+    );
+    expect(firstAnon?.migration.status).toBe("none");
+
+    const afterSignIn = await ingestInjectedAccount(
+      {
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_anon_then_login",
+        profileName: "本地配置",
+        accountEmail: "relogin@example.com",
+        syncedAt: 3000,
+        bookmarks: makeTree([{ id: "3", title: "Signed", url: "https://signed.example.com" }]),
+      },
+      optsPost,
+    );
+    expect(afterSignIn?.sourceId).toBe(firstAnon?.sourceId);
+    expect(afterSignIn?.migration.status).toBe("needs_review");
+    expect(afterSignIn?.migration.review?.reason).toBe("existing_profile_account_match");
+    expect(await memPost.fs.exists(join(injPost, "chrome_oldsignin.json"))).toBe(true);
   });
 });

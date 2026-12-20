@@ -11,6 +11,7 @@ const connDot = document.getElementById("connDot");
 const connText = document.getElementById("connText");
 const accountEmailEl = document.getElementById("accountEmail");
 const browserLabelEl = document.getElementById("browserLabel");
+const profileIdLabelEl = document.getElementById("profileIdLabel");
 const bookmarkCountEl = document.getElementById("bookmarkCount");
 const profileInput = document.getElementById("profileInput");
 const syncBtn = document.getElementById("syncBtn");
@@ -20,24 +21,54 @@ const syncedList = document.getElementById("syncedList");
 
 let isConnected = false;
 let retryTimer = null;
+let currentProfileId = "";
+
+function formatShortProfileId(profileId) {
+  if (!profileId || typeof profileId !== "string") return "";
+  const cleaned = profileId.trim().toLowerCase();
+  const stripped = cleaned
+    .replace(/^(?:prof|profile)[_-]+/, "")
+    .replace(/[^a-z0-9]/g, "");
+  return (stripped || cleaned.replace(/[^a-z0-9]/g, "")).slice(0, 8);
+}
 
 function renderAccounts(accounts) {
   syncedList.textContent = "";
   if (!Array.isArray(accounts) || accounts.length === 0) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "尚未同步账号，点击上方按钮即可一键注入。";
+    empty.textContent = "尚未同步配置，点击上方按钮即可一键注入。";
     syncedList.appendChild(empty);
     return;
   }
-  for (const a of accounts) {
+
+  const baseLabels = accounts.map(
+    (a) => a.accountEmail || a.profileName || "默认账号",
+  );
+
+  for (let i = 0; i < accounts.length; i += 1) {
+    const a = accounts[i];
     const row = document.createElement("div");
     row.className = "synced-item";
 
     const left = document.createElement("span");
-    const label = a.accountEmail || a.profileName || "默认账号";
+    const label = baseLabels[i];
+    const isDuplicateLabel =
+      baseLabels.indexOf(label) !== baseLabels.lastIndexOf(label);
+    const shortId = formatShortProfileId(a.profileId);
+    const tags = [];
+    if ((!a.accountEmail || isDuplicateLabel) && shortId) {
+      tags.push(`#${shortId}`);
+    }
+    if (a.isLegacy) {
+      tags.push("旧版");
+    }
+    if (currentProfileId && a.profileId && a.profileId === currentProfileId) {
+      tags.push("当前");
+    }
+    const suffix = tags.length > 0 ? ` [${tags.join(" · ")}]` : "";
     const b = BROWSER_NAMES[a.browser] || a.browser || "Chrome";
-    left.textContent = `✓ ${label}（${b}）`;
+    left.textContent = `✓ ${label}${suffix}（${b}）`;
 
     const right = document.createElement("span");
     right.className = "mono";
@@ -87,9 +118,14 @@ function refreshStatus(silent) {
       return;
     }
 
+    currentProfileId = res.profileId || (res.prefs && res.prefs.profileId) || "";
+    const shortId = formatShortProfileId(currentProfileId);
     const email = res.accountEmail || "";
     accountEmailEl.textContent = email || "当前浏览器配置（未读取到邮箱）";
     browserLabelEl.textContent = BROWSER_NAMES[res.browser] || "Google Chrome";
+    if (profileIdLabelEl) {
+      profileIdLabelEl.textContent = shortId ? `配置 #${shortId}` : "配置 #--------";
+    }
     bookmarkCountEl.textContent = `${res.bookmarkCount || 0} 条书签`;
 
     if (res.prefs) {
@@ -108,12 +144,17 @@ function refreshStatus(silent) {
       connText.textContent = "已连接书签中枢";
       syncBtn.disabled = false;
       renderAccounts(res.bridge.accounts || []);
-      if (wasDisconnected && silent) {
+      if (res.bridge.pendingMigrationsCount > 0 && !silent) {
+        showMsg(
+          "warn",
+          `检测到 ${res.bridge.pendingMigrationsCount} 项旧版同步快照待核对（已保留备份，未自动合并），请在桌面端「来源管理」中确认。`,
+        );
+      } else if (wasDisconnected && silent) {
         clearMsg();
       } else if (!silent && res.prefs && res.prefs.lastSyncAt) {
         showMsg(
           "ok",
-          `已同步过本账号（上次同步：${formatSyncTime(res.prefs.lastSyncAt)}），可随时再次点击一键更新。`,
+          `已同步过本配置（上次同步：${formatSyncTime(res.prefs.lastSyncAt)}），可随时再次点击一键更新。`,
         );
       }
     } else {
@@ -134,13 +175,28 @@ syncBtn.addEventListener("click", () => {
     { type: "SYNC_NOW", customLabel: profileInput.value.trim() },
     (res) => {
       syncBtn.disabled = false;
-      syncBtn.textContent = "✦ 一键注入当前账号书签 →";
+      syncBtn.textContent = "✦ 一键注入当前配置书签 →";
       if (res && res.ok) {
-        const who = res.accountEmail || res.profileName;
-        showMsg(
-          "ok",
-          `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），书签中枢已自动更新！`,
-        );
+        const shortId = formatShortProfileId(res.profileId);
+        const who =
+          res.accountEmail ||
+          (shortId ? `${res.profileName} (#${shortId})` : res.profileName);
+        if (res.migration && res.migration.status === "needs_review") {
+          showMsg(
+            "warn",
+            `✓ 已同步 ${res.bookmarkCount} 条书签（${who}）。检测到旧版快照存在歧义，已保留备份副本且未自动合并，请在桌面端「来源管理」中核对。`,
+          );
+        } else if (res.migration && res.migration.status === "migrated") {
+          showMsg(
+            "ok",
+            `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），并已安全升级旧版快照（原始副本已备份）！`,
+          );
+        } else {
+          showMsg(
+            "ok",
+            `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），书签中枢已自动更新！`,
+          );
+        }
         refreshStatus(true);
       } else {
         showMsg(
