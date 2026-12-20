@@ -214,6 +214,45 @@ describe("书签中枢 App E2E", () => {
     );
   });
 
+  test("Issue #15: model logos follow the configured model across Settings and Organize", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200, height: 1080, platform: "macos", locale: "zh-CN",
+    });
+    const checkLogo = (id: string, brand: string) => {
+      expect(app.accessibility("id:" + id)?.label).toBe(brand);
+      const box = app.layout("id:" + id)!;
+      expect(box.width > 0 && box.width === box.height && !box.clipped).toBe(true);
+    };
+    await app.press("id:nav-settings-page");
+    checkLogo("provider-logo-codex", "Codex");
+    checkLogo("provider-logo-claude", "Claude");
+    checkLogo("provider-logo-google", "Gemini");
+    await app.press("id:add-provider-btn");
+    checkLogo("add-provider-logo-google", "Gemini");
+    checkLogo("add-provider-logo-openai-compatible", "API");
+    await app.press("id:add-provider-kind-openai-compatible");
+    checkLogo("provider-logo-api", "Qwen");
+    await app.clear("id:provider-display-name-input");
+    await app.type("id:provider-display-name-input", "codex key");
+    await app.clear("id:provider-model-input");
+    checkLogo("provider-logo-api", "API");
+    for (const [model, brand] of [["gpt-6.1-sol", "OpenAI"], ["google/gemini-2.5-flash", "Gemini"]]) {
+      await app.clear("id:provider-model-input");
+      await app.type("id:provider-model-input", model);
+      checkLogo("provider-logo-api", brand);
+      checkLogo("provider-detail-logo", brand);
+    }
+    await app.press("id:nav-organize-page");
+    await app.press("id:organize-provider-btn-api");
+    checkLogo("organize-provider-logo-api", "Gemini");
+    expect(app.texts()).toContain("codex key");
+    await app.press("id:provider-status-api");
+    await app.press("id:provider-switch-api");
+    checkLogo("provider-logo-api", "Gemini");
+    await app.press("id:nav-organize-page");
+    expect(app.shows("id:organize-provider-btn-api")).toBe(false);
+  });
+
   test("reopens main window on macOS reopen after closing it (Issue #4)", async () => {
     const app = await open("./App.tsx", {
       width: 1200,

@@ -45,6 +45,7 @@ import {
 } from "../store";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { ProviderLogo } from "../ui/ProviderLogo";
 import { TagPill } from "../ui/TagPill";
 
 const MAX_PREVIEW = 8;
@@ -289,7 +290,14 @@ export function OrganizePage() {
                     }
                     label={inst().displayName}
                     onPress={() => setAiProviderChoice(inst().id)}
-                  />
+                  >
+                    <ProviderLogo
+                      testID={`organize-provider-logo-${inst().id}`}
+                      kind={inst().kind}
+                      model={inst().defaultModel}
+                      compact
+                    />
+                  </Button>
                 )}
               </Each>
             </View>

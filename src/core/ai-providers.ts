@@ -53,6 +53,29 @@ export type AiProviderKind =
   | "google"
   | "openai-compatible";
 
+export type ProviderLogoKey =
+  | "codex"
+  | "claude"
+  | "gemini"
+  | "openai"
+  | "qwen"
+  | "deepseek"
+  | "api";
+
+export function providerLogoKey(kind: AiProviderKind, model?: string): ProviderLogoKey {
+  if (kind !== "openai-compatible") return kind === "google" ? "gemini" : kind;
+
+  // Gateways can prefix a model ID with a namespace, e.g. google/gemini-2.5-flash.
+  const id = model?.trim().toLowerCase().split("/").pop() ?? "";
+  const [family] = id.split(/[-_.:]/, 1);
+  if (family === "claude" || family === "gemini" || family === "codex" || family === "deepseek") {
+    return family;
+  }
+  if (/^qwen\d*$/.test(family)) return "qwen";
+  if (/^(?:gpt|chatgpt|o\d+)$/.test(family)) return "openai";
+  return "api";
+}
+
 export type AiProviderAuthStatus =
   | "authenticated"
   | "unauthenticated"
@@ -109,7 +132,6 @@ export interface AiProviderProbeStatus {
 export interface AiProviderKindMeta {
   kind: AiProviderKind;
   label: string;
-  shortGlyph: string;
   defaultName: string;
   configEnvVar?: string;
   configDirPlaceholder?: string;
@@ -123,7 +145,6 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
     codex: {
       kind: "codex",
       label: "Codex (OpenAI)",
-      shortGlyph: "◎",
       defaultName: "Codex",
       configEnvVar: "CODEX_HOME",
       get configDirPlaceholder() { return t("providers.codexConfig"); },
@@ -134,7 +155,6 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
     claude: {
       kind: "claude",
       label: "Claude (Anthropic)",
-      shortGlyph: "✳",
       defaultName: "Claude",
       configEnvVar: "CLAUDE_CONFIG_DIR",
       get configDirPlaceholder() { return t("providers.claudeConfig"); },
@@ -145,7 +165,6 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
     google: {
       kind: "google",
       label: "Google (Gemini)",
-      shortGlyph: "▲",
       defaultName: "Google",
       configEnvVar: "GEMINI_CLI_HOME",
       get configDirPlaceholder() { return t("providers.googleConfig"); },
@@ -156,7 +175,6 @@ export const AI_PROVIDER_KIND_META: Record<AiProviderKind, AiProviderKindMeta> =
     "openai-compatible": {
       kind: "openai-compatible",
       get label() { return t("providers.compatible"); },
-      shortGlyph: "⌘",
       get defaultName() { return t("providers.custom"); },
       get modelPlaceholder() { return t("providers.apiModel"); },
       get description() { return t("providers.apiDesc"); },

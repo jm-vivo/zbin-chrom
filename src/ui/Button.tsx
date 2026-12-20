@@ -35,7 +35,8 @@ export function Button(props: ButtonProps) {
           variant() === "destructive",
       }}
     >
-      <If when={props.label !== undefined} else={props.children}>
+      {props.children}
+      <If when={props.label !== undefined}>
         <Text
           class="font-medium"
           classList={{

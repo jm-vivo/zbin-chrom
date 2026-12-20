@@ -9,6 +9,7 @@ import {
   formatProviderRowSubtitle,
   maskIdentity,
   normalizeSemver,
+  providerLogoKey,
   providerText,
   resolveExecutionOrder,
   sanitizeProviderInstances,
@@ -16,6 +17,32 @@ import {
 } from "./ai-providers";
 
 beforeEach(() => setLocale("zh-CN"));
+
+describe("Issue #15: provider logos", () => {
+  test("keeps built-in driver branding even with a model override", () => {
+    expect(providerLogoKey("codex", "gpt-5.4-mini")).toBe("codex");
+    expect(providerLogoKey("claude")).toBe("claude");
+    expect(providerLogoKey("google")).toBe("gemini");
+  });
+
+  test("uses the model family for compatible APIs, independent of account name", () => {
+    const api = createProviderInstance("openai-compatible", [], "codex key");
+    const logo = (model?: string) => providerLogoKey(api.kind, model);
+    expect(logo(api.defaultModel)).toBe("qwen");
+    expect(logo("Qwen/Qwen3-8B")).toBe("qwen");
+    expect(logo("qwen-plus")).toBe("qwen");
+    expect(logo("deepseek-chat")).toBe("deepseek");
+    expect(logo("deepseek-ai/DeepSeek-R1-Distill-Qwen-7B")).toBe("deepseek");
+    expect(logo("gpt-6.1-sol")).toBe("openai");
+    expect(logo("openai/o4-mini")).toBe("openai");
+    expect(logo(" Google/GEMINI-2.5-flash ")).toBe("gemini");
+    expect(logo("anthropic/claude-sonnet-4-5")).toBe("claude");
+    expect(logo("codex-mini-latest")).toBe("codex");
+    for (const model of [undefined, "  ", "qwenish", "gemini/unknown", "my-gpt", "claudette"]) {
+      expect(logo(model)).toBe("api");
+    }
+  });
+});
 
 describe("ai-providers core registry", () => {
   test("creates starter instances and adds multi-account instances with unique IDs", () => {

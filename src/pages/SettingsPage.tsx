@@ -10,7 +10,6 @@ import {
   providerText,
   googleConfigIssue,
   type AiProviderInstance,
-  type AiProviderKind,
 } from "../core/ai-providers";
 import {
   addAiProviderInstance,
@@ -43,6 +42,7 @@ import {
 } from "../store";
 import { Badge, Kbd } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { ProviderLogo } from "../ui/ProviderLogo";
 
 const INTERVALS = [30, 60, 180, 300] as const;
 
@@ -51,24 +51,6 @@ const SECTION_LABELS = {
   sync: "settings.sync",
   general: "settings.general",
 } as const;
-
-function providerGlyphBoxClass(kind: AiProviderKind): Record<string, boolean> {
-  return {
-    "border-tag-dev/45 bg-tag-dev/15": kind === "codex",
-    "border-tag-work/45 bg-tag-work/15": kind === "claude",
-    "border-tag-ai/45 bg-tag-ai/15": kind === "google",
-    "border-tag-docs/45 bg-tag-docs/15": kind === "openai-compatible",
-  };
-}
-
-function providerGlyphTextClass(kind: AiProviderKind): Record<string, boolean> {
-  return {
-    "text-tag-dev": kind === "codex",
-    "text-tag-work": kind === "claude",
-    "text-tag-ai": kind === "google",
-    "text-tag-docs": kind === "openai-compatible",
-  };
-}
 
 export function SettingsPage() {
   const showAddPicker = signal(false);
@@ -247,7 +229,6 @@ export function SettingsPage() {
                   {(inst) => {
                     const status = () => aiProviderStatuses()[inst().id];
                     const selected = () => selectedProvider()?.id === inst().id;
-                    const meta = () => AI_PROVIDER_KIND_META[inst().kind];
 
                     return (
                       <View
@@ -263,17 +244,11 @@ export function SettingsPage() {
                           onPress={() => setSelectedProviderId(inst().id)}
                           class="min-w-0 flex-1 flex-row items-center gap-3"
                         >
-                          <View
-                            class="h-7 w-7 shrink-0 items-center justify-center rounded-(--radius) border"
-                            classList={providerGlyphBoxClass(inst().kind)}
-                          >
-                            <Text
-                              class="text-xs font-bold"
-                              classList={providerGlyphTextClass(inst().kind)}
-                            >
-                              {meta().shortGlyph}
-                            </Text>
-                          </View>
+                          <ProviderLogo
+                            testID={`provider-logo-${inst().id}`}
+                            kind={inst().kind}
+                            model={inst().defaultModel}
+                          />
 
                           <View class="min-w-0 flex-1 gap-0.5">
                             <View class="flex-row items-center gap-2">
@@ -356,12 +331,11 @@ export function SettingsPage() {
                               class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-card p-2.5 hover:border-primary hover:bg-accent/50"
                             >
                               <View class="flex-row items-center gap-2">
-                                <Text
-                                  class="text-xs font-bold"
-                                  classList={providerGlyphTextClass(kind())}
-                                >
-                                  {meta().shortGlyph}
-                                </Text>
+                                <ProviderLogo
+                                  testID={`add-provider-logo-${kind()}`}
+                                  kind={kind()}
+                                  compact
+                                />
                                 <Text class="text-xs font-semibold text-foreground">
                                   {meta().label}
                                 </Text>
@@ -395,17 +369,11 @@ export function SettingsPage() {
                       {/* Detail header */}
                       <View class="flex-row items-center justify-between gap-3 border-b border-border px-4 py-3">
                         <View class="flex-row items-center gap-2.5">
-                          <View
-                            class="h-7 w-7 items-center justify-center rounded-(--radius) border"
-                            classList={providerGlyphBoxClass(prov().kind)}
-                          >
-                            <Text
-                              class="text-xs font-bold"
-                              classList={providerGlyphTextClass(prov().kind)}
-                            >
-                              {meta().shortGlyph}
-                            </Text>
-                          </View>
+                          <ProviderLogo
+                            testID="provider-detail-logo"
+                            kind={prov().kind}
+                            model={prov().defaultModel}
+                          />
                           <View class="gap-0.5">
                             <Text class="text-sm font-semibold text-foreground">
                               {prov().displayName}
