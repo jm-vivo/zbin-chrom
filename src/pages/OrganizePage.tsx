@@ -7,10 +7,19 @@ import {
   AI_ORGANIZE_PRESETS,
   type AiOrganizeScope,
 } from "../core/ai-organize";
-import { formatProviderRowSubtitle } from "../core/ai-providers";
 import {
+  describeProviderService,
+  formatProviderRowSubtitle,
+  type AiServiceCategory,
+} from "../core/ai-providers";
+import {
+  aiAllowFallback,
+  aiConfirmOpen,
+  aiConsentPlan,
   aiApplyError,
   aiError,
+  aiExcludedDomainsText,
+  aiExcludedSourceIds,
   aiFetchSiteInfo,
   aiInstruction,
   aiPendingPlan,
@@ -22,20 +31,25 @@ import {
   aiProviderStatuses,
   aiRunning,
   aiScope,
+  aiScopeResolution,
   aiTargetCount,
+  appLocale,
   applyPendingAiPlan,
   backupRecords,
   batchApplying,
   cancelAiOrganize,
+  cancelAiOrganizeConfirm,
   canUndoOrganize,
   describePersistenceError,
+  clearAiExclusions,
   discardPendingAiPlan,
   dismissAiApplyError,
   dismissRuleOrganizeError,
   formatSourceLabel,
-  items,
+  hasActiveLibraryFilter,
   lastOrganizeReport,
   openBackupRecoverySettings,
+  offlineConsentPlan,
   openProviderSettings,
   organizeOptions,
   organizePlan,
@@ -43,8 +57,11 @@ import {
   retryApplyPendingAiPlan,
   retryRuleOrganize,
   ruleOrganizeError,
+  requestAiOrganizeConfirm,
   runAutoOrganize,
   setActivePage,
+  setAiAllowFallback,
+  setAiExcludedDomainsText,
   setAiFetchSiteInfo,
   setAiInstruction,
   setAiProviderChoice,
@@ -52,6 +69,9 @@ import {
   setDuplicateTitleChoice,
   setOrganizeOption,
   startAiOrganize,
+  toggleAiAuthorizedFallback,
+  toggleAiExcludedDomain,
+  toggleAiExcludedSource,
   undoLastOrganize,
 } from "../store";
 import { Badge } from "../ui/Badge";
@@ -61,12 +81,27 @@ import { TagPill } from "../ui/TagPill";
 
 const MAX_PREVIEW = 8;
 const MAX_AI_PREVIEW = 16;
+const MAX_DOMAIN_CHIPS = 8;
 
 const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: TranslationKey }[] = [
-  { id: "all", label: "nav.all" },
-  { id: "inbox", label: "organize.inbox" },
   { id: "filtered", label: "organize.filtered" },
+  { id: "inbox", label: "organize.inbox" },
+  { id: "all", label: "nav.all" },
 ];
+
+function categoryBadgeVariant(
+  category: AiServiceCategory | undefined,
+): "default" | "accent" | "warning" {
+  if (category === "offline-rules" || category === "local-model") return "accent";
+  if (category === "cli-cloud-account" || category === "external-api") return "warning";
+  return "default";
+}
+
+function scopeDisplayLabel(scope: AiOrganizeScope): string {
+  if (scope === "filtered") return t("consent.scopeFiltered");
+  if (scope === "inbox") return t("consent.scopeInbox");
+  return t("consent.scopeAll");
+}
 
 export function OrganizePage() {
   effect(() => {
@@ -83,6 +118,20 @@ export function OrganizePage() {
   const hasChanges = () => summary().totalAffectedItems > 0;
   const enabledProviders = () => aiProviderInstances().filter((p) => p.enabled);
   const selectedGoogle = () => enabledProviders().find((p) => p.id === aiProviderChoice() && p.kind === "google");
+  const scopeRes = () => aiScopeResolution();
+  const consent = () => aiConsentPlan();
+  const offlineConsent = () => offlineConsentPlan();
+  const fieldSep = () => (appLocale() === "zh-CN" ? "、" : ", ");
+  const hasExclusions = () =>
+    aiExcludedSourceIds().length > 0 || aiExcludedDomainsText().trim().length > 0;
+  const totalExcluded = () =>
+    scopeRes().excludedBySourceCount + scopeRes().excludedByDomainCount;
+  const activeSourceNames = () => {
+    const names = scopeRes()
+      .availableSources.filter((s) => scopeRes().includedSourceIds.includes(s.sourceId))
+      .map((s) => s.account ? `${s.label} (${s.account})` : s.label);
+    return names.length > 0 ? names.join(fieldSep()) : t("consent.noSources");
+  };
 
   return (
     <View testID="organize-page" class="flex-1 bg-mist">
@@ -293,8 +342,8 @@ export function OrganizePage() {
           <If
             when={enabledProviders().length > 0}
             else={
-              <View class="flex-row items-center justify-between rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
-                <Text class="text-xs text-warning">
+              <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
+                <Text class="min-w-0 flex-1 text-xs text-warning">
                   {t("organize.noProvider")}
                 </Text>
                 <Button
@@ -310,12 +359,13 @@ export function OrganizePage() {
               <Each of={enabledProviders()}>
                 {(inst) => {
                   const st = () => aiProviderStatuses()[inst().id];
+                  const disc = () => describeProviderService(inst(), st());
                   return (
                     <View
                       role="button"
                       testID={`provider-status-${inst().id}`}
                       onPress={() => openProviderSettings(inst().id)}
-                      class="flex-row items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5 hover:bg-muted/60"
+                      class="flex-row flex-wrap items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-1.5 hover:bg-muted/60"
                     >
                       <Badge
                         label={
@@ -338,6 +388,10 @@ export function OrganizePage() {
                       <Text class="text-xs font-semibold text-foreground">
                         {inst().displayName}
                       </Text>
+                      <Badge
+                        label={disc().categoryLabel}
+                        variant={categoryBadgeVariant(disc().category)}
+                      />
                       <If when={st()?.version}>
                         {(ver) => (
                           <Text class="font-mono text-xs text-muted-foreground">
@@ -397,6 +451,7 @@ export function OrganizePage() {
               <Each of={SCOPE_CHOICES}>
                 {(sc) => (
                   <Button
+                    testID={`organize-scope-btn-${sc().id}`}
                     size="sm"
                     variant={aiScope() === sc().id ? "primary" : "secondary"}
                     label={t(sc().label)}
@@ -407,9 +462,36 @@ export function OrganizePage() {
             </View>
           </View>
 
+          {/* Active library filter & mixed-record isolation notice */}
+          <If when={hasActiveLibraryFilter() || scopeRes().isolatedMixedCount > 0}>
+            <View
+              testID="ai-scope-filter-banner"
+              class="gap-1 rounded-(--radius) border border-border bg-background px-3 py-2"
+            >
+              <If when={hasActiveLibraryFilter() && aiScope() === "filtered"}>
+                <Text class="text-xs text-foreground">
+                  {t("consent.filterDefaultNotice", {
+                    count: aiTargetCount(),
+                    sources: activeSourceNames(),
+                  })}
+                </Text>
+              </If>
+              <If when={consent().widenedFromFilter}>
+                <Text class="text-xs font-medium text-warning">
+                  ⚠ {t("consent.widenedWarning")}
+                </Text>
+              </If>
+              <If when={scopeRes().isolatedMixedCount > 0}>
+                <Text class="text-xs text-primary">
+                  ✓ {t("consent.isolatedMixed", { count: scopeRes().isolatedMixedCount })}
+                </Text>
+              </If>
+            </View>
+          </If>
+
           {/* Natural Language Instruction Box */}
           <View class="gap-2">
-            <View class="flex-row items-center justify-between">
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="text-xs font-medium text-foreground">
                 {t("organize.instruction")}
               </Text>
@@ -458,16 +540,95 @@ export function OrganizePage() {
             </View>
           </View>
 
-          {/* Fetch real website info toggle + Run button */}
+          {/* Pre-Run Live Disclosure Summary */}
+          <View
+            testID="ai-disclosure-summary"
+            class="gap-1.5 rounded-(--radius) border border-border bg-background p-3"
+          >
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <Text class="text-xs font-semibold text-foreground">
+                {t("consent.summaryTitle")}
+              </Text>
+              <If when={consent().primaryDisclosure}>
+                {(disc) => (
+                  <Badge
+                    label={disc().categoryLabel}
+                    variant={categoryBadgeVariant(disc().category)}
+                  />
+                )}
+              </If>
+            </View>
+            <View class="flex-row flex-wrap gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("consent.serviceLabel")}
+              </Text>
+              <Text class="min-w-0 flex-1 text-xs text-foreground">
+                {consent().primaryDisclosure?.serviceTarget ?? t("consent.noProviderSelected")}
+              </Text>
+            </View>
+            <View class="flex-row flex-wrap gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("consent.websiteLabel")}
+              </Text>
+              <Text class="min-w-0 flex-1 text-xs text-foreground">
+                {consent().websiteAccessLabel}
+              </Text>
+            </View>
+            <View class="flex-row flex-wrap gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("consent.fieldsLabel")}
+              </Text>
+              <Text class="min-w-0 flex-1 text-xs text-foreground">
+                {consent().outboundFields.join(fieldSep())}
+              </Text>
+            </View>
+            <If when={consent().primaryDisclosure}>
+              {(disc) => (
+                <View class="gap-1">
+                  <View class="flex-row flex-wrap gap-1">
+                    <Text class="text-xs font-medium text-muted-foreground">
+                      {t("consent.quotaLabel")}
+                    </Text>
+                    <Text class="min-w-0 flex-1 text-xs text-foreground">
+                      {disc().quotaSource}
+                    </Text>
+                  </View>
+                  <View class="flex-row flex-wrap gap-1">
+                    <Text class="text-xs font-medium text-muted-foreground">
+                      {t("consent.costLabel")}
+                    </Text>
+                    <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">
+                      {disc().costEstimateLabel}
+                    </Text>
+                  </View>
+                </View>
+              )}
+            </If>
+            <View class="flex-row flex-wrap gap-1">
+              <Text class="text-xs font-medium text-muted-foreground">
+                {t("consent.failoverLabel")}
+              </Text>
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
+                {consent().allowFallback && consent().authorizedInstances.length > 1
+                  ? t("consent.failoverAuthorized", {
+                      names: consent().authorizedInstances.map((i) => i.displayName).join(" → "),
+                    })
+                  : t("consent.failoverLocked")}
+              </Text>
+            </View>
+          </View>
+
+          {/* Independent website fetch toggle + Review & Confirm button */}
           <View class="flex-row flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-            <View class="flex-row items-center gap-2.5">
+            <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
               <Switch
+                testID="ai-fetch-site-switch"
                 checked={aiFetchSiteInfo()}
                 onChange={(e) => setAiFetchSiteInfo(e.checked)}
-                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                trackClass="h-5 w-9 shrink-0 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
                 thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
               />
-              <View class="gap-0.5">
+              <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-xs font-medium text-foreground">
                   {t("organize.fetch")}
                 </Text>
@@ -490,18 +651,340 @@ export function OrganizePage() {
                 testID="start-ai-organize-btn"
                 size="md"
                 variant="primary"
-                disabled={aiRunning() || aiTargetCount() === 0}
+                disabled={aiRunning() || scopeRes().baseCount === 0}
                 label={
                   aiRunning()
                     ? t("organize.running")
                     : t("organize.run", { count: aiTargetCount() })
                 }
                 onPress={() => {
-                  void startAiOrganize();
+                  requestAiOrganizeConfirm();
                 }}
               />
             </View>
           </View>
+
+          {/* Pre-Execution Confirmation Panel */}
+          <If when={aiConfirmOpen()}>
+            <View
+              testID="ai-confirm-panel"
+              class="gap-3 rounded-(--radius) border-2 border-primary/60 bg-background p-4"
+            >
+              <View class="gap-1 border-b border-border pb-2.5">
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("consent.confirmHeading")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t("consent.confirmSubtitle")}
+                </Text>
+              </View>
+
+              {/* 1. Scope, Involved Accounts & Exclusions */}
+              <View testID="ai-confirm-scope" class="gap-2">
+                <View class="flex-row flex-wrap items-center justify-between gap-2">
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    <Text class="text-xs font-semibold text-foreground">
+                      {t("consent.scopeLabel")}
+                    </Text>
+                    <Badge label={scopeDisplayLabel(aiScope())} variant="accent" />
+                    <Badge
+                      label={t("organize.items", { count: aiTargetCount() })}
+                      variant="default"
+                    />
+                    <If when={totalExcluded() > 0}>
+                      <Badge
+                        label={t("consent.excludedBadge", { count: totalExcluded() })}
+                        variant="warning"
+                      />
+                    </If>
+                  </View>
+                  <If when={hasExclusions()}>
+                    <Button
+                      testID="confirm-reset-exclusions-btn"
+                      size="sm"
+                      variant="ghost"
+                      label={t("consent.resetExclusions")}
+                      onPress={() => clearAiExclusions()}
+                    />
+                  </If>
+                </View>
+
+                <If when={consent().widenedFromFilter}>
+                  <Text class="text-xs font-medium text-warning">
+                    ⚠ {t("consent.widenedWarning")}
+                  </Text>
+                </If>
+                <If when={scopeRes().isolatedMixedCount > 0}>
+                  <Text class="text-xs text-primary">
+                    ✓ {t("consent.isolatedMixed", { count: scopeRes().isolatedMixedCount })}
+                  </Text>
+                </If>
+
+                <View class="gap-1">
+                  <Text class="text-xs font-medium text-foreground">
+                    {t("consent.accountsSection")}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {t("consent.accountsHint")}
+                  </Text>
+                  <If
+                    when={scopeRes().availableSources.length > 0}
+                    else={
+                      <Text class="text-xs text-muted-foreground">
+                        {t("consent.noSources")}
+                      </Text>
+                    }
+                  >
+                    <View class="flex-row flex-wrap gap-1.5 pt-0.5">
+                      <Each of={scopeRes().availableSources}>
+                        {(src) => (
+                          <View
+                            role="button"
+                            testID={`confirm-exclude-source-${src().sourceId}`}
+                            onPress={() => toggleAiExcludedSource(src().sourceId)}
+                            class="flex-row items-center gap-1 rounded-(--radius) border px-2 py-1 transition-colors"
+                            classList={{
+                              "border-primary/45 bg-accent": !src().excluded,
+                              "border-border bg-muted opacity-60": src().excluded,
+                            }}
+                          >
+                            <Text
+                              class="text-xs font-medium"
+                              classList={{
+                                "text-accent-foreground": !src().excluded,
+                                "text-muted-foreground line-through": src().excluded,
+                              }}
+                            >
+                              {src().excluded ? "× " : "✓ "}
+                              {src().label}
+                              {src().account ? ` (${src().account})` : ""} · {src().itemCount}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                </View>
+
+                {/* Domain Exclusion Input & Quick Chips */}
+                <View class="gap-1.5 pt-1">
+                  <Text class="text-xs font-medium text-foreground">
+                    {t("consent.excludeDomains")}
+                  </Text>
+                  <Input
+                    testID="confirm-exclude-domains-input"
+                    value={aiExcludedDomainsText()}
+                    placeholder={t("consent.excludeDomainsPlaceholder")}
+                    onChange={(e) => setAiExcludedDomainsText(e.value)}
+                    class="rounded-(--radius) border border-border bg-card px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
+                  />
+                  <If when={scopeRes().availableDomains.length > 0}>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Each of={scopeRes().availableDomains.slice(0, MAX_DOMAIN_CHIPS)}>
+                        {(dom) => (
+                          <View
+                            role="button"
+                            testID={`confirm-exclude-domain-${dom().host}`}
+                            onPress={() => toggleAiExcludedDomain(dom().host)}
+                            class="rounded-(--radius) border px-2 py-0.5 transition-colors"
+                            classList={{
+                              "border-destructive/45 bg-destructive/10": dom().excluded,
+                              "border-border bg-card hover:bg-muted": !dom().excluded,
+                            }}
+                          >
+                            <Text
+                              class="font-mono text-xs"
+                              classList={{
+                                "text-destructive line-through": dom().excluded,
+                                "text-muted-foreground": !dom().excluded,
+                              }}
+                            >
+                              {dom().excluded ? "× " : ""}
+                              {dom().host} ({dom().count})
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+                </View>
+              </View>
+
+              {/* 2. Independent Website Fetching Toggle */}
+              <View
+                testID="ai-confirm-fetch"
+                class="flex-row flex-wrap items-center justify-between gap-2.5 border-t border-border pt-2.5"
+              >
+                <View class="min-w-0 flex-1 gap-0.5">
+                  <Text class="text-xs font-semibold text-foreground">
+                    {t("consent.websiteLabel")}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {consent().websiteAccessLabel}
+                  </Text>
+                </View>
+                <Switch
+                  testID="confirm-fetch-switch"
+                  checked={aiFetchSiteInfo()}
+                  onChange={(e) => setAiFetchSiteInfo(e.checked)}
+                  trackClass="h-5 w-9 shrink-0 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                  thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+                />
+              </View>
+
+              {/* 3. Target Model Service & Explicit Failover Policy */}
+              <View
+                testID="ai-confirm-service"
+                class="gap-1.5 border-t border-border pt-2.5"
+              >
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-xs font-semibold text-foreground">
+                    {t("consent.serviceLabel")}
+                  </Text>
+                  <If when={consent().primaryDisclosure}>
+                    {(disc) => (
+                      <Badge
+                        label={disc().categoryLabel}
+                        variant={categoryBadgeVariant(disc().category)}
+                      />
+                    )}
+                  </If>
+                </View>
+                <Text class="text-xs text-foreground">
+                  {consent().primaryDisclosure?.serviceTarget ?? t("consent.noProviderSelected")}
+                </Text>
+                <If when={consent().primaryDisclosure?.category === "cli-cloud-account"}>
+                  <Text class="text-xs text-warning">
+                    ⚠ {t("consent.cliCloudNotice")}
+                  </Text>
+                </If>
+                <Text class="text-xs text-muted-foreground">
+                  {t("consent.failoverLabel")}{" "}
+                  {consent().allowFallback && consent().authorizedInstances.length > 1
+                    ? t("consent.failoverAuthorized", {
+                        names: consent().authorizedInstances.map((i) => i.displayName).join(" → "),
+                      })
+                    : t("consent.failoverLocked")}
+                </Text>
+
+                <If when={consent().optionalFallbackCandidates.length > 0}>
+                  <View class="gap-1.5 rounded-(--radius) border border-border bg-card p-2.5">
+                    <View class="flex-row items-center justify-between gap-2">
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-xs font-medium text-foreground">
+                          {t("consent.allowFallbackToggle")}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {t("consent.allowFallbackHint")}
+                        </Text>
+                      </View>
+                      <Switch
+                        testID="confirm-allow-fallback-switch"
+                        checked={aiAllowFallback()}
+                        onChange={(e) => setAiAllowFallback(e.checked)}
+                        trackClass="h-5 w-9 shrink-0 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                        thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+                      />
+                    </View>
+                    <If when={aiAllowFallback()}>
+                      <View class="flex-row flex-wrap gap-1.5 pt-1">
+                        <Each of={consent().optionalFallbackCandidates}>
+                          {(cand) => (
+                            <View
+                              role="button"
+                              testID={`confirm-fallback-${cand().instance.id}`}
+                              onPress={() => toggleAiAuthorizedFallback(cand().instance.id)}
+                              class="flex-row flex-wrap items-center gap-1.5 rounded-(--radius) border px-2 py-1"
+                              classList={{
+                                "border-primary bg-accent": cand().authorized,
+                                "border-border bg-background hover:bg-muted": !cand().authorized,
+                              }}
+                            >
+                              <Text
+                                class="text-xs font-medium"
+                                classList={{
+                                  "text-accent-foreground": cand().authorized,
+                                  "text-foreground": !cand().authorized,
+                                }}
+                              >
+                                {cand().authorized ? "✓ " : "○ "}
+                                {cand().disclosure.serviceTarget} · {cand().disclosure.quotaSource} · {cand().disclosure.costEstimateLabel}
+                              </Text>
+                              <Badge
+                                label={cand().disclosure.categoryLabel}
+                                variant={categoryBadgeVariant(cand().disclosure.category)}
+                              />
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              </View>
+
+              {/* 4. Outbound Fields */}
+              <View
+                testID="ai-confirm-fields"
+                class="flex-row flex-wrap gap-1 border-t border-border pt-2.5"
+              >
+                <Text class="text-xs font-semibold text-foreground">
+                  {t("consent.fieldsLabel")}
+                </Text>
+                <Text class="min-w-0 flex-1 text-xs text-foreground">
+                  {consent().outboundFields.join(fieldSep())}
+                </Text>
+              </View>
+
+              {/* 5. Quota & Cost Source */}
+              <If when={consent().primaryDisclosure}>
+                {(disc) => (
+                  <View
+                    testID="ai-confirm-cost"
+                    class="gap-1 border-t border-border pt-2.5"
+                  >
+                    <View class="flex-row flex-wrap gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("consent.quotaLabel")}
+                      </Text>
+                      <Text class="min-w-0 flex-1 text-xs text-foreground">
+                        {disc().quotaSource}
+                      </Text>
+                    </View>
+                    <View class="flex-row flex-wrap gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("consent.costLabel")}
+                      </Text>
+                      <Text class="min-w-0 flex-1 text-xs font-medium text-foreground">
+                        {disc().costEstimateLabel}
+                      </Text>
+                    </View>
+                  </View>
+                )}
+              </If>
+
+              {/* 6. Confirm / Cancel Actions */}
+              <View class="flex-row flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
+                <Button
+                  testID="confirm-ai-cancel-btn"
+                  size="sm"
+                  variant="secondary"
+                  label={t("consent.cancelConfirm")}
+                  onPress={() => cancelAiOrganizeConfirm()}
+                />
+                <Button
+                  testID="confirm-ai-execute-btn"
+                  size="md"
+                  variant="primary"
+                  disabled={aiRunning() || aiTargetCount() === 0}
+                  label={t("consent.executeConfirm", { count: aiTargetCount() })}
+                  onPress={() => {
+                    void startAiOrganize();
+                  }}
+                />
+              </View>
+            </View>
+          </If>
 
           {/* Live Progress Banner */}
           <If when={aiRunning() ? aiProgress() : null}>
@@ -698,12 +1181,22 @@ export function OrganizePage() {
         </View>
 
         {/* Offline Fast Rule Health Dashboard Hero */}
-        <View class="gap-4 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-4">
-            <View class="gap-1">
-              <Text class="text-xs font-semibold text-primary">
-                {t("organize.offline", { count: items().length })}
-              </Text>
+        <View
+          testID="offline-organize-section"
+          class="gap-4 rounded-(--radius) border border-border bg-card p-4"
+        >
+          <View class="flex-row flex-wrap items-center justify-between gap-4">
+            <View class="min-w-0 flex-1 gap-1">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="text-xs font-semibold text-primary">
+                  {t("organize.offline", { count: aiTargetCount() })}
+                </Text>
+                <If when={offlineConsent().primaryDisclosure}>
+                  {(disc) => (
+                    <Badge label={disc().categoryLabel} variant="accent" />
+                  )}
+                </If>
+              </View>
               <View class="flex-row items-baseline gap-2 pt-1">
                 <Text class="font-mono text-2xl font-semibold text-foreground">
                   {summary().healthBefore}
@@ -738,6 +1231,60 @@ export function OrganizePage() {
               }}
             />
           </View>
+
+          {/* Offline Rules Pre-Run Disclosure */}
+          <If when={offlineConsent().primaryDisclosure}>
+            {(disc) => (
+              <View
+                testID="offline-disclosure-card"
+                class="gap-1 rounded-(--radius) border border-border bg-background p-3"
+              >
+                <View class="flex-row flex-wrap gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("consent.scopeLabel")}
+                  </Text>
+                  <Text class="min-w-0 flex-1 text-xs text-foreground">
+                    {t("consent.offlineSummary", {
+                      count: aiTargetCount(),
+                      sources: scopeRes().includedSourceIds.length,
+                    })} · {activeSourceNames()}
+                  </Text>
+                </View>
+                <View class="flex-row flex-wrap gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("consent.websiteLabel")}
+                  </Text>
+                  <Text class="min-w-0 flex-1 text-xs text-foreground">
+                    {offlineConsent().websiteAccessLabel}
+                  </Text>
+                </View>
+                <View class="flex-row flex-wrap gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("consent.serviceLabel")}
+                  </Text>
+                  <Text class="min-w-0 flex-1 text-xs text-foreground">
+                    {disc().serviceTarget}
+                  </Text>
+                </View>
+                <View class="flex-row flex-wrap gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("consent.fieldsLabel")}
+                  </Text>
+                  <Text class="min-w-0 flex-1 text-xs text-foreground">
+                    {t("consent.fieldsNone")}
+                  </Text>
+                </View>
+                <View class="flex-row flex-wrap gap-1">
+                  <Text class="text-xs font-medium text-muted-foreground">
+                    {t("consent.costLabel")}
+                  </Text>
+                  <Text class="min-w-0 flex-1 text-xs text-foreground">
+                    {disc().costEstimateLabel} · {disc().quotaSource}
+                  </Text>
+                </View>
+              </View>
+            )}
+          </If>
 
           {/* 4 Metric Tiles */}
           <View class="flex-row flex-wrap gap-2.5">

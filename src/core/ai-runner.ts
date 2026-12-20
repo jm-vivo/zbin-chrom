@@ -25,6 +25,7 @@ import {
   type AiProviderKind,
   type AiProviderProbeStatus,
 } from "./ai-providers";
+import { fnv1aHex } from "./hash";
 import type { LibraryItem, UserData } from "./types";
 
 const UNIT_BATCH_SIZE = 32;
@@ -52,7 +53,7 @@ export interface AiRunHandle {
  * - `probe`: parallel multi-instance provider probe (Codex / Claude / Google / OpenAI-compatible)
  *            with isolated config directory support, version extraction, and safe identity/plan reading
  * - `fetch`: 40-thread concurrent `<head>` fetcher (10KB max, 1.8s timeout, 4.5s global cap, 7-day cache)
- * - `batches`: parallel multi-provider AI worker pool with automatic failover across enabled instances
+ * - `batches`: parallel multi-provider AI worker pool with explicitly authorized failover
  */
 const UNIFIED_AI_WORKER_PY = `
 import base64, concurrent.futures, glob, html, json, os, re, shutil, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request
@@ -365,6 +366,15 @@ if MODE == "probe":
     emit(results)
     sys.exit(0)
 
+# Redirects can contact an excluded website or an unconfirmed model endpoint.
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def open_confirmed(req, timeout):
+    opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=SSL_CTX))
+    return opener.open(req, timeout=timeout)
+
 if MODE == "fetch":
     targets = json.load(open(sys.argv[2], encoding="utf-8"))
     cache_path, ttl_ms = sys.argv[3], int(sys.argv[4])
@@ -381,7 +391,7 @@ if MODE == "fetch":
     for t in targets:
         c = t["canonicalUrl"]
         hit = cache.get(c)
-        if isinstance(hit, dict) and (now_ms - int(hit.get("fetchedAt", 0))) < ttl_ms:
+        if isinstance(hit, dict) and hit.get("url") == t["url"] and (now_ms - int(hit.get("fetchedAt", 0))) < ttl_ms:
             results[c] = hit
         else:
             pending.append(t)
@@ -428,7 +438,7 @@ if MODE == "fetch":
             return {"url": u, "canonicalUrl": c, "status": None, "ok": False, "fetchedAt": ts, "error": "skipped_local"}
         req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 Chrome/131.0", "Accept": "text/html,*/*;q=0.5"})
         try:
-            with urllib.request.urlopen(req, timeout=1.8, context=SSL_CTX) as resp:
+            with open_confirmed(req, timeout=1.8) as resp:
                 st = int(getattr(resp, "status", 200) or 200)
                 raw = resp.read(10240)
                 t_val, d_val, h1_val = extract_meta(raw, resp.headers.get("Content-Type", ""))
@@ -465,6 +475,8 @@ if MODE == "fetch":
 if MODE == "batches":
     job = json.load(open(sys.argv[2], encoding="utf-8"))
     instances = job.get("instances") or []
+    allow_failover = bool(job.get("allowFailover", False))
+    active_instances = instances if allow_failover else instances[:1]
     work_dir, batches = job["workDir"], job["batches"]
     workers = max(1, min(int(job.get("concurrency", 5)), len(batches)))
     SSL_CTX = ssl.create_default_context()
@@ -556,7 +568,7 @@ if MODE == "batches":
         }).encode("utf-8")
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=90, context=SSL_CTX) as resp:
+            with open_confirmed(req, timeout=90) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 content = (((body.get("choices") or [{}])[0]).get("message") or {}).get("content")
                 if isinstance(content, str) and content.strip():
@@ -576,7 +588,7 @@ if MODE == "batches":
 
     def run_one(b):
         errs = []
-        for idx, inst in enumerate(instances):
+        for idx, inst in enumerate(active_instances):
             txt, err = call_instance(inst, b["prompt"])
             if txt:
                 fb = errs[0] if idx > 0 and errs else None
@@ -798,6 +810,51 @@ function kindToResolved(kind: AiProviderKind | undefined): ResolvedAiProvider {
 }
 
 /**
+ * Enforces the user-confirmed execution allowlist and explicit failover opt-in.
+ * When `allowFailover` is false (default), only the primary confirmed instance is returned.
+ */
+export function selectRunnableInstances(
+  instances: readonly AiProviderInstance[],
+  options?: {
+    allowFailover?: boolean;
+    authorizedInstanceIds?: readonly string[];
+  },
+): AiProviderInstance[] {
+  const authorizedSet = options?.authorizedInstanceIds
+    ? new Set(options.authorizedInstanceIds)
+    : null;
+  if (authorizedSet && instances[0] && !authorizedSet.has(instances[0].id)) return [];
+  const filtered = authorizedSet
+    ? instances.filter((i) => authorizedSet.has(i.id))
+    : [...instances];
+  return options?.allowFailover && authorizedSet ? filtered : filtered.slice(0, 1);
+}
+
+/**
+ * Computes a cache key isolated by provider, model, fetch mode, and projected item title/URL
+ * so cross-account titles or another provider's cache can never leak into a scoped run.
+ */
+export function buildItemAiCacheKey(
+  instruction: string,
+  instance: AiProviderInstance,
+  fetchSiteInfo: boolean,
+  item: Pick<LibraryItem, "canonicalUrl" | "title" | "url">,
+): string {
+  const instKey = instructionHash(
+    JSON.stringify([
+      instruction,
+      instance.id,
+      instance.kind,
+      instance.configDir ?? "",
+      instance.apiBaseUrl ?? "",
+      instance.defaultModel ?? "",
+      fetchSiteInfo ? "fetch:1" : "fetch:0",
+    ]),
+  );
+  return `${instKey}:${item.canonicalUrl}:${fnv1aHex(`${item.title}\0${item.url}`)}`;
+}
+
+/**
  * High-speed parallel AI bookmark organizer powered by configured `AiProviderInstance[]`:
  * 1) 40-thread `<head>` fetcher with 1.8s timeout, 4.5s global cap, and 7-day disk cache
  * 2) Persistent 30-day AI result cache (instant repeat/incremental runs)
@@ -809,6 +866,10 @@ export function startAiBookmarkOrganize(params: {
   instruction: string;
   instances: readonly AiProviderInstance[];
   fetchSiteInfo: boolean;
+  /** Explicit failover opt-in. Defaults to false so failures never switch to unconfirmed providers. */
+  allowFailover?: boolean;
+  /** Explicit allowlist of provider instance IDs confirmed by the user. */
+  authorizedInstanceIds?: readonly string[];
   onProgress?: (p: AiRunProgress) => void;
   onGoogleAuthError?: (id: string, hint: string) => void;
   onPartialPlan?: (plan: AiOrganizePlan) => void;
@@ -831,21 +892,36 @@ export function startAiBookmarkOrganize(params: {
   };
 
   const promise = (async (): Promise<AiOrganizePlan> => {
+    // Let callers cancel the returned handle before any filesystem or worker activity.
+    await Promise.resolve();
+    if (cancelled) throw new Error("worker.cancelled");
     if (params.items.length === 0) throw new AiRunError(() => t("run.empty"));
-    if (params.instances.length === 0) {
+
+    const allowFailover = Boolean(params.allowFailover);
+    const runnableInstances = selectRunnableInstances(params.instances, {
+      allowFailover,
+      authorizedInstanceIds: params.authorizedInstanceIds,
+    });
+
+    if (runnableInstances.length === 0) {
       throw new AiRunError(() => t("run.enable"));
     }
     const workDir = resolveWorkDir(params.dataDirOverride);
     if (!workDir) throw new AiRunError(() => t("run.directory"));
 
     await fs.mkdir(workDir, { recursive: true });
+    if (cancelled) throw new Error("worker.cancelled");
+
     const siteCachePath = join(workDir, "site-meta-cache.json");
     const aiCachePath = join(workDir, "ai-result-cache.json");
-    // A different account's cached result must not look like a successful Google run.
-    const cacheKey = (inst: AiProviderInstance) => inst.kind === "google"
-      ? instructionHash(JSON.stringify([params.instruction, inst.id, inst.configDir, inst.defaultModel]))
-      : instructionHash(params.instruction);
-    const instKey = cacheKey(params.instances[0]!);
+    const primaryCacheInst = runnableInstances[0]!;
+    // A grouped suggestion can depend on other bookmarks in this run.
+    // Keep full-library suggestions out of a narrower account or domain selection.
+    const scopeKey = fnv1aHex(JSON.stringify(params.items.map(item => [
+      item.title, item.url, item.occurrences.map(occ => occ.sourceId),
+    ])));
+    const cacheKey = (provider: AiProviderInstance, item: LibraryItem) =>
+      scopeKey + ":" + buildItemAiCacheKey(params.instruction, provider, params.fetchSiteInfo, item);
     const now = Date.now();
 
     // 1. Check persistent AI cache first
@@ -854,7 +930,7 @@ export function startAiBookmarkOrganize(params: {
     const uncachedItems: LibraryItem[] = [];
 
     for (const item of params.items) {
-      const entry = aiCache[`${instKey}:${item.canonicalUrl}`];
+      const entry = aiCache[cacheKey(primaryCacheInst, item)];
       if (entry && now - entry.cachedAt < AI_CACHE_TTL_MS) {
         cachedSuggestions.push({
           id: item.id,
@@ -868,9 +944,10 @@ export function startAiBookmarkOrganize(params: {
       }
     }
 
-    // 2. Ultra-fast 40-thread <head> fetch only for uncached items
+    // 2. Ultra-fast 40-thread <head> fetch only when explicitly enabled for uncached items
     let siteMetaByCanonical: Record<string, SiteMeta> = {};
     if (params.fetchSiteInfo && uncachedItems.length > 0) {
+      if (cancelled) throw new Error("worker.cancelled");
       params.onProgress?.({
         phase: "fetching",
         get message() { return t("run.fetching", { count: uncachedItems.length }); },
@@ -885,6 +962,7 @@ export function startAiBookmarkOrganize(params: {
         ),
       );
       try {
+        if (cancelled) throw new Error("worker.cancelled");
         await runWorkerStream(
           ["fetch", fetchInputPath, siteCachePath, String(SITE_CACHE_TTL_MS)],
           workDir,
@@ -912,7 +990,7 @@ export function startAiBookmarkOrganize(params: {
     if (cancelled) throw new Error("worker.cancelled");
 
     const allSuggestions: AiItemSuggestion[] = [...cachedSuggestions];
-    const primaryInst = params.instances[0]!;
+    const primaryInst = runnableInstances[0]!;
     let resolvedProvider: ResolvedAiProvider = kindToResolved(primaryInst.kind);
     let resolvedInstanceId: string = primaryInst.id;
     let resolvedDisplayName: string = primaryInst.displayName;
@@ -939,7 +1017,8 @@ export function startAiBookmarkOrganize(params: {
       await fs.writeFile(
         jobPath,
         JSON.stringify({
-          instances: params.instances,
+          instances: runnableInstances,
+          allowFailover,
           workDir,
           concurrency: AI_CONCURRENCY,
           batches: jobBatches,
@@ -960,6 +1039,7 @@ export function startAiBookmarkOrganize(params: {
       const itemById = new Map(params.items.map((i) => [i.id, i]));
 
       try {
+        if (cancelled) throw new Error("worker.cancelled");
         await runWorkerStream(
           ["batches", jobPath],
           workDir,
@@ -997,12 +1077,13 @@ export function startAiBookmarkOrganize(params: {
                 allSuggestions.push(...expanded);
 
                 const ts = Date.now();
-                const used = params.instances.find((i) => i.id === resolvedInstanceId);
-                const usedKey = used ? cacheKey(used) : instKey;
+                const used =
+                  runnableInstances.find((i) => i.id === resolvedInstanceId) ??
+                  primaryCacheInst;
                 for (const s of expanded) {
                   const orig = itemById.get(s.id);
                   if (orig) {
-                    aiCache[`${usedKey}:${orig.canonicalUrl}`] = {
+                    aiCache[cacheKey(used, orig)] = {
                       category: s.category,
                       tags: s.tags,
                       cleanTitle: s.cleanTitle,
