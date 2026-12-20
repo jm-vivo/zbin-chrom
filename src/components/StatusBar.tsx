@@ -2,7 +2,7 @@ import { Text, View } from "nsh";
 import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  activePage, bridgeStatus, exportHtml, lastSyncedAt, results,
+  activePage, bridgeStatus, lastSyncedAt, openExportDialog, results,
   setActivePage, setQuickOpen, syncAll, syncStatus,
 } from "../store";
 import { Hint } from "../ui/Hint";
@@ -49,7 +49,7 @@ export function StatusBar() {
         <Text class="font-mono text-xs text-muted-foreground">⌥Space</Text>
       </View>
       <Button size="sm" variant="ghost" label={t("status.import")} onPress={() => setActivePage("sources")} />
-      <Button size="sm" variant="ghost" label={t("actions.exportHtml")} onPress={() => void exportHtml()} />
+      <Button testID="statusbar-export-html-btn" size="sm" variant="ghost" label={t("actions.exportHtml")} onPress={() => openExportDialog()} />
       <Button size="sm" variant="ghost"
         label={syncStatus() === "syncing" ? t("actions.syncing") : t("status.sync")}
         disabled={syncStatus() === "syncing"} onPress={() => void syncAll()} />

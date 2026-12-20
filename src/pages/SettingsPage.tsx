@@ -20,9 +20,9 @@ import {
   appLocale,
   copyProviderLoginCommand,
   exportBackup,
-  exportHtml,
   loginGoogleProvider,
   normalizeOptions,
+  openExportDialog,
   refreshAiProviders,
   removeAiProviderInstance,
   resetAiProviderInstance,
@@ -826,11 +826,12 @@ export function SettingsPage() {
                     }}
                   />
                   <Button
+                    testID="settings-export-html-btn"
                     size="sm"
                     variant="secondary"
                     label={t("settings.exportHtml")}
                     onPress={() => {
-                      void exportHtml();
+                      openExportDialog();
                     }}
                   />
                 </View>

@@ -7,6 +7,7 @@ import {
   activePage,
   cancelAiOrganize,
   ensureBridgeStarted,
+  exportDialogOpen,
   mainOpen,
   moveSelection,
   openItem,
@@ -53,7 +54,8 @@ function AppRoot() {
     const unbindSearch = keymap.bind("mod+k", () => {
       requestSearchFocus();
     });
-    const inLibrary = () => mainOpen() && !quickOpen() && activePage() === "library";
+    const inLibrary = () =>
+      mainOpen() && !quickOpen() && !exportDialogOpen() && activePage() === "library";
     const unbindNav = keymap.bind(
       {
         down: () => { if (inLibrary()) moveSelection(1); },

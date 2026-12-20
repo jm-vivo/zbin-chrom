@@ -52,7 +52,14 @@ import {
   type DuplicateGroup,
 } from "./core/dedupe";
 import { discoverSources } from "./core/discovery";
-import { toNetscapeHtml } from "./core/exporter";
+import {
+  matchesQuerySourceFilters,
+  renderExportPlanToNetscapeHtml,
+  resolveDefaultExportScope,
+  resolveExportPlan,
+  type ExportPlan,
+  type ExportScopeMode,
+} from "./core/exporter";
 import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
@@ -171,6 +178,13 @@ const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
+const _exportDialogOpen = signal<boolean>(false);
+const _exportScopeMode = signal<ExportScopeMode>("all");
+const _exportSelectedSourceId = signal<string | null>(null);
+const _exportIncludeTags = signal<boolean>(true);
+const _exportIncludeNotes = signal<boolean>(false);
+const _exportTagsTouched = signal<boolean>(false);
+const _exportError = signal<string | null>(null);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
@@ -646,6 +660,54 @@ const _selectedItem = computed<LibraryItem | undefined>(() => {
 
 export function selectedItem(): LibraryItem | undefined {
   return _selectedItem();
+}
+
+export function exportDialogOpen(): boolean {
+  return _exportDialogOpen();
+}
+
+export function exportScopeMode(): ExportScopeMode {
+  return _exportScopeMode();
+}
+
+export function exportSelectedSourceId(): string | null {
+  const enabled = _sources().filter((s) => s.enabled);
+  const selected = _exportSelectedSourceId();
+  if (selected && enabled.some((s) => s.id === selected)) return selected;
+  return enabled[0]?.id ?? null;
+}
+
+export function exportIncludeTags(): boolean {
+  return _exportIncludeTags();
+}
+
+export function exportIncludeNotes(): boolean {
+  return _exportIncludeNotes();
+}
+
+export function exportError(): string | null {
+  return _exportError();
+}
+
+const _exportPlan = computed<ExportPlan>(() =>
+  resolveExportPlan({
+    mode: _exportScopeMode(),
+    sourceId: exportSelectedSourceId(),
+    allVisibleItems: _items(),
+    currentItems: _results().map((h) => h.item),
+    sources: _sources(),
+    activeSourceFilter: sourceFilter(),
+    activeQuery: _query(),
+    activeView: _activeView(),
+    fields: {
+      includeTags: _exportIncludeTags(),
+      includeNotes: _exportIncludeNotes(),
+    },
+  }),
+);
+
+export function exportPlan(): ExportPlan {
+  return _exportPlan();
 }
 
 export function sourceById(id: string): Source | undefined {
@@ -1388,28 +1450,227 @@ export async function copyLink(
   }
 }
 
-export async function exportHtml(): Promise<void> {
-  const currentItems = _items();
-  if (currentItems.length === 0) {
+export interface ExportHtmlResult {
+  exported: boolean;
+  count: number;
+  filePath: string | null;
+  plan: ExportPlan;
+  reason?: "empty" | "write_failed" | "error";
+}
+
+export interface ExportHtmlOptions {
+  mode?: ExportScopeMode;
+  sourceId?: string | null;
+  includeTags?: boolean;
+  includeNotes?: boolean;
+  now?: Date;
+  dataDirOverride?: string | null;
+  writer?: (html: string) => Promise<string | null>;
+}
+
+function isExportModeSourceScoped(mode: ExportScopeMode): boolean {
+  if (mode === "source") return true;
+  if (mode === "all") return false;
+  if (sourceFilter()) return true;
+  return parseQuery(_query()).sources.length > 0;
+}
+
+export function openExportDialog(): void {
+  const activeFilter = untracked(() => sourceFilter());
+  const currentQuery = untracked(() => _query());
+  const currentView = untracked(() => _activeView());
+  const enabled = untracked(() => _sources().filter((s) => s.enabled));
+
+  const defaultMode = resolveDefaultExportScope({
+    query: currentQuery,
+    activeView: currentView,
+    sourceFilter: activeFilter,
+  });
+
+  let defaultSourceId: string | null = activeFilter;
+  if (!defaultSourceId) {
+    const parsed = parseQuery(currentQuery);
+    if (parsed.sources.length > 0) {
+      defaultSourceId =
+        enabled.find((s) => matchesQuerySourceFilters(s, parsed.sources))
+          ?.id ?? null;
+    }
+  }
+  if (!defaultSourceId) {
+    defaultSourceId = enabled[0]?.id ?? null;
+  }
+
+  const sourceScoped =
+    defaultMode === "source" ||
+    (defaultMode === "current" &&
+      (activeFilter !== null || parseQuery(currentQuery).sources.length > 0));
+
+  batch(() => {
+    _exportScopeMode.set(defaultMode);
+    _exportSelectedSourceId.set(defaultSourceId);
+    _exportTagsTouched.set(false);
+    _exportIncludeTags.set(!sourceScoped);
+    _exportIncludeNotes.set(false);
+    _exportError.set(null);
+    _exportDialogOpen.set(true);
+  });
+}
+
+export function closeExportDialog(): void {
+  batch(() => {
+    _exportError.set(null);
+    _exportDialogOpen.set(false);
+  });
+}
+
+export function setExportScopeMode(mode: ExportScopeMode): void {
+  batch(() => {
+    _exportError.set(null);
+    _exportScopeMode.set(mode);
+    if (mode === "source" && !untracked(() => exportSelectedSourceId())) {
+      const first = untracked(() => _sources().find((s) => s.enabled)?.id ?? null);
+      _exportSelectedSourceId.set(first);
+    }
+    if (!untracked(() => _exportTagsTouched())) {
+      _exportIncludeTags.set(!untracked(() => isExportModeSourceScoped(mode)));
+    }
+  });
+}
+
+export function setExportSelectedSourceId(sourceId: string | null): void {
+  batch(() => {
+    _exportSelectedSourceId.set(sourceId);
+    if (untracked(() => _exportScopeMode()) !== "source") {
+      _exportScopeMode.set("source");
+    }
+    if (!untracked(() => _exportTagsTouched())) {
+      _exportIncludeTags.set(false);
+    }
+  });
+}
+
+export function setExportIncludeTags(include: boolean): void {
+  batch(() => {
+    _exportTagsTouched.set(true);
+    _exportIncludeTags.set(include);
+  });
+}
+
+export function setExportIncludeNotes(include: boolean): void {
+  _exportIncludeNotes.set(include);
+}
+
+async function writeResolvedExportPlan(
+  plan: ExportPlan,
+  options?: {
+    now?: Date;
+    dataDirOverride?: string | null;
+    writer?: (html: string) => Promise<string | null>;
+  },
+): Promise<ExportHtmlResult> {
+  if (plan.count === 0) {
     showToast(t("toast.empty"));
-    return;
+    return {
+      exported: false,
+      count: 0,
+      filePath: null,
+      plan,
+      reason: "empty",
+    };
   }
   try {
-    const html = toNetscapeHtml(currentItems);
-    const outPath = await writeExportFile(html);
+    const html = renderExportPlanToNetscapeHtml(plan);
+    const outPath = options?.writer
+      ? await options.writer(html)
+      : await writeExportFile(html, options?.now, options?.dataDirOverride);
     if (outPath) {
-      showToast(t("toast.exported", { count: currentItems.length }));
+      batch(() => {
+        _exportError.set(null);
+        _exportDialogOpen.set(false);
+      });
+      showToast(t("toast.exported", { count: plan.count }));
       try {
         await revealPath(outPath);
       } catch {
         // Ignore if revealPath is unavailable headless
       }
-    } else {
-      showToast(t("toast.writeFailed"));
+      return {
+        exported: true,
+        count: plan.count,
+        filePath: outPath,
+        plan,
+      };
     }
+    const writeErr = t("toast.writeFailed");
+    _exportError.set(writeErr);
+    showToast(writeErr);
+    return {
+      exported: false,
+      count: plan.count,
+      filePath: null,
+      plan,
+      reason: "write_failed",
+    };
   } catch {
-    showToast(t("toast.htmlFailed"));
+    const htmlErr = t("toast.htmlFailed");
+    _exportError.set(htmlErr);
+    showToast(htmlErr);
+    return {
+      exported: false,
+      count: plan.count,
+      filePath: null,
+      plan,
+      reason: "error",
+    };
   }
+}
+
+export async function confirmExportHtml(options?: {
+  now?: Date;
+  dataDirOverride?: string | null;
+  writer?: (html: string) => Promise<string | null>;
+}): Promise<ExportHtmlResult> {
+  const plan = untracked(() => _exportPlan());
+  return await writeResolvedExportPlan(plan, options);
+}
+
+export async function exportHtml(
+  options?: ExportHtmlOptions,
+): Promise<ExportHtmlResult> {
+  const activeFilter = untracked(() => sourceFilter());
+  const currentQuery = untracked(() => _query());
+  const currentView = untracked(() => _activeView());
+  const mode =
+    options?.mode ??
+    resolveDefaultExportScope({
+      query: currentQuery,
+      activeView: currentView,
+      sourceFilter: activeFilter,
+    });
+  const plan = resolveExportPlan({
+    mode,
+    sourceId:
+      options?.sourceId !== undefined
+        ? options.sourceId
+        : mode === "source"
+          ? activeFilter
+          : null,
+    allVisibleItems: untracked(() => _items()),
+    currentItems: untracked(() => _results().map((h) => h.item)),
+    sources: untracked(() => _sources()),
+    activeSourceFilter: activeFilter,
+    activeQuery: currentQuery,
+    activeView: currentView,
+    fields: {
+      includeTags: options?.includeTags,
+      includeNotes: options?.includeNotes,
+    },
+  });
+  return await writeResolvedExportPlan(plan, {
+    now: options?.now,
+    dataDirOverride: options?.dataDirOverride,
+    writer: options?.writer,
+  });
 }
 
 export async function exportBackup(): Promise<void> {
