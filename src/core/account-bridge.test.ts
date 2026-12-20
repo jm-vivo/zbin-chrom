@@ -26,7 +26,7 @@ import {
   type ImportedFsLike,
 } from "./account-bridge";
 import { fnv1aHex } from "./hash";
-import { buildLibrary } from "./library";
+import { buildLibrary, findDuplicates } from "./library";
 import { createIndex, search } from "./search";
 import { detectAndImportFile } from "./smart-import";
 
@@ -895,6 +895,147 @@ describe("account-bridge", () => {
     expect(afterSignIn?.migration.status).toBe("needs_review");
     expect(afterSignIn?.migration.review?.reason).toBe("existing_profile_account_match");
     expect(await memPost.fs.exists(join(injPost, "chrome_oldsignin.json"))).toBe(true);
+  });
+
+  test("Issue #45: email, account ID and profile snapshots count once before and after a changed sync", async () => {
+    const { fs } = makeMemBridgeFs();
+    const opts = { dataDir: "/copies", fs };
+    const dir = "/copies/injected";
+    const legacy: AccountInjectPayload = {
+      schemaVersion: 1, browser: "chrome", profileName: "Work",
+      accountId: "google-45", accountEmail: "Work@Example.com", syncedAt: 1,
+      bookmarks: makeTree([{ id: "7", title: "Work", url: "https://work.example.com" }]),
+    };
+    const old = JSON.stringify(legacy);
+    const recent = JSON.stringify({ ...legacy, accountEmail: " work@example.com ", syncedAt: 2 });
+    await fs.writeFile(join(dir, "chrome_email.json"), old);
+    await fs.writeFile(join(dir, "chrome_aid.json"), recent);
+    const before = await loadInjectedAccounts(opts);
+    expect(before.sources.map(s => s.id)).toEqual(["ext:chrome_aid"]);
+    expect(before.rawBookmarks).toHaveLength(1);
+
+    const profile: AccountInjectPayload = {
+      ...legacy, schemaVersion: 2, profileId: "prof_issue45", syncedAt: 3,
+    };
+    // Visiting a bookmark updates dateLastUsed, and a new sibling shifts its index.
+    const visited = { ...legacy.bookmarks[0]!.children![0]!.children![0]!, dateLastUsed: 42 };
+    profile.bookmarks = [{ id: "0", title: "", children: [
+      { id: "1", title: "Bookmarks bar", children: [
+        { id: "9", title: "Extra", url: "https://extra.example.com" }, visited,
+      ] },
+    ] }];
+    const key = "chrome_p_prof_issue45";
+    await fs.writeFile(join(dir, key + ".json"), JSON.stringify(profile));
+    await fs.writeFile(join(dir, "migrations/state.json"), JSON.stringify({
+      schemaVersion: 1, dismissedPairs: [], pending: [{
+        id: "mig:" + key, targetStorageKey: key, reason: "multiple_account_id",
+        candidates: [{ storageKey: "chrome_email" }, { storageKey: "chrome_aid" }],
+      }],
+    }));
+    const loaded = await loadInjectedAccounts(opts);
+    expect(loaded.sources.map(s => s.id)).toEqual(["ext:" + key]);
+    expect(loaded.signature).toBe(await readInjectedSignature(opts));
+    expect(loaded.pendingMigrations).toHaveLength(0);
+    const items = buildLibrary(loaded.rawBookmarks);
+    expect(items).toHaveLength(2);
+    expect(items.find(i => i.title === "Work")?.occurrences.map(o => o.sourceId)).toEqual(["ext:" + key]);
+    expect(items.find(i => i.title === "Work")?.dateLastUsed).toBe(42);
+    expect(findDuplicates(items)).toHaveLength(0);
+
+    // A real edit can arrive before the first sync with the fixed receiver.
+    const changed = { ...profile, syncedAt: 4, bookmarks: makeTree([
+      { id: "8", title: "New", url: "https://new.example.com" },
+    ]) };
+    const result = await ingestInjectedAccount(changed, opts);
+    expect(result?.migration.status).toBe("migrated");
+    expect(result?.migration.migratedFrom?.sort()).toEqual(["ext:chrome_aid", "ext:chrome_email"]);
+    const backups = await Promise.all(result!.migration.backupPaths!.map(p => fs.readFile(p, "utf8")));
+    expect(backups.sort()).toEqual([old, recent].sort());
+    expect((await ingestInjectedAccount(changed, opts))?.migration.status).toBe("none");
+    const reloaded = await loadInjectedAccounts(opts);
+    expect(reloaded.sources).toHaveLength(1);
+    expect(reloaded.rawBookmarks.map(b => b.title)).toEqual(["New"]);
+    expect(reloaded.pendingMigrations).toHaveLength(0);
+    expect(await fs.readdir(dir)).toEqual([key + ".json", "legacy-backup", "migrations"]);
+  });
+
+  test("Issue #45: backup failure on the second alias leaves both originals and the profile untouched", async () => {
+    const { fs } = makeMemBridgeFs();
+    const opts = { dataDir: "/failure", fs };
+    const base: AccountInjectPayload = {
+      schemaVersion: 1, browser: "chrome", profileName: "Work", syncedAt: 1,
+      accountEmail: "work@example.com",
+      bookmarks: makeTree([{ id: "7", title: "Work", url: "https://work.example.com" }]),
+    };
+    const raw = JSON.stringify(base);
+    for (const key of ["chrome_a", "chrome_b"]) await fs.writeFile("/failure/injected/" + key + ".json", raw);
+    const write = fs.writeFile;
+    fs.writeFile = async (path, data) => {
+      if (path.includes("/legacy-backup/chrome_b_")) throw new Error("disk full");
+      await write(path, data);
+    };
+    const next = { ...base, schemaVersion: 2 as const, profileId: "prof_45", accountId: "gaia-one" };
+    let error = "";
+    try {
+      await ingestInjectedAccount(next, opts);
+    } catch (err) {
+      error = (err as Error).message;
+    }
+    expect(error).toBe("disk full");
+    expect(await fs.exists("/failure/injected/chrome_p_prof_45.json")).toBe(false);
+    for (const key of ["chrome_a", "chrome_b"]) {
+      expect(await fs.readFile("/failure/injected/" + key + ".json", "utf8")).toBe(raw);
+    }
+    fs.writeFile = write;
+    expect((await ingestInjectedAccount(next, opts))?.migration.backupPaths).toHaveLength(2);
+  });
+
+  test("Issue #45: identical trees cannot override account conflicts, profiles or keep-separate decisions", async () => {
+    const { fs } = makeMemBridgeFs();
+    const opts = { dataDir: "/distinct", fs };
+    const dir = "/distinct/injected";
+    const snapshot: AccountInjectPayload = {
+      schemaVersion: 1, browser: "chrome", profileName: "Work", syncedAt: 1,
+      accountId: "gaia-one", accountEmail: "work@example.com",
+      bookmarks: makeTree([{ id: "7", title: "Work", url: "https://work.example.com" }]),
+    };
+    const put = (key: string, fields: Partial<AccountInjectPayload>) =>
+      fs.writeFile(join(dir, key + ".json"), JSON.stringify({ ...snapshot, ...fields }));
+    await put("chrome_keep", {});
+    await put("chrome_p_prof_first", { schemaVersion: 2, profileId: "prof_first" });
+    await fs.writeFile(join(dir, "migrations/state.json"), JSON.stringify({
+      pending: [], dismissedPairs: ["chrome_p_prof_first::chrome_keep"],
+    }));
+    expect((await loadInjectedAccounts(opts)).sources).toHaveLength(2);
+    await put("chrome_conflict", { accountId: "gaia-two" });
+    await put("edge_other", { browser: "edge" });
+    await put("chrome_different", {
+      bookmarks: makeTree([{ id: "7", title: "Different", url: "https://work.example.com" }]),
+    });
+    const profile = { ...snapshot, schemaVersion: 2 as const, profileId: "prof_first" };
+    expect((await ingestInjectedAccount(profile, opts))?.migration.status).toBe("needs_review");
+    expect((await loadInjectedAccounts(opts)).sources).toHaveLength(5);
+    await put("chrome_p_prof_second", { schemaVersion: 2, profileId: "prof_second" });
+    expect((await loadInjectedAccounts(opts)).sources).toHaveLength(6);
+  });
+
+  test("Issue #45: removing a source before sync archives its copies without reviving them on reload", async () => {
+    const { fs } = makeMemBridgeFs();
+    const opts = { dataDir: "/remove", fs };
+    const dir = "/remove/injected";
+    const legacy = {
+      schemaVersion: 1, browser: "chrome", profileName: "Work", syncedAt: 1,
+      accountEmail: "work@example.com", accountId: "google-45",
+      bookmarks: makeTree([{ id: "7", title: "Work", url: "https://work.example.com" }]),
+    };
+    await fs.writeFile(join(dir, "chrome_old.json"), JSON.stringify(legacy));
+    await fs.writeFile(join(dir, "chrome_p_prof_45.json"),
+      JSON.stringify({ ...legacy, schemaVersion: 2, profileId: "prof_45" }));
+    await fs.writeFile(join(dir, "chrome_other.json"), JSON.stringify({ ...legacy, accountId: "other" }));
+    expect(await removeInjectedAccount("ext:chrome_p_prof_45", opts)).toBe(true);
+    expect((await loadInjectedAccounts(opts)).sources.map(s => s.id)).toEqual(["ext:chrome_other"]);
+    const backup = (await fs.readdir(join(dir, "legacy-backup")))[0]!;
+    expect(await fs.readFile(join(dir, "legacy-backup", backup), "utf8")).toBe(JSON.stringify(legacy));
   });
 
   test("T7 persistence: two same-name same-header different-body HTML files persist separately and both remain searchable after reload", async () => {

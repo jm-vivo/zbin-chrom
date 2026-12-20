@@ -596,6 +596,9 @@ async function ensureLegacyBackupCopy(
   if (!(await fsImpl.exists(backupPath))) {
     await atomicWriteFile(backupPath, rawText, fsImpl);
   }
+  if (await fsImpl.readFile(backupPath, "utf8") !== rawText) {
+    throw new Error("Legacy snapshot backup verification failed");
+  }
   return backupPath;
 }
 
@@ -645,17 +648,80 @@ async function saveMigrationState(
   await atomicWriteFile(statePath, JSON.stringify(state, null, 2), fsImpl);
 }
 
-interface LegacySnapshotOnDisk {
+type SyncSnapshot = Pick<AccountInjectPayload,
+  "browser" | "profileId" | "accountId" | "accountEmail" | "syncedAt" | "bookmarks">;
+
+// Only v1 files can be aliases. Two profiles remain independent even when
+// Chrome sync gives both of them the same Google account and bookmark tree.
+function sameGoogleAccount(a: SyncSnapshot, b: SyncSnapshot): boolean {
+  if (a.browser !== b.browser) return false;
+  const emailA = a.accountEmail?.trim().toLowerCase();
+  const emailB = b.accountEmail?.trim().toLowerCase();
+  if (emailA && emailB && emailA !== emailB) return false;
+  if (a.accountId && b.accountId) return a.accountId === b.accountId;
+  return !!emailA && emailA === emailB;
+}
+
+// Chrome updates dateLastUsed on visits and folder timestamps on insertion.
+// Require every old node, in its original folder and order, but allow additions.
+function coversTree(current: ChromeExtBookmarkNode[], legacy: ChromeExtBookmarkNode[]): boolean {
+  if (!Array.isArray(current) || !Array.isArray(legacy) || legacy.length > current.length) return false;
+  let matched = 0;
+  for (const node of current) {
+    if (matched === legacy.length) break;
+    const old = legacy[matched]!;
+    if (!node || !old || typeof node !== "object" || typeof old !== "object") return false;
+    if (node.id === old.id && node.title === old.title && node.url === old.url &&
+        node.dateAdded === old.dateAdded && coversTree(node.children ?? [], old.children ?? [])) {
+      matched++;
+    }
+  }
+  return matched === legacy.length;
+}
+
+function coversSnapshot(current: SyncSnapshot, legacy: SyncSnapshot): boolean {
+  return sameGoogleAccount(current, legacy) && coversTree(current.bookmarks, legacy.bookmarks);
+}
+
+/** Read-only reconciliation for installations that already have duplicate files. */
+function legacyAliases(
+  snapshots: Map<string, SyncSnapshot>,
+  dismissedPairs: readonly string[],
+): Map<string, string> {
+  const separate = new Set(dismissedPairs.map(pair => pair.split("::")[1]));
+  const ordered = [...snapshots].filter(([key]) => !separate.has(key)).sort(
+    ([, a], [, b]) => Number(!!b.profileId) - Number(!!a.profileId) || b.syncedAt - a.syncedAt,
+  );
+  const keepers = new Map<string, SyncSnapshot>();
+  const aliases = new Map<string, string>();
+  for (const [key, snapshot] of ordered) {
+    // An email-only file must never bridge two conflicting Google IDs.
+    if (!snapshot.accountId) {
+      if (!snapshot.accountEmail) continue;
+      const ids = ordered.filter(([, s]) => s.accountId && sameGoogleAccount(snapshot, s))
+        .map(([, s]) => s.accountId);
+      if (new Set(ids).size > 1) continue;
+    }
+    if (!snapshot.profileId) {
+      for (const [other, item] of keepers) {
+        if (coversSnapshot(item, snapshot)) {
+          aliases.set(key, other);
+          break;
+        }
+      }
+    }
+    if (!aliases.has(key)) keepers.set(key, snapshot);
+  }
+  return aliases;
+}
+
+interface LegacySnapshotOnDisk extends SyncSnapshot {
   storageKey: string;
   sourceId: string;
   filePath: string;
   rawText: string;
-  browser: BrowserKind;
   profileName: string;
-  accountEmail?: string;
-  accountId?: string;
   bookmarkCount: number;
-  syncedAt: number;
 }
 
 async function scanLegacySnapshots(
@@ -676,7 +742,7 @@ async function scanLegacySnapshots(
   const out: LegacySnapshotOnDisk[] = [];
   for (const file of entries) {
     const storageKey = file.slice(0, -".json".length);
-    if (!storageKey || storageKey === excludeKey) continue;
+    if (!storageKey || storageKey === excludeKey || storageKey.startsWith("x_")) continue;
     const filePath = join(injectedDir, file);
     try {
       const stats = await fsImpl.stat(filePath);
@@ -694,6 +760,7 @@ async function scanLegacySnapshots(
         profileName: parsed.profileName,
         accountEmail: parsed.accountEmail,
         accountId: parsed.accountId,
+        bookmarks: parsed.bookmarks,
         bookmarkCount: countExtensionTreeUrls(parsed.bookmarks),
         syncedAt: parsed.syncedAt,
       });
@@ -902,10 +969,31 @@ export async function readInjectedSignature(
   }
 }
 
-/**
- * Deletes a persisted injected account file matching `sourceId` (e.g. `ext:chrome_p_deadbeef`)
- * and removes stale migration review entries referencing it.
- */
+/** Removing a visible account before its next sync must not resurrect its v1 copies. */
+async function archiveAliasesOnRemoval(dir: string, key: string, fsImpl: BridgeFsLike): Promise<void> {
+  const snapshots = new Map<string, SyncSnapshot>();
+  for (const file of (await fsImpl.readdir(dir)).sort()) {
+    if (!file.endsWith(".json") || file.startsWith(".tmp_") || file.startsWith("x_")) continue;
+    const text = await fsImpl.readFile(join(dir, file), "utf8");
+    try {
+      snapshots.set(file.slice(0, -5), parseInjectedPayload(text));
+    } catch {
+      // As on load, unreadable files are never treated as aliases.
+    }
+  }
+  const state = await loadMigrationState(dir, fsImpl);
+  for (const [alias, owner] of legacyAliases(snapshots, state.dismissedPairs)) {
+    if (owner !== key) continue;
+    const path = join(dir, alias + ".json");
+    const text = await fsImpl.readFile(path, "utf8");
+    const current = parseInjectedPayload(text);
+    if (current.profileId || !coversSnapshot(snapshots.get(key)!, current)) continue;
+    await ensureLegacyBackupCopy(dir, alias, text, fsImpl);
+    if (await fsImpl.readFile(path, "utf8") === text) await fsImpl.unlink(path);
+  }
+}
+
+/** Deletes a persisted injected account and removes stale reviews referencing it. */
 export async function removeInjectedAccount(
   sourceId: string,
   dataDirOrOpts?: string | null | BridgeStorageOptions,
@@ -919,7 +1007,9 @@ export async function removeInjectedAccount(
   try {
     const filePath = join(dir, `${key}.json`);
     if (await fsImpl.exists(filePath)) {
-      if (key.startsWith("x_") && await fsImpl.exists(filePath + ".delta")) {
+      if (!key.startsWith("x_")) {
+        await archiveAliasesOnRemoval(dir, key, fsImpl);
+      } else if (await fsImpl.exists(filePath + ".delta")) {
         await fsImpl.unlink(filePath + ".delta");
       }
       await fsImpl.unlink(filePath);
@@ -1390,11 +1480,12 @@ export async function ingestInjectedAccount(
   // Check if target profile snapshot already exists so we preserve migratedFrom history
   const targetExistedBefore = await fsImpl.exists(targetPath);
   const priorMigratedFrom = new Set<string>(normalizedPayload.migratedFrom ?? []);
+  let previous: AccountInjectPayload | undefined;
   if (targetExistedBefore) {
     try {
       const existingText = await fsImpl.readFile(targetPath, "utf8");
-      const existingPayload = parseInjectedPayload(existingText);
-      for (const oldId of existingPayload.migratedFrom ?? []) {
+      previous = parseInjectedPayload(existingText);
+      for (const oldId of previous.migratedFrom ?? []) {
         priorMigratedFrom.add(oldId);
       }
     } catch {
@@ -1419,33 +1510,40 @@ export async function ingestInjectedAccount(
     targetExistedBefore,
   );
 
-  if (match.action === "auto_migrate" && match.candidates.length === 1) {
-    const legacy = match.candidates[0]!;
-    // 1. Preserve untouched backup copy BEFORE replacing legacy snapshot
-    const backupPath = await ensureLegacyBackupCopy(
-      dir,
-      legacy.storageKey,
-      legacy.rawText,
-      fsImpl,
-    );
-    priorMigratedFrom.add(legacy.sourceId);
+  // The first sync after upgrade may already contain edits. A copy of the
+  // previous profile tree is just as conclusive as a copy of the incoming one.
+  const previousProfile = previous && previous.profileId === identity.profileId &&
+    sameGoogleAccount(previous, normalizedPayload) ? previous : undefined;
+  const allCopies = match.action === "needs_review" &&
+    new Set(match.candidates.map(c => c.accountId).filter(Boolean)).size <= 1 &&
+    match.candidates.every(c => coversSnapshot(normalizedPayload, c) ||
+      (previousProfile && sameGoogleAccount(normalizedPayload, c) && coversSnapshot(previousProfile, c)));
+  if (match.action === "auto_migrate" || allCopies) {
+    const backupPaths: string[] = [];
+    const migratedKeys = new Set<string>();
+    for (const legacy of match.candidates) {
+      backupPaths.push(await ensureLegacyBackupCopy(dir, legacy.storageKey, legacy.rawText, fsImpl));
+      priorMigratedFrom.add(legacy.sourceId);
+      migratedKeys.add(legacy.storageKey);
+    }
 
     const finalPayload: AccountInjectPayload = {
       ...normalizedPayload,
       migratedFrom: Array.from(priorMigratedFrom),
     };
-    // 2. Write new persistent-profile snapshot atomically
     await atomicWriteFile(targetPath, JSON.stringify(finalPayload), fsImpl);
-    // 3. Remove superseded legacy file only after backup + target succeeded
-    try {
-      if (await fsImpl.exists(legacy.filePath)) {
-        await fsImpl.unlink(legacy.filePath);
+    // Remove superseded files only after every backup and the target succeeded.
+    for (const legacy of match.candidates) {
+      try {
+        if (await fsImpl.readFile(legacy.filePath, "utf8") === legacy.rawText) {
+          await fsImpl.unlink(legacy.filePath);
+        }
+      } catch {
+        // Keep running even if unlink fails; backup & target are intact
       }
-    } catch {
-      // Keep running even if unlink fails; backup & target are intact
     }
 
-    // 4. Clean any pending review referencing the migrated legacy snapshot or this target
+    // Clean reviews referencing any migrated file or this target.
     const nextPending: LegacyMigrationReview[] = [];
     let stateChanged = false;
     for (const review of state.pending) {
@@ -1454,7 +1552,7 @@ export async function ingestInjectedAccount(
         continue;
       }
       const filtered = review.candidates.filter(
-        (c) => c.storageKey !== legacy.storageKey,
+        (c) => !migratedKeys.has(c.storageKey),
       );
       if (filtered.length !== review.candidates.length) {
         stateChanged = true;
@@ -1475,7 +1573,7 @@ export async function ingestInjectedAccount(
       migration: {
         status: "migrated",
         migratedFrom: Array.from(priorMigratedFrom),
-        backupPaths: [backupPath],
+        backupPaths,
       },
     };
   }
@@ -1756,10 +1854,9 @@ export async function loadInjectedAccounts(
     return { sources: [], rawBookmarks: [], signature: "", pendingMigrations: [] };
   }
 
-  const sources: Source[] = [];
-  const rawBookmarks: RawBookmark[] = [];
+  const snapshots = new Map<string, SyncSnapshot>();
+  const loaded = new Map<string, ReturnType<typeof buildInjectedSource>>();
   const sigParts: string[] = [];
-  const loadedKeys = new Set<string>();
 
   for (const file of files) {
     const fullPath = join(dir, file);
@@ -1770,8 +1867,14 @@ export async function loadInjectedAccounts(
       const text = await fsImpl.readFile(fullPath, "utf8");
       const isX = file.startsWith("x_");
       const fileKey = file.slice(0, -".json".length);
-      let built = isX ? buildXSource(text) : buildInjectedSource(parseInjectedPayload(text), { storageKey: fileKey });
-      if (isX && await fsImpl.exists(fullPath + ".delta")) {
+      if (!isX) {
+        const payload = parseInjectedPayload(text);
+        loaded.set(fileKey, buildInjectedSource(payload, { storageKey: fileKey }));
+        snapshots.set(fileKey, payload);
+        continue;
+      }
+      const built = buildXSource(text);
+      if (await fsImpl.exists(fullPath + ".delta")) {
         const delta = await fsImpl.stat(fullPath + ".delta");
         sigParts.push(`${file}.delta:${Math.floor(delta.mtimeMs)}:${delta.size}`);
         const lines = (await fsImpl.readFile(fullPath + ".delta", "utf8")).split("\n");
@@ -1785,11 +1888,7 @@ export async function loadInjectedAccounts(
         }
         built.bookmarks = [...entries.values()];
       }
-      if (isX && built.source.id !== `ext:${fileKey}`) continue;
-      loadedKeys.add(built.source.id.slice("ext:".length));
-      loadedKeys.add(fileKey);
-      sources.push(built.source);
-      for (const bookmark of built.bookmarks) rawBookmarks.push(bookmark);
+      if (built.source.id === `ext:${fileKey}`) loaded.set(fileKey, built);
     } catch {
       // Skip corrupted files cleanly
     }
@@ -1808,6 +1907,21 @@ export async function loadInjectedAccounts(
   }
 
   const migrationState = await loadMigrationState(dir, fsImpl);
+  const aliases = legacyAliases(snapshots, migrationState.dismissedPairs);
+  for (const [alias, key] of aliases) {
+    const source = loaded.get(key)!.source;
+    source.migratedFrom = [...new Set([...(source.migratedFrom ?? []), `ext:${alias}`])];
+    loaded.delete(alias);
+  }
+  const sources: Source[] = [];
+  const rawBookmarks: RawBookmark[] = [];
+  const loadedKeys = new Set<string>();
+  for (const [key, built] of loaded) {
+    loadedKeys.add(key);
+    loadedKeys.add(built.source.id.slice("ext:".length));
+    sources.push(built.source);
+    for (const bookmark of built.bookmarks) rawBookmarks.push(bookmark);
+  }
   const pendingMigrations = pruneMigrationReviews(migrationState, loadedKeys);
 
   return {
@@ -2032,6 +2146,9 @@ def ensure_legacy_backup(legacy_key, raw_text):
     backup_path = os.path.join(LEGACY_BACKUP_DIR, f"{legacy_key}_{h}.json")
     if not os.path.exists(backup_path):
         atomic_write_text(backup_path, raw_text)
+    with open(backup_path, "r", encoding="utf-8") as f:
+        if f.read() != raw_text:
+            raise OSError("Legacy snapshot backup verification failed")
     return backup_path
 
 def load_migration_state():
@@ -2067,7 +2184,7 @@ def scan_legacy_snapshots(target_browser, exclude_key):
     except Exception:
         return items
     for fn in names:
-        if not fn.endswith(".json") or fn.startswith(".tmp_"):
+        if not fn.endswith(".json") or fn.startswith((".tmp_", "x_")):
             continue
         storage_key = fn[:-5]
         if not storage_key or storage_key == exclude_key:
@@ -2099,6 +2216,7 @@ def scan_legacy_snapshots(target_browser, exclude_key):
                 "profileName": pname,
                 "accountEmail": email or None,
                 "accountId": acc_id or None,
+                "bookmarks": d["bookmarks"],
                 "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 "syncedAt": synced_at,
             })
@@ -2156,9 +2274,61 @@ def classify_legacy_matches(profile_name, account_email, account_id, legacy_list
 
     return ("none", None, [])
 
+def same_google_account(a, b):
+    if a.get("browser") != b.get("browser"):
+        return False
+    email_a = str(a.get("accountEmail") or "").strip().lower()
+    email_b = str(b.get("accountEmail") or "").strip().lower()
+    if email_a and email_b and email_a != email_b:
+        return False
+    if a.get("accountId") and b.get("accountId"):
+        return a["accountId"] == b["accountId"]
+    return bool(email_a) and email_a == email_b
+
+def covers_tree(current, legacy):
+    if not isinstance(current, list) or not isinstance(legacy, list) or len(legacy) > len(current):
+        return False
+    matched = 0
+    for node in current:
+        if matched == len(legacy):
+            break
+        old = legacy[matched]
+        if not isinstance(node, dict) or not isinstance(old, dict):
+            return False
+        if (all(node.get(k) == old.get(k) for k in ("id", "title", "url", "dateAdded"))
+            and covers_tree(node.get("children") or [], old.get("children") or [])):
+            matched += 1
+    return matched == len(legacy)
+
+def covers_snapshot(current, legacy):
+    return same_google_account(current, legacy) and covers_tree(current.get("bookmarks"), legacy["bookmarks"])
+
+def legacy_aliases(snapshots, dismissed):
+    separate = {pair.split("::")[1] for pair in dismissed}
+    ordered = sorted(((k, v) for k, v in snapshots.items() if k not in separate),
+                     key=lambda pair: (not pair[1]["profileId"], -pair[1]["syncedAt"]))
+    keepers = {}
+    aliases = {}
+    for key, snapshot in ordered:
+        if not snapshot["accountId"]:
+            if not snapshot["accountEmail"]:
+                continue
+            ids = {s["accountId"] for _, s in ordered if s["accountId"] and same_google_account(snapshot, s)}
+            if len(ids) > 1:
+                continue
+        if not snapshot["profileId"]:
+            for other, item in keepers.items():
+                if covers_snapshot(item, snapshot):
+                    aliases[key] = other
+                    break
+        if key not in aliases:
+            keepers[key] = snapshot
+    return aliases
+
 def list_accounts_and_migrations(include_x=False):
     x_accounts = []
     items = []
+    snapshots = {}
     existing_keys = set()
     try:
         for fn in sorted(os.listdir(INJECTED_DIR)):
@@ -2178,7 +2348,7 @@ def list_accounts_and_migrations(include_x=False):
                     continue
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
-                if not isinstance(d, dict):
+                if not isinstance(d, dict) or not isinstance(d.get("bookmarks"), list):
                     continue
                 ident = resolve_identity(
                     d.get("browser"),
@@ -2201,9 +2371,10 @@ def list_accounts_and_migrations(include_x=False):
                     "profileName": d.get("profileName", ""),
                     "accountEmail": d.get("accountEmail") or "",
                     "migratedFrom": d.get("migratedFrom") if isinstance(d.get("migratedFrom"), list) else [],
-                    "syncedAt": d.get("syncedAt", 0),
+                    "syncedAt": int(d.get("syncedAt") or 0),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
+                snapshots[storage_key] = dict(items[-1], bookmarks=d["bookmarks"])
             except Exception:
                 pass
     except Exception:
@@ -2211,6 +2382,13 @@ def list_accounts_and_migrations(include_x=False):
 
     state = load_migration_state()
     dismissed = set(state.get("dismissedPairs", []))
+    aliases = legacy_aliases(snapshots, dismissed)
+    for alias, key in aliases.items():
+        migrated = snapshots[key]["migratedFrom"]
+        if "ext:" + alias not in migrated:
+            migrated.append("ext:" + alias)
+    existing_keys.difference_update(aliases)
+    items = [item for item in items if item["storageKey"] not in aliases]
     pending = []
     for rev in state.get("pending", []):
         tkey = rev.get("targetStorageKey")
@@ -2269,6 +2447,7 @@ def ingest_payload(data):
         return ident, payload, {"status": "none"}
 
     target_existed_before = os.path.exists(target_path)
+    existing_data = None
     if target_existed_before:
         try:
             with open(target_path, "r", encoding="utf-8") as f:
@@ -2289,18 +2468,32 @@ def ingest_payload(data):
         profile, email, acc_id, legacy_active, target_existed_before
     )
 
-    if action == "auto_migrate" and len(matched) == 1:
-        legacy = matched[0]
-        backup_path = ensure_legacy_backup(legacy["storageKey"], legacy["rawText"])
-        if legacy["sourceId"] not in prior_migrated:
-            prior_migrated.append(legacy["sourceId"])
+    incoming = make_payload(prior_migrated)
+    same_profile = (isinstance(existing_data, dict) and existing_data.get("profileId") == profile_id
+                    and same_google_account(existing_data, incoming))
+    all_copies = (action == "needs_review"
+                  and len({c["accountId"] for c in matched if c["accountId"]}) <= 1
+                  and all(covers_snapshot(incoming, c) or
+                          (same_profile and same_google_account(incoming, c) and covers_snapshot(existing_data, c))
+                          for c in matched))
+    if action == "auto_migrate" or all_copies:
+        backup_paths = []
+        migrated_keys = set()
+        for legacy in matched:
+            backup_paths.append(ensure_legacy_backup(legacy["storageKey"], legacy["rawText"]))
+            if legacy["sourceId"] not in prior_migrated:
+                prior_migrated.append(legacy["sourceId"])
+            migrated_keys.add(legacy["storageKey"])
         payload = make_payload(prior_migrated)
         atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
-        try:
-            if os.path.exists(legacy["filePath"]):
-                os.unlink(legacy["filePath"])
-        except Exception:
-            pass
+        for legacy in matched:
+            try:
+                with open(legacy["filePath"], "r", encoding="utf-8") as f:
+                    unchanged = f.read() == legacy["rawText"]
+                if unchanged:
+                    os.unlink(legacy["filePath"])
+            except OSError:
+                pass
 
         next_pending = []
         changed = False
@@ -2308,7 +2501,7 @@ def ingest_payload(data):
             if rev.get("targetStorageKey") == target_key:
                 changed = True
                 continue
-            rem = [c for c in (rev.get("candidates") or []) if c.get("storageKey") != legacy["storageKey"]]
+            rem = [c for c in (rev.get("candidates") or []) if c.get("storageKey") not in migrated_keys]
             if len(rem) != len(rev.get("candidates") or []):
                 changed = True
             if rem:
@@ -2321,7 +2514,7 @@ def ingest_payload(data):
         return ident, payload, {
             "status": "migrated",
             "migratedFrom": prior_migrated,
-            "backupPaths": [backup_path],
+            "backupPaths": backup_paths,
         }
 
     if action == "needs_review" and matched:
@@ -2538,9 +2731,13 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {"ok": False, "error": "missing_profile_id"})
             return
 
-        with STORAGE_LOCK:
-            ident, payload, migration = ingest_payload(data)
-            accs, pending = list_accounts_and_migrations()
+        try:
+            with STORAGE_LOCK:
+                ident, payload, migration = ingest_payload(data)
+                accs, pending = list_accounts_and_migrations()
+        except OSError:
+            self._send_json(500, {"ok": False, "error": "snapshot_write_failed"})
+            return
 
         cnt = count_urls(payload["bookmarks"])
         self._send_json(200, {

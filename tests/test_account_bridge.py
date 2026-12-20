@@ -306,6 +306,69 @@ class AccountBridgeParityAndHttpTest(unittest.TestCase):
         self.assertEqual(health["accountsCount"], 3)  # upgraded email + new unnamed + preserved legacy unnamed
         self.assertEqual(health["pendingMigrationsCount"], 1)
 
+    def test_http_duplicate_google_snapshots_and_first_changed_sync(self):
+        account = {
+            "schemaVersion": 1, "browser": "chrome", "profileName": "Work",
+            "accountEmail": "Work@Example.com", "accountId": "gaia-work", "syncedAt": 100,
+            "bookmarks": make_tree([{"id": "7", "title": "Work", "url": "https://work.dev"}]),
+        }
+        originals = [json.dumps(account), json.dumps(dict(account, accountEmail=" work@example.com ", syncedAt=200))]
+        for name, raw in zip(["chrome_email", "chrome_aid"], originals):
+            (self.injected_dir / (name + ".json")).write_text(raw, "utf-8")
+        base_url, _ = self.start_bridge_server()
+        _, health = http_json(base_url + "/health")
+        self.assertEqual([a["storageKey"] for a in health["accounts"]], ["chrome_aid"])
+        self.assertNotIn("bookmarks", health["accounts"][0])
+
+        profile = dict(account, schemaVersion=2, profileId="prof_issue45", syncedAt=300)
+        children = profile["bookmarks"][0]["children"][0]["children"]
+        children[0]["dateLastUsed"] = 42
+        children.insert(0, {"id": "9", "title": "Extra", "url": "https://extra.dev"})
+        key = "chrome_p_prof_issue45"
+        (self.injected_dir / (key + ".json")).write_text(json.dumps(profile), "utf-8")
+        state = self.injected_dir / "migrations" / "state.json"
+        state.parent.mkdir(exist_ok=True)
+        state.write_text(json.dumps({"pending": [{
+            "id": "mig:" + key, "targetStorageKey": key, "reason": "multiple_account_id",
+            "candidates": [{"storageKey": "chrome_email"}, {"storageKey": "chrome_aid"}],
+        }]}), "utf-8")
+        _, accounts = http_json(base_url + "/api/accounts")
+        self.assertEqual([a["storageKey"] for a in accounts["accounts"]], [key])
+        self.assertEqual(accounts["accounts"][0]["bookmarkCount"], 2)
+        self.assertEqual(accounts["pendingMigrationsCount"], 0)
+
+        profile.update(syncedAt=400, bookmarks=make_tree([{"id": "8", "title": "New", "url": "https://new.dev"}]))
+        _, result = http_json(base_url + "/api/v2/inject", profile)
+        self.assertEqual(result["accountsCount"], 1)
+        self.assertEqual(result["migration"]["status"], "migrated")
+        self.assertCountEqual(result["migration"]["migratedFrom"], ["ext:chrome_email", "ext:chrome_aid"])
+        self.assertCountEqual([Path(p).read_text("utf-8") for p in result["migration"]["backupPaths"]], originals)
+        self.assertEqual(json.loads(state.read_text("utf-8"))["pending"], [])
+        _, again = http_json(base_url + "/api/v2/inject", profile)
+        self.assertEqual(again["migration"]["status"], "none")
+        self.assertEqual(again["accountsCount"], 1)
+        self.assertEqual([p.stem for p in self.injected_dir.glob("*.json")], [key])
+        self.assertEqual(json.loads((self.injected_dir / (key + ".json")).read_text("utf-8"))["bookmarks"],
+                         profile["bookmarks"])
+
+    def test_http_same_email_with_conflicting_ids_or_different_bookmarks_keeps_review(self):
+        base_url, _ = self.start_bridge_server()
+        data = {
+            "schemaVersion": 1, "browser": "chrome", "profileName": "Work",
+            "accountEmail": "work@example.com", "accountId": "gaia-one",
+            "bookmarks": make_tree([{"id": "7", "title": "Work", "url": "https://work.dev"}]),
+        }
+        for name, snapshot in [
+            ("chrome_conflict", dict(data, accountId="gaia-two")),
+            ("chrome_unknown", dict(data, accountId="")),
+            ("chrome_unique", dict(data, bookmarks=make_tree([{"id": "7", "title": "Other", "url": "https://work.dev"}]))),
+        ]:
+            (self.injected_dir / (name + ".json")).write_text(json.dumps(snapshot), "utf-8")
+        _, result = http_json(base_url + "/api/v2/inject", dict(data, schemaVersion=2, profileId="prof_issue45"))
+        self.assertEqual(result["migration"]["status"], "needs_review")
+        self.assertEqual(result["accountsCount"], 4)
+        self.assertEqual(result["pendingMigrationsCount"], 1)
+
     def test_extension_background_js_end_to_end_in_node_against_live_bridge(self):
         node = shutil.which("node")
         if not node:
