@@ -183,6 +183,7 @@ function AppRoot() {
       <Window
         id="quick"
         kind="panel"
+        activate
         title={t("actions.quickSearch")}
         level="floating"
         closeOnBlur={launchDialog()?.surface !== "quick"}

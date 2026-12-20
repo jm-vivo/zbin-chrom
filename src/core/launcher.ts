@@ -78,6 +78,21 @@ export function canTargetProfile(
   return launchCapability(source, platform) === "profile";
 }
 
+/** The system URL opener is granted web links only for bookmarks (nsh.json). */
+export function canOpenInDefaultBrowser(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+function browserCommand(source: LaunchSource, url: string): LaunchSpec {
+  const appName = getBrowserAppName(source.browser, source.channel);
+  // Pass local page routes as URLs to Chromium. A document-open event can
+  // reduce a file URL to its filesystem path and lose the query or fragment.
+  if (/^file:\/\/.*[?#]/i.test(url)) {
+    return { command: "open", args: ["-na", appName, "--args", url] };
+  }
+  return { command: "open", args: ["-a", appName, url] };
+}
+
 /**
  * Builds the OS command to open `url` for `source` when supported on `platform`.
  * On macOS:
@@ -95,20 +110,14 @@ export function launchCommand(
   const os = normalizePlatform(platform);
   if (os !== "macos") return null;
 
-  const appName = getBrowserAppName(source.browser, source.channel);
   const profileDir = resolveProfileDirectory(source);
-  if (!profileDir) {
-    return {
-      command: "open",
-      args: ["-a", appName, url],
-    };
-  }
+  if (!profileDir) return browserCommand(source, url);
 
   return {
     command: "open",
     args: [
       "-na",
-      appName,
+      getBrowserAppName(source.browser, source.channel),
       "--args",
       `--profile-directory=${profileDir}`,
       url,
@@ -147,9 +156,8 @@ export function planLaunch(
 
 export interface OpenInSourceOptions {
   /**
-   * Explicit launch mode. Pass `"default"` only when the user explicitly chooses
-   * the system default browser (or when no source is targeted). Targeted launches
-   * NEVER silently fall back to `openUrl` on failure or unsupported platforms.
+   * Use "default" for a system-default launch plan or an explicit menu choice.
+   * A failed profile/browser command must never silently launch a second browser.
    */
   mode?: LaunchMode;
   platform?: string;
@@ -236,10 +244,7 @@ export async function openInSource(
 
   const spec: LaunchSpec | null =
     requestedMode === "browser"
-      ? {
-          command: "open",
-          args: ["-a", getBrowserAppName(source.browser, source.channel), url],
-        }
+      ? browserCommand(source, url)
       : launchCommand(source, url, platform);
 
   if (!spec) {

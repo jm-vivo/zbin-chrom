@@ -1,9 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { t } from "nsh/i18n";
+import { canOpenInDefaultBrowser } from "../core/launcher";
 import {
-  confirmLaunchInBrowser,
-  confirmLaunchInDefault,
-  confirmLaunchInProfile,
   copyLaunchDialogUrl,
   dismissLaunchDialog,
   formatDistinctSourceLabel,
@@ -18,28 +16,9 @@ import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
 
-function dialogTitle(dlg: LaunchDialogState): string {
-  if (dlg.kind === "failed") return t("launch.failedTitle");
-  if (dlg.capability === "browser") return t("launch.confirmBrowserTitle");
-  return t("launch.confirmUnsupportedTitle");
-}
-
 function dialogBody(dlg: LaunchDialogState): string {
   const source = dlg.sourceLabel ?? dlg.browserLabel ?? "";
   const browser = dlg.browserLabel ?? source;
-
-  if (dlg.kind === "confirm") {
-    if (dlg.capability === "browser") {
-      if (dlg.origin === "extension") {
-        return t("launch.confirmExtensionBody", { source, browser });
-      }
-      if (dlg.origin === "imported") {
-        return t("launch.confirmImportedBody", { source, browser });
-      }
-      return t("launch.confirmBrowserGenericBody", { source, browser });
-    }
-    return t("launch.confirmUnsupportedBody", { source });
-  }
 
   if (dlg.reason === "unsupported_platform") {
     return t("launch.failedUnsupportedBody");
@@ -68,8 +47,7 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
         const source = () =>
           dlg().sourceId ? sourceById(dlg().sourceId!) : undefined;
         const alternatives = () =>
-          dlg().kind === "confirm" ? reliableLocalSources(source()) : [];
-        const isFailed = () => dlg().kind === "failed";
+          reliableLocalSources(source()).filter((src) => src.id !== dlg().sourceId);
 
         return (
           <View
@@ -79,41 +57,27 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
             <View
               testID="launch-dialog-backdrop"
               role="button"
-              accessibilityLabel={t("launch.cancel")}
+              accessibilityLabel={t("launch.close")}
               onPress={() => dismissLaunchDialog()}
               class="absolute inset-0 bg-foreground/25"
             />
             <View
               testID="launch-dialog"
               role="alertdialog"
-              accessibilityLabel={dialogTitle(dlg())}
+              accessibilityLabel={t("launch.failedTitle")}
               class="relative max-h-full w-full max-w-md overflow-hidden rounded-2xl border border-border bg-popover shadow-lg"
             >
-              <View
-                class="h-1 w-full"
-                classList={{
-                  "bg-warning": !isFailed(),
-                  "bg-destructive": isFailed(),
-                }}
-              />
+              <View class="h-1 w-full bg-destructive" />
 
               {/* Header */}
               <View class="flex-row items-center justify-between gap-2 border-b border-border px-4 py-3">
                 <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                  <Text
-                    class="text-sm font-bold"
-                    classList={{
-                      "text-warning": !isFailed(),
-                      "text-destructive": isFailed(),
-                    }}
-                  >
-                    {isFailed() ? "✕" : "⚠"}
-                  </Text>
+                  <Text class="text-sm font-bold text-destructive">✕</Text>
                   <Text
                     testID="launch-dialog-title"
                     class="min-w-0 flex-1 line-clamp-1 text-sm font-semibold text-popover-foreground"
                   >
-                    {dialogTitle(dlg())}
+                    {t("launch.failedTitle")}
                   </Text>
                 </View>
                 <View
@@ -173,7 +137,7 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
                   {dialogBody(dlg())}
                 </Text>
 
-                <If when={isFailed() ? dlg().error : undefined}>
+                <If when={dlg().error}>
                   {(err) => (
                     <View
                       testID="launch-error-detail"
@@ -202,7 +166,7 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
                             role="button"
                             disabled={dlg().busy}
                             onPress={() => {
-                              void confirmLaunchInProfile(alt().id);
+                              void retryFailedLaunch({ mode: "profile", sourceId: alt().id });
                             }}
                             class="flex-row items-center justify-between gap-2 rounded-lg border border-border bg-mist px-2.5 py-2 hover:border-primary/40 hover:bg-accent"
                           >
@@ -241,7 +205,7 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
                   testID="launch-cancel-btn"
                   size="sm"
                   variant="ghost"
-                  label={isFailed() ? t("launch.close") : t("launch.cancel")}
+                  label={t("launch.close")}
                   onPress={() => dismissLaunchDialog()}
                 />
                 <Button
@@ -253,44 +217,24 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
                     void copyLaunchDialogUrl();
                   }}
                 />
-                <If when={!isFailed() && dlg().capability === "browser"}>
-                  <Button
-                    testID="launch-browser-only-btn"
-                    size="sm"
-                    variant="primary"
-                    disabled={dlg().busy}
-                    label={t("launch.openBrowserOnly", {
-                      browser: dlg().browserLabel ?? "",
-                    })}
-                    onPress={() => {
-                      void confirmLaunchInBrowser();
-                    }}
-                  />
-                </If>
-                <If when={!isFailed() && dlg().capability === "default"}>
+                <If when={dlg().attemptedMode !== "default" && canOpenInDefaultBrowser(dlg().url)}>
                   <Button
                     testID="launch-default-browser-btn"
                     size="sm"
-                    variant="primary"
+                    variant="secondary"
                     disabled={dlg().busy}
                     label={t("launch.openDefaultBrowser")}
-                    onPress={() => {
-                      void confirmLaunchInDefault();
-                    }}
+                    onPress={() => void retryFailedLaunch({ mode: "default" })}
                   />
                 </If>
-                <If when={isFailed()}>
-                  <Button
-                    testID="launch-retry-btn"
-                    size="sm"
-                    variant="primary"
-                    disabled={dlg().busy}
-                    label={dlg().busy ? t("launch.retrying") : t("launch.retry")}
-                    onPress={() => {
-                      void retryFailedLaunch();
-                    }}
-                  />
-                </If>
+                <Button
+                  testID="launch-retry-btn"
+                  size="sm"
+                  variant="primary"
+                  disabled={dlg().busy}
+                  label={dlg().busy ? t("launch.retrying") : t("launch.retry")}
+                  onPress={() => void retryFailedLaunch()}
+                />
               </View>
             </View>
           </View>

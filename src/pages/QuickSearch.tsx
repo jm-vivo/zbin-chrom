@@ -9,7 +9,7 @@ import { extractUrlFragment, type ResolvedOccurrence } from "../core/library";
 import type { LibraryItem, Occurrence } from "../core/types";
 import {
   copyLink,
-  formatSourceLabel, formatDistinctSourceLabel, itemSourceIds, launchDialog, recentOpenedIds,
+  formatSourceLabel, formatDistinctSourceLabel, formatLaunchTarget, itemSourceIds, launchDialog, recentOpenedIds,
   openItem,
   quickOpen,
   quickQuery,
@@ -145,7 +145,18 @@ export function QuickSearch() {
 
   const activeSourceIds = computed<string[]>(() => {
     const item = activeItem();
-    return item ? sourcesFor(item) : [];
+    if (!item) return [];
+    const ids = sourcesFor(item);
+    if (ids.length < 2 || item.occurrences.some((o) => o.url !== item.url)) return ids;
+
+    // Multiple synced copies need no switcher if both the URL and the
+    // actual browser destination are identical. Keep distinct profiles.
+    const targets = new Set(ids.map((id) => {
+      const plan = planLaunch(sourceById(id), item.url);
+      if (plan.capability === "profile") return `profile:${id}`;
+      return plan.capability === "browser" ? plan.appName : "default";
+    }));
+    return targets.size === 1 ? ids.slice(0, 1) : ids;
   });
 
   const cycleActiveSource = () => {
@@ -174,40 +185,20 @@ export function QuickSearch() {
   const activeTargetSummary = computed(() => {
     const item = activeItem();
     if (!item) return null;
-    const sid = targetSourceIdFor(item);
+    const highlighted = entryById(highlightedId() ?? "");
+    const sid = highlighted?.kind === "variant" ? highlighted.occurrence.sourceId : targetSourceIdFor(item);
     const src = sid ? sourceById(sid) : undefined;
     const plan = planLaunch(src, item.url);
-    if (!src || !sid) {
-      return {
-        warning: false,
-        text: t("quick.enterOpensDefault"),
-        source: undefined,
-      };
-    }
-    const label = formatDistinctSourceLabel(sid);
-    if (plan.capability === "profile") {
-      return {
-        warning: false,
-        text: t("quick.enterOpensProfile", {
-          target: label,
-          profile: plan.profileDir ?? src.profileDir,
-        }),
-        source: src,
-      };
-    }
-    if (plan.capability === "browser") {
-      return {
-        warning: true,
-        text: t("quick.enterConfirmBrowser", {
-          source: label,
-          browser: plan.browserLabel ?? label,
-        }),
-        source: src,
-      };
+    if (!src || plan.capability === "default") {
+      return { text: t("quick.enterOpensDefault"), source: undefined };
     }
     return {
-      warning: true,
-      text: t("quick.enterConfirmUnsupported", { source: label }),
+      text: plan.capability === "profile"
+        ? t("quick.enterOpensProfile", {
+            target: formatDistinctSourceLabel(src.id),
+            profile: plan.profileDir ?? src.profileDir,
+          })
+        : t("quick.enterOpensBrowser", { browser: formatLaunchTarget(src.id) }),
       source: src,
     };
   });
@@ -341,7 +332,7 @@ export function QuickSearch() {
                             <Badge
                               variant="popover"
                               browser={sourceById(sid())?.browser}
-                              label={planLaunch(sourceById(sid()), entry().item.url).capability === "browser" ? t("quick.browserOnlyTarget", {browser: planLaunch(sourceById(sid()), entry().item.url).browserLabel ?? formatSourceLabel(sid())}) : formatDistinctSourceLabel(sid())}
+                              label={formatLaunchTarget(sid())}
                             />
                           )}
                         </If>
@@ -419,11 +410,7 @@ export function QuickSearch() {
                       </If>
                       <Text
                         testID="quick-target-summary"
-                        class="min-w-0 flex-1 line-clamp-1 text-xs font-medium"
-                        classList={{
-                          "text-warning": summary().warning,
-                          "text-popover-foreground/85": !summary().warning,
-                        }}
+                        class="min-w-0 flex-1 line-clamp-1 text-xs font-medium text-popover-foreground/85"
                       >
                         {summary().text}
                       </Text>
@@ -467,7 +454,7 @@ export function QuickSearch() {
                                   {formatDistinctSourceLabel(sid())}
                                 </Text>
                                 <If when={cap() !== "profile"}>
-                                  <Text class="text-xs text-warning">
+                                  <Text class="text-xs text-muted-foreground">
                                     ·{" "}
                                     {cap() === "browser"
                                       ? t("launch.badgeBrowserOnly")

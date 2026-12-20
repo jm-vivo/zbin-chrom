@@ -1,8 +1,7 @@
 import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } from "nsh";
 import { Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
-import { launchCapability, planLaunch } from "../core/launcher";
-import { getBrowserMeta } from "../core/browsers";
+import { canOpenInDefaultBrowser, launchCapability, planLaunch } from "../core/launcher";
 import {
   compareOccurrences,
   extractUrlFragment,
@@ -14,6 +13,7 @@ import {
   addTag,
   copyLink,
   formatDistinctSourceLabel,
+  formatLaunchTarget,
   hideItem,
   openItem,
   removeTag,
@@ -58,50 +58,23 @@ function OpenActions(props: { item: LibraryItem }) {
     const id = resolved().sourceId;
     return id ? sourceById(id) : undefined;
   });
-  const plan = computed(() => planLaunch(target(), props.item.url));
+  const plan = computed(() => planLaunch(target(), resolved().url));
   const action = () => {
     if (props.item.xPost) return t("x.openPost");
-    const src = target();
-    const p = plan();
-    if (!src) return t("actions.openDefault");
-    if (p.capability === "profile") {
-      return t("rail.openWith", { browser: formatDistinctSourceLabel(src.id) });
-    }
-    if (p.capability === "browser") {
-      return t("rail.openWith", {
-        browser: p.browserLabel ?? getBrowserMeta(src.browser).shortLabel,
-      });
-    }
-    return t("actions.openDefault");
+    if (plan().capability === "default") return t("actions.openDefault");
+    return t("rail.openWith", { browser: formatLaunchTarget(resolved().sourceId) });
   };
   const hint = () => {
     const src = target();
     const p = plan();
-    if (!src) return { warning: false, text: t("launch.hintDefault") };
-    if (p.capability === "profile") {
-      return {
-        warning: false,
-        text: t("launch.hintProfile", {
-          target: formatDistinctSourceLabel(src.id),
-          profile: p.profileDir ?? src.profileDir,
-        }),
-      };
-    }
+    if (!src || p.capability === "default") return t("launch.hintDefault");
     if (p.capability === "browser") {
-      return {
-        warning: true,
-        text: t("launch.hintBrowserOnly", {
-          browser: p.browserLabel ?? getBrowserMeta(src.browser).shortLabel,
-          source: formatDistinctSourceLabel(src.id),
-        }),
-      };
+      return t("launch.hintBrowserOnly", { browser: formatLaunchTarget(src.id) });
     }
-    return {
-      warning: true,
-      text: t("launch.hintUnsupported", {
-        source: formatDistinctSourceLabel(src.id),
-      }),
-    };
+    return t("launch.hintProfile", {
+      target: formatDistinctSourceLabel(src.id),
+      profile: p.profileDir ?? src.profileDir,
+    });
   };
   const menuOptions = computed<OpenMenuOption[]>(() => {
     const out: OpenMenuOption[] = [];
@@ -132,18 +105,12 @@ function OpenActions(props: { item: LibraryItem }) {
     <View testID="inspector-actions" class="shrink-0 gap-1.5 px-3.5 pb-4 pt-2">
       <View
         testID="inspector-launch-hint"
-        tooltip={<Hint text={hint().text} />}
+        tooltip={<Hint text={hint()} />}
         class="flex-row items-center gap-1.5 px-0.5"
       >
         <If when={target()}>{(s) => <SourceDot browser={s().browser} />}</If>
-        <Text
-          class="min-w-0 flex-1 line-clamp-1 text-xs"
-          classList={{
-            "font-medium text-warning": hint().warning,
-            "text-muted-foreground": !hint().warning,
-          }}
-        >
-          {hint().text}
+        <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">
+          {hint()}
         </Text>
       </View>
       <View class="flex-row items-center gap-2">
@@ -151,7 +118,7 @@ function OpenActions(props: { item: LibraryItem }) {
         style={{ boxShadow: `0 3px 10px ${token("button-shadow")}` }}>
         <View testID="inspector-open-btn" role="button" tooltip={<Hint text={`${action()}\n${resolved().url}`} />} accessibilityLabel={action()}
           class="h-full min-w-0 flex-1 items-center justify-center rounded-l-xl px-2 hover:bg-card/10"
-          onPress={() => void openItem(props.item.id, { sourceId: target()?.id, occurrence: resolved().occurrence })}>
+          onPress={() => void openItem(props.item.id, { surface: "main" })}>
           <Text class="line-clamp-1 text-sm font-semibold text-primary-foreground">{action()}</Text>
         </View>
         <Menu
@@ -181,14 +148,16 @@ function OpenActions(props: { item: LibraryItem }) {
               </MenuItem>
             )}
           </Each>
+          <If when={canOpenInDefaultBrowser(resolved().url)}>
             <MenuItem
               testID="inspector-open-default-item"
               class="mt-0.5 flex-row items-center gap-2 border-t border-border px-3 py-2 hover:bg-accent focus:bg-accent"
-              onSelect={() => void openItem(props.item.id, undefined, { surface: "main", mode: "default", confirmed: true })}
+              onSelect={() => void openItem(props.item.id, undefined, { surface: "main", mode: "default" })}
             >
               <Text class="text-xs text-muted-foreground">↗</Text>
               <Text class="text-xs text-popover-foreground">{t("inspector.openDefaultBrowser")}</Text>
             </MenuItem>
+          </If>
         </Menu>
       </View>
       <View testID="inspector-copy-btn" role="button" class="h-10 items-center justify-center rounded-xl bg-secondary px-3 hover:bg-muted"

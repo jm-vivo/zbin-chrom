@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { fnv1aHex } from "./src/core/hash";
 import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
@@ -190,7 +191,7 @@ function createLocalChromeModules(options?: {
 const EXT_CHROME_WORK_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Profile 1"]!;
 const EXT_CHROME_PERSONAL_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Default"]!;
 
-describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
+describe("Issues #18 / #44 · 自动打开、目标定位与失败提示", () => {
   test("same-browser two local profiles open exact profile across Main Library, Inspector, and Quick Search with pre-Enter multi-source target visibility", async () => {
     const { modules, spy } = createLocalChromeModules({
       withLocalProfiles: true,
@@ -328,7 +329,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
     await app.keyboard.press("escape");
   });
 
-  test("confirmation dialog offers targetable local profiles when available alongside imported sources", async () => {
+  test("imported bookmarks open immediately and a failed launch offers a local profile for the same URL", async () => {
     const { modules, spy } = createLocalChromeModules({
       withLocalProfiles: true,
       platform: "macos",
@@ -368,107 +369,123 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
 
     await app.press("Python 官方文档");
     await app.press("id:inspector-open-btn");
-    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
-    expect(app.shows("id:launch-local-alternatives")).toBe(true);
-    expect(app.shows("id:launch-choose-profile-chrome:Profile 1")).toBe(true);
-    expect(app.shows("id:launch-choose-profile-chrome:Default")).toBe(true);
-    expect(spy.runs).toEqual([]);
+    expect(spy.runs).toEqual([{ command: "open", args: ["-a", "Google Chrome", "https://docs.python.org/3/"] }]);
+    expect(app.shows("id:launch-dialog")).toBe(false);
 
-    // Choosing a reliable local Chrome profile launches that exact profile directory
+    spy.setRunImpl(() => ({ code: 1, stdout: "", stderr: "launch blocked" }));
+    await app.press("id:inspector-open-btn");
+    await app.waitUntil(() => app.shows("id:launch-dialog"));
+    expect(app.texts()).toContain("打开失败");
+    expect(app.shows("id:launch-local-alternatives")).toBe(true);
+    expect(app.shows("id:launch-choose-profile-chrome:Default")).toBe(true);
+    expect(spy.runs).toHaveLength(2);
+    expect(spy.defaultOpens).toEqual([]);
+
+    spy.setRunImpl(() => ({ code: 0, stdout: "", stderr: "" }));
     await app.press("id:launch-choose-profile-chrome:Profile 1");
-    await app.waitUntil(() => spy.runs.length === 1, { timeout: 5000 });
-    expect(spy.runs[0]).toEqual({
+    await app.waitUntil(() => !app.shows("id:launch-dialog"));
+    expect(spy.runs[2]).toEqual({
       command: "open",
-      args: [
-        "-na",
-        "Google Chrome",
-        "--args",
-        "--profile-directory=Profile 1",
-        "https://docs.python.org/3/",
-      ],
+      args: ["-na", "Google Chrome", "--args", "--profile-directory=Profile 1", "https://docs.python.org/3/"],
     });
     expect(spy.defaultOpens).toEqual([]);
   });
 
-  test("non-targetable imported/extension sources never promise account or silently fall back, and offer choose/cancel/copy before launching", async () => {
-    const { modules, spy } = createLocalChromeModules({
-      withLocalProfiles: false,
-      platform: "macos",
-    });
-
+  test("extension links open once per action with no prompt and keep the selected source URL", async () => {
+    const { modules, spy } = createLocalChromeModules({ withLocalProfiles: false });
     const app = await open("./App.tsx", {
-      width: 1200,
-      height: 760,
-      platform: "macos",
-      locale: "zh-CN",
-      modules,
+      width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules,
     });
-
-    await app.waitUntil(() => app.shows("id:pick-import-btn"), {
-      timeout: 5000,
-    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
     app.onPick(() => buildSampleImportFiles());
     await app.press("id:pick-import-btn");
-    await app.waitUntil(() => app.shows("id:inspector-open-btn"), {
-      timeout: 5000,
-    });
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+    const work = "https://github.com/longbridge/nsh";
+    const personal = "https://www.github.com/longbridge/nsh/?utm_source=twitter#readme";
+    const chrome = (url: string) => ({ command: "open", args: ["-a", "Google Chrome", url] });
 
-    // Two Chrome imported profiles exist; select Chrome·工作 & check Inspector never promises account
     await app.press(`id:source-chip-${EXT_CHROME_WORK_ID}`);
     await app.press("GitHub · longbridge/nsh");
     expect(app.texts()).toContain("打开 Chrome");
     expect(app.texts()).not.toContain("打开 Chrome·工作");
-    expect(
-      app.texts().some((t) => t.includes("仅能打开 Chrome，无法定位")),
-    ).toBe(true);
-
-    // Press Open -> shows confirmation dialog BEFORE spawning anything
+    expect(app.texts().join(" ")).not.toContain("无法定位");
     await app.press("id:inspector-open-btn");
-    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
-    expect(spy.runs).toEqual([]);
-    expect(spy.defaultOpens).toEqual([]);
-    expect(app.texts()).toContain("无法定位到指定账号");
-    expect(app.shows("id:launch-browser-only-btn")).toBe(true);
-    expect(app.shows("id:launch-copy-btn")).toBe(true);
-    expect(app.shows("id:launch-cancel-btn")).toBe(true);
+    await app.press("id:inspector-open-btn");
+    await app.keyboard.press("enter");
+    expect(spy.runs).toEqual([chrome(work), chrome(work), chrome(work)]);
+    expect(app.shows("id:launch-dialog")).toBe(false);
 
-    // Copy URL inside confirm dialog -> copies URL without launching
-    await app.press("id:launch-copy-btn");
-    expect(app.clipboard()).toBe("https://github.com/longbridge/nsh");
-    expect(app.shows("id:launch-copied-badge")).toBe(true);
-    expect(spy.runs).toEqual([]);
-
-    // Cancel -> dismisses dialog cleanly without launching or writing recent opened
-    await app.press("id:launch-cancel-btn");
-    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
-      timeout: 5000,
-    });
-    expect(spy.runs).toEqual([]);
-    expect(spy.defaultOpens).toEqual([]);
-
-    // Switch to Chrome·个人 (2nd Chrome profile), open from Quick Search -> confirms before launching
-    await app.press(`id:source-chip-${EXT_CHROME_PERSONAL_ID}`);
-    expect(app.texts()).toContain("打开 Chrome");
-    expect(app.texts()).not.toContain("打开 Chrome·个人");
+    await app.press("id:inspector-open-menu");
+    await app.press(`id:inspector-open-option-${EXT_CHROME_PERSONAL_ID}`);
+    expect(spy.runs[3]).toEqual(chrome(personal));
+    await app.press("id:inspector-open-btn");
+    expect(spy.runs[4]).toEqual(chrome(work));
 
     await app.press("id:open-quick-search-btn");
-    await app.waitUntil(() => app.shows("id:quick-search-panel"), {
-      timeout: 5000,
-    });
-    expect(app.texts().some((t) => t.includes("仅 Chrome"))).toBe(true);
-    expect(app.texts().some((t) => t.includes("回车前确认"))).toBe(true);
-
-    // Confirm browser-only launch in Quick Search
+    await app.waitUntil(() => app.shows("id:quick-search-panel"));
+    expect(app.texts().join(" ")).not.toContain("回车前确认");
+    await app.press(`id:quick-source-choice-${EXT_CHROME_PERSONAL_ID}`);
     await app.keyboard.press("enter");
-    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
-    expect(spy.runs).toEqual([]);
-    await app.press("id:launch-browser-only-btn");
-    await app.waitUntil(() => spy.runs.length === 1, { timeout: 5000 });
-    expect(spy.runs[0]?.command).toBe("open");
-    expect(spy.runs[0]?.args[0]).toBe("-a");
-    expect(spy.runs[0]?.args[1]).toBe("Google Chrome");
-    expect(spy.runs[0]?.args).not.toContain("--profile-directory=Profile 1");
+    await app.waitUntil(() => !app.shows("id:quick-search-panel"));
+    expect(spy.runs[5]).toEqual(chrome(personal));
+    expect(spy.runs).toHaveLength(6);
     expect(spy.defaultOpens).toEqual([]);
+  });
+
+  test("three Chrome sources open the same local #routes bookmark on first launch and restart", async () => {
+    const url = "file:///tmp/AI-Agent-%E5%AD%A6%E4%B9%A0.html#routes";
+    const files = ["first", "second", "third"].map((name) => ({
+      name: name + ".json",
+      data: JSON.stringify({
+        schemaVersion: 1, browser: "chrome", profileName: name, accountEmail: name + "@example.com",
+        syncedAt: 1797673200000, bookmarks: [{ id: "1", title: "AI Agent 学习地图", url, dateAdded: 1797673200000 }],
+      }),
+    }));
+    for (const session of [1, 2]) {
+      const { modules, spy } = createLocalChromeModules({ withLocalProfiles: false });
+      modules.process!["default.dataDir"] = "/mock";
+      modules["fs/promises"] = {
+        ...modules["fs/promises"],
+        exists: (path: string) => path === "/mock/injected",
+        readdir: (path: string) => path === "/mock/injected" ? files.map(f => f.name) : [],
+        stat: () => ({ mtimeMs: 1797673200000, size: 1234 }),
+        readFile: (path: string) => {
+          const file = files.find(f => path === "/mock/injected/" + f.name);
+          return file?.data ?? "{}";
+        },
+      };
+      const app = await open("./App.tsx", {
+        width: 860, height: 520, platform: "macos", locale: "zh-CN", modules,
+      });
+      await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+      expect(app.texts()).toContain("3 来源");
+      if (session === 1) {
+        await app.press(`id:bookmark-open-${fnv1aHex(url)}`);
+        await app.press("id:inspector-open-btn");
+        await app.press("id:open-quick-search-btn");
+        await app.waitUntil(() => app.shows("id:quick-search-panel"));
+        expect(app.shows("id:quick-source-choices")).toBe(false);
+        expect(app.texts()).toContain("回车用 Chrome 打开，不指定账号");
+        await app.keyboard.press("enter");
+        await app.waitUntil(() => !app.shows("id:quick-search-panel"));
+      } else {
+        await app.keyboard.press("enter");
+      }
+      expect(spy.runs).toHaveLength(session === 1 ? 3 : 1);
+      for (const call of spy.runs) {
+        expect(call).toEqual({ command: "open", args: ["-na", "Google Chrome", "--args", url] });
+      }
+      expect(app.shows("id:launch-dialog")).toBe(false);
+      expect(spy.defaultOpens).toEqual([]);
+      if (session === 2) {
+        spy.setRunImpl(() => ({ code: 1, stdout: "", stderr: "launch blocked" }));
+        await app.press("id:inspector-open-btn");
+        expect(app.shows("id:launch-retry-btn")).toBe(true);
+        expect(app.shows("id:launch-default-browser-btn")).toBe(false);
+        await app.press("id:launch-copy-btn");
+        expect(app.clipboard()).toBe(url);
+      }
+    }
   });
 
   test("forced launch failure shows no success toast, adds no recent-opened entry, and supports immediate copy and retry", async () => {
@@ -550,7 +567,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
     expect(spy.defaultOpens).toEqual([]);
   });
 
-  test("unsupported OS never silently switches to default browser and English dialog copy contains no Chinese or untranslated keys", async () => {
+  test("a default-only platform opens directly and reports failure in English", async () => {
     const { modules, spy } = createLocalChromeModules({
       withLocalProfiles: false,
       platform: "linux",
@@ -573,33 +590,17 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
       timeout: 5000,
     });
 
-    // Trigger launch on Linux -> must NOT call openUrl silently
+    expect(app.texts()).toContain("Opens in the system default browser");
     await app.press("id:inspector-open-btn");
-    await app.waitUntil(() => app.shows("id:launch-dialog"), { timeout: 5000 });
-    expect(spy.defaultOpens).toEqual([]);
-    expect(spy.runs).toEqual([]);
-    expect(app.shows("id:launch-default-browser-btn")).toBe(true);
-
-    // Check English dialog copy has no Chinese characters or untranslated placeholders
-    const dialogTexts = app.texts();
-    expect(dialogTexts).toContain("Profile Targeting Unavailable");
-    expect(dialogTexts).toContain("Open in Default Browser");
-    for (const txt of dialogTexts) {
-      expect(txt).not.toMatch(/%\{/);
-    }
-
-    // Explicit opt-in to default browser invokes openUrl
-    await app.press("id:launch-default-browser-btn");
-    await app.waitUntil(() => spy.defaultOpens.length === 1, { timeout: 5000 });
+    expect(app.shows("id:launch-dialog")).toBe(false);
+    expect(spy.defaultOpens).toHaveLength(1);
     expect(spy.defaultOpens[0]).toMatch(/^https:\/\//);
+    expect(spy.runs).toEqual([]);
 
-    // Forced default-browser failure in English shows honest failure dialog with no Chinese text
     spy.setDefaultImpl(() => ({ opened: false }));
     await app.press("id:inspector-open-btn");
-    await app.waitUntil(() => app.shows("id:launch-default-browser-btn"), {
-      timeout: 5000,
-    });
-    await app.press("id:launch-default-browser-btn");
+    expect(spy.defaultOpens).toHaveLength(2);
+    expect(app.shows("id:launch-default-browser-btn")).toBe(false);
     await app.waitUntil(() => app.shows("id:launch-retry-btn"), {
       timeout: 5000,
     });
@@ -645,6 +646,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
     for (const id of [
       "launch-dialog",
       "launch-retry-btn",
+      "launch-default-browser-btn",
       "launch-copy-btn",
       "launch-cancel-btn",
     ]) {
@@ -656,10 +658,10 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
         box.y >= 0 && box.y + box.height <= 520,
       ]).toEqual([id, false, true, true]);
     }
-    await app.press("id:launch-cancel-btn");
-    await app.waitUntil(() => !app.shows("id:launch-dialog"), {
-      timeout: 5000,
-    });
+    expect(spy.defaultOpens).toEqual([]);
+    await app.press("id:launch-default-browser-btn");
+    await app.waitUntil(() => !app.shows("id:launch-dialog"));
+    expect(spy.defaultOpens).toEqual(["https://github.com/longbridge/nsh"]);
 
     // Explicit opt-in via Inspector dropdown -> System Default Browser invokes openUrl
     await app.press("id:inspector-open-menu");
@@ -667,7 +669,7 @@ describe("Issue #18 (F01) · 打开前目标定位与失败提示", () => {
       timeout: 5000,
     });
     await app.press("id:inspector-open-default-item");
-    await app.waitUntil(() => spy.defaultOpens.length === 1, { timeout: 5000 });
-    expect(spy.defaultOpens[0]).toBe("https://github.com/longbridge/nsh");
+    await app.waitUntil(() => spy.defaultOpens.length === 2, { timeout: 5000 });
+    expect(spy.defaultOpens[1]).toBe("https://github.com/longbridge/nsh");
   });
 });

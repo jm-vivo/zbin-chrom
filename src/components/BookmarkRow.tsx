@@ -1,13 +1,12 @@
 import { computed, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
-import { planLaunch } from "../core/launcher";
 import { extractUrlFragment, occurrenceKey } from "../core/library";
 import { highlightTextRanges } from "../core/search";
 import type { LibraryItem, Occurrence, SearchHit } from "../core/types";
 import {
   filterByTag,
   copyLink,
-  formatSourceLabel, formatDistinctSourceLabel, preferredSourceId,
+  formatSourceLabel, formatDistinctSourceLabel, formatLaunchTarget,
   openItem,
   queryTerms,
   resolveLibraryItem,
@@ -35,26 +34,12 @@ export function BookmarkRow(props: {
   const isSelected = () => selectedItem()?.id === item().id;
   const resolved = computed(() => resolveLibraryItem(item()));
   const sourceIds = computed(() => Array.from(new Set(item().occurrences.map((o) => o.sourceId))));
-  const targetSourceId = computed(() => preferredSourceId(item()));
-  const targetSource = computed(() => {
-    const id = targetSourceId();
-    return id ? sourceById(id) : undefined;
-  });
-  const targetPlan = computed(() => planLaunch(targetSource(), item().url));
   const sourceSummary = () => sourceIds().length > 1
     ? t("rail.sourceCount", { count: sourceIds().length })
     : formatDistinctSourceLabel(sourceIds()[0] ?? "");
-  const multiSourceTargetLabel = () => {
-    const sid = targetSourceId();
-    const p = targetPlan();
-    if (!sid) return t("actions.openDefault");
-    if (p.capability === "profile") return formatDistinctSourceLabel(sid);
-    if (p.capability === "browser") {
-      return t("quick.browserOnlyTarget", {
-        browser: p.browserLabel ?? formatDistinctSourceLabel(sid),
-      });
-    }
-    return t("quick.confirmTarget");
+  const open = () => {
+    setSelectedId(item().id);
+    void openItem(item().id, { surface: "main" });
   };
   const displayUrl = () => compactUrl(resolved().url);
   const urlRanges = computed(() => highlightTextRanges(displayUrl(), queryTerms()));
@@ -70,8 +55,8 @@ export function BookmarkRow(props: {
         accessibilityState={{ selected: isSelected() }}
         tooltip={<Hint text={`${item().title}\n${resolved().url}`} />}
         onPress={(e) => {
-          setSelectedId(item().id);
-          if (e.clickCount >= 2) void openItem(item().id, undefined, { surface: "main" });
+          if (e.clickCount === 2) open();
+          else setSelectedId(item().id);
         }}
         class="flex-1 flex-row items-center gap-2.5 rounded-xl border pr-3 pl-4 transition-colors"
         classList={{
@@ -168,18 +153,20 @@ export function BookmarkRow(props: {
               "text-muted-foreground": !isSelected(),
             }}>{sourceSummary()}</Text>
           </View>
-          <If when={sourceIds().length > 1}>
-            <Text
-              testID={`bookmark-row-target-${item().id}`}
-              class="line-clamp-1 text-xs"
-              classList={{
-                "text-warning": targetPlan().capability !== "profile",
-                "text-muted-foreground": targetPlan().capability === "profile",
-              }}
-            >
-              ↵ {multiSourceTargetLabel()}
+          <View
+            testID={`bookmark-open-${item().id}`}
+            role="button"
+            accessibilityLabel={t("rail.openWith", { browser: formatLaunchTarget(resolved().sourceId) })}
+            tooltip={<Hint text={resolved().url} />}
+            onPress={open}
+            class="min-w-0 shrink flex-row items-center rounded-md px-1 hover:bg-accent"
+          >
+            <Text testID={`bookmark-row-target-${item().id}`} class="shrink line-clamp-1 text-xs font-medium text-primary">
+              {sourceIds().length > 1
+                ? `↵ ${formatLaunchTarget(resolved().sourceId)}`
+                : item().xPost ? t("x.openPost") : `${t("quick.open")} ↗`}
             </Text>
-          </If>
+          </View>
         </View>
       </View>
     </View>

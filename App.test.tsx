@@ -1114,7 +1114,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     expect(app.clipboard()).toContain(`(${WORK_DOC_URL})`);
 
     await app.press("id:inspector-open-btn");
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(WORK_DOC_URL);
 
     // 2. Filter Personal source -> inspect, copy URL, and open all match /document#personal verbatim
@@ -1126,7 +1125,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     expect(app.clipboard()).toBe(PERSONAL_DOC_URL);
 
     await app.press("id:inspector-open-btn");
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(PERSONAL_DOC_URL);
 
     // 3. Quick Search narrowed by in:工作 vs in:个人 opens the exact same verbatim URLs
@@ -1135,7 +1133,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     await app.type("id:quick-search-panel", "in:工作 document");
     await app.waitUntil(() => app.shows(`id:quick-item-${DOC_ITEM_ID}`));
     await app.press(`id:quick-item-${DOC_ITEM_ID}`);
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === WORK_DOC_URL);
 
     await app.press("id:open-quick-search-btn");
@@ -1143,7 +1140,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     await app.type("id:quick-search-panel", "in:个人 document");
     await app.waitUntil(() => app.shows(`id:quick-item-${DOC_ITEM_ID}`));
     await app.press(`id:quick-item-${DOC_ITEM_ID}`);
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === PERSONAL_DOC_URL);
   });
 
@@ -1163,14 +1159,12 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     expect(app.shows(betaOccId)).toBe(true);
 
     await app.press(alphaOccId);
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(GUIDE_ALPHA_URL);
     await app.waitUntil(() => app.texts().includes(GUIDE_ALPHA_URL));
     await app.press("id:inspector-copy-btn");
     expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
 
     await app.press(betaOccId);
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(GUIDE_BETA_URL);
     await app.waitUntil(() => app.texts().includes(GUIDE_BETA_URL));
     await app.press("id:inspector-copy-btn");
@@ -1202,14 +1196,11 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     await app.press("id:inspector-copy-btn");
     expect(app.clipboard()).toBe(GUIDE_ALPHA_URL);
     await app.keyboard.press("enter");
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
 
     await app.press(betaVariantOpen);
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(GUIDE_BETA_URL);
     await app.press(alphaVariantOpen);
-    await app.press("id:launch-default-browser-btn");
     expect(app.openedUrls().at(-1)).toBe(GUIDE_ALPHA_URL);
 
     // 3. Quick Search behaves consistently: expands both anchors and opens/copies each verbatim
@@ -1232,7 +1223,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     expect(app.openedUrls().length).toBe(opensBeforeExpand);
 
     await app.press(quickAlphaId);
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
 
     // Re-open Quick Search, expand, and open #beta
@@ -1243,7 +1233,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     await app.press(quickToggleId);
     await app.waitUntil(() => app.shows(quickBetaId));
     await app.press(quickBetaId);
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_BETA_URL);
 
     // Direct fragment search in Quick Search resolves matching anchor immediately
@@ -1252,7 +1241,6 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
     await app.type("id:quick-search-panel", "guide #alpha");
     await app.waitUntil(() => app.shows(`id:quick-item-${GUIDE_ITEM_ID}`));
     await app.press(`id:quick-item-${GUIDE_ITEM_ID}`);
-    await app.press("id:launch-default-browser-btn");
     await app.waitUntil(() => app.openedUrls().at(-1) === GUIDE_ALPHA_URL);
   });
 

@@ -172,7 +172,6 @@ import type {
   SearchHit,
   SortField,
   Source,
-  SourceOrigin,
   UserData,
   UserItemMeta,
 } from "./core/types";
@@ -183,7 +182,6 @@ export type SyncStatus = "idle" | "syncing" | "ready" | "error";
 export type LaunchSurface = "main" | "quick";
 
 export interface LaunchDialogState {
-  kind: "confirm" | "failed";
   surface: LaunchSurface;
   itemId: string;
   title: string;
@@ -192,9 +190,8 @@ export interface LaunchDialogState {
   sourceLabel?: string;
   browserLabel?: string;
   profileDir?: string;
-  origin?: SourceOrigin;
   capability: LaunchCapability;
-  attemptedMode?: LaunchMode;
+  attemptedMode: LaunchMode;
   reason?: LaunchFailureReason;
   error?: string;
   busy?: boolean;
@@ -1355,6 +1352,15 @@ export function formatDistinctSourceLabel(sourceId: string): string {
   if (!shared) return base;
   const detail = src.account?.split("@")[0] || src.profileDir;
   return `${base} · ${detail}`;
+}
+
+/** Show the actual launch destination, without implying that a browser-only request selects an account. */
+export function formatLaunchTarget(sourceId: string | undefined): string {
+  const src = sourceId ? sourceById(sourceId) : undefined;
+  const capability = launchCapability(src);
+  if (!src || capability === "default") return t("inspector.openDefaultBrowser");
+  if (capability === "profile") return formatDistinctSourceLabel(src.id);
+  return src.channel ?? getBrowserMeta(src.browser).shortLabel;
 }
 
 export function clearToast(): void {
@@ -3031,10 +3037,9 @@ export function reliableLocalSources(
 }
 
 export interface OpenItemOptions extends ResolveOccurrenceOptions {
-  confirmedUrl?: string;
+  retryUrl?: string;
   surface?: LaunchSurface;
   mode?: LaunchMode;
-  confirmed?: boolean;
   platform?: string;
 }
 
@@ -3059,36 +3064,12 @@ export async function openItem(
   });
   const targetSourceId = options.mode === "default" ? undefined : options.sourceId ?? resolved.sourceId;
   const src = targetSourceId ? sourceById(targetSourceId) : undefined;
-  const url = options.confirmedUrl ?? (item.xPost ? `https://x.com/${item.xPost.author}/status/${item.xPost.id}` : resolved.url);
+  // X snapshots already store their exact post URL. A merged Chrome copy may
+  // have its own query or fragment, so use the same occurrence as the inspector.
+  const url = options.retryUrl ?? resolved.url;
   const plan = planLaunch(src, url, options.platform);
-  const sourceLabel = src ? formatDistinctSourceLabel(src.id) : undefined;
-
-  if (
-    !options.confirmed &&
-    src &&
-    options.mode !== "default" &&
-    plan.capability !== "profile"
-  ) {
-    clearToast();
-    _launchDialog.set({
-      kind: "confirm",
-      surface,
-      itemId: item.id,
-      title: item.title,
-      url,
-      sourceId: src.id,
-      sourceLabel,
-      browserLabel: plan.browserLabel,
-      profileDir: plan.profileDir,
-      origin: src.origin,
-      capability: plan.capability,
-      busy: false,
-      copied: false,
-    });
-    return null;
-  }
-
-  const mode: LaunchMode = options.mode ?? (src ? plan.capability : "default");
+  const mode = options.mode ?? plan.capability;
+  const sourceLabel = src && mode !== "default" ? formatDistinctSourceLabel(src.id) : undefined;
   const seq = ++_launchSeq;
 
   if (untracked(_launchDialog)) {
@@ -3139,7 +3120,6 @@ export async function openItem(
   // Launch failed: never record as recently opened, never show success toast, never silently fall back.
   clearToast();
   _launchDialog.set({
-    kind: "failed",
     surface,
     itemId: item.id,
     title: item.title,
@@ -3148,7 +3128,6 @@ export async function openItem(
     sourceLabel,
     browserLabel: plan.browserLabel,
     profileDir: plan.profileDir,
-    origin: src?.origin,
     capability: res.capability,
     attemptedMode: res.method,
     reason: res.reason,
@@ -3159,49 +3138,16 @@ export async function openItem(
   return res;
 }
 
-export async function confirmLaunchInBrowser(): Promise<OpenInSourceResult | null> {
-  const dlg = untracked(_launchDialog);
-  if (!dlg || dlg.busy || !dlg.sourceId) return null;
-  return await openItem(dlg.itemId, dlg.sourceId, {
-    surface: dlg.surface,
-    confirmedUrl: dlg.url,
-    mode: "browser",
-    confirmed: true,
-  });
-}
-
-export async function confirmLaunchInProfile(
-  localSourceId: string,
+export async function retryFailedLaunch(
+  alternative?: { mode: "default" } | { mode: "profile"; sourceId: string },
 ): Promise<OpenInSourceResult | null> {
   const dlg = untracked(_launchDialog);
   if (!dlg || dlg.busy) return null;
-  return await openItem(dlg.itemId, localSourceId, {
+  return openItem(dlg.itemId, {
     surface: dlg.surface,
-    confirmedUrl: dlg.url,
-    mode: "profile",
-    confirmed: true,
-  });
-}
-
-export async function confirmLaunchInDefault(): Promise<OpenInSourceResult | null> {
-  const dlg = untracked(_launchDialog);
-  if (!dlg || dlg.busy) return null;
-  return await openItem(dlg.itemId, dlg.sourceId, {
-    surface: dlg.surface,
-    confirmedUrl: dlg.url,
-    mode: "default",
-    confirmed: true,
-  });
-}
-
-export async function retryFailedLaunch(): Promise<OpenInSourceResult | null> {
-  const dlg = untracked(_launchDialog);
-  if (!dlg || dlg.busy) return null;
-  return await openItem(dlg.itemId, dlg.sourceId, {
-    surface: dlg.surface,
-    confirmedUrl: dlg.url,
-    mode: dlg.attemptedMode,
-    confirmed: true,
+    sourceId: alternative?.mode === "profile" ? alternative.sourceId : dlg.sourceId,
+    retryUrl: dlg.url,
+    mode: alternative?.mode ?? dlg.attemptedMode,
   });
 }
 

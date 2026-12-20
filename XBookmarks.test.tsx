@@ -14,7 +14,7 @@ const snapshot = (handle: string) => JSON.stringify({
 });
 
 // Drive the actual sync code against isolated snapshots, with no browser or model access.
-function mockLibrary(launched: string[][] = []): OpenOptions["modules"] {
+function mockLibrary(launched: string[][] = [], chromeUrl?: string): OpenOptions["modules"] {
   const files: Record<string, string> = {
     "/mock/injected/x_team.json": snapshot("team"),
     "/mock/injected/x_personal.json": snapshot("personal"),
@@ -26,6 +26,12 @@ function mockLibrary(launched: string[][] = []): OpenOptions["modules"] {
       },
     }),
   };
+  if (chromeUrl) {
+    files["/mock/injected/work.json"] = JSON.stringify({
+      schemaVersion: 1, browser: "chrome", profileName: "Work", syncedAt: 1780000000000,
+      bookmarks: [{ id: "mixed", title: "Saved page", url: chromeUrl, dateAdded: 1770000000000 }],
+    });
+  }
   return {
     process: {
       "default.dataDir": "/mock",
@@ -37,7 +43,9 @@ function mockLibrary(launched: string[][] = []): OpenOptions["modules"] {
     },
     "fs/promises": {
       exists: (path: string) => path === "/mock/injected",
-      readdir: (path: string) => path === "/mock/injected" ? ["x_team.json", "x_personal.json"] : [],
+      readdir: (path: string) => path === "/mock/injected"
+        ? Object.keys(files).filter(f => f.startsWith(path + "/")).map(f => f.slice(path.length + 1))
+        : [],
       stat: (path: string) => ({ mtimeMs: 1234, size: files[path]?.length ?? 0 }),
       readFile: (path: string) => files[path] ?? "{}",
       mkdir: () => {},
@@ -88,8 +96,7 @@ test("X history filters by account, post body, translated text and tags and open
   await app.press("id:inspector-copy-btn");
   expect(app.clipboard()).toBe(url);
   await app.press("id:inspector-open-btn");
-  expect(launched).toHaveLength(0);
-  await app.press("id:launch-browser-only-btn");
+  expect(app.shows("id:launch-dialog")).toBe(false);
   expect(launched).toEqual([["-a", "Google Chrome", url]]);
   await app.clear("id:main-search-input");
   await app.type("id:main-search-input", "AI & 供应链");
@@ -100,6 +107,24 @@ test("X history filters by account, post body, translated text and tags and open
   await app.press("id:open-quick-search-btn");
   await app.type("id:quick-search-panel", "仓储");
   expect(app.texts().join(" ")).toContain("@analyst");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("id:quick-search-panel"));
+  expect(launched).toEqual([["-a", "Google Chrome", url], ["-a", "Google Chrome", url]]);
+  expect(app.shows("id:launch-dialog")).toBe(false);
+});
+
+test("merged X and Chrome sources keep the exact URL for each choice", async () => {
+  const launched: string[][] = [];
+  const chromeUrl = url + "?utm_source=work#reply";
+  const app = await open("./App.tsx", {
+    width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules: mockLibrary(launched, chromeUrl),
+  });
+  await app.waitUntil(() => app.shows("id:bookmark-row-" + fnv1aHex(url)));
+  await app.press("id:bookmark-open-" + fnv1aHex(url));
+  await app.press("id:inspector-open-menu");
+  await app.press("id:inspector-open-option-ext:x_team");
+  expect(launched).toEqual([["-a", "Google Chrome", chromeUrl], ["-a", "Google Chrome", url]]);
+  expect(app.shows("id:launch-dialog")).toBe(false);
 });
 
 test("X titles match in Bookmarks and Tags, and one-click confirmation respects the selected account", async () => {
