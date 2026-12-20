@@ -21,11 +21,19 @@ import {
   providerText,
   maskIdentity,
   normalizeSemver,
+  stripProviderSecrets,
   type AiProviderInstance,
   type AiProviderKind,
   type AiProviderProbeStatus,
 } from "./ai-providers";
 import { fnv1aHex } from "./hash";
+import {
+  defaultCredentialManager,
+  redactSecrets,
+  sanitizeUrlForDisplay,
+  type CredentialManager,
+  type ProviderCredentialState,
+} from "./credential-store";
 import type { LibraryItem, UserData } from "./types";
 
 const UNIT_BATCH_SIZE = 32;
@@ -227,7 +235,10 @@ if MODE == "probe":
             base_url = str(inst.get("apiBaseUrl") or "").strip()
             model = str(inst.get("defaultModel") or "").strip()
             ok = bool(base_url and model)
-            host = urllib.parse.urlparse(base_url).netloc if base_url else ""
+            parsed_url = urllib.parse.urlparse(base_url) if base_url else None
+            host = ""
+            if parsed_url and parsed_url.hostname:
+                host = f"{parsed_url.hostname}:{parsed_url.port}" if parsed_url.port else parsed_url.hostname
             return {
                 "instanceId": iid,
                 "kind": kind,
@@ -481,6 +492,36 @@ if MODE == "batches":
     workers = max(1, min(int(job.get("concurrency", 5)), len(batches)))
     SSL_CTX = ssl.create_default_context()
 
+    # Read runtime API secrets exclusively over stdin pipe when signaled (never persisted to disk or argv).
+    runtime_secrets = {}
+    if "--secrets-stdin" in sys.argv[3:]:
+        try:
+            stdin_raw = sys.stdin.read()
+            if stdin_raw.strip():
+                stdin_obj = json.loads(stdin_raw)
+                if isinstance(stdin_obj, dict) and isinstance(stdin_obj.get("secrets"), dict):
+                    runtime_secrets = stdin_obj["secrets"]
+        except Exception:
+            runtime_secrets = {}
+
+    def redact_text(msg, secret=None):
+        s = str(msg or "")
+        if secret and len(secret) >= 3:
+            s = s.replace(secret, "[REDACTED]")
+            try:
+                enc = urllib.parse.quote(secret, safe="")
+                if enc and enc != secret:
+                    s = s.replace(enc, "[REDACTED]")
+            except Exception:
+                pass
+        s = re.sub(r"(Authorization\\s*:\\s*Bearer\\s+)[^\\s\"',;]+", r"\\1[REDACTED]", s, flags=re.I)
+        s = re.sub(r"\\b(Bearer\\s+)[A-Za-z0-9._\\-+/=]{8,}\\b", r"\\1[REDACTED]", s)
+        s = re.sub(r"\\bsk-(?:proj-|ant-|or-v1-|live-|test-)?[A-Za-z0-9_\\-]{8,}\\b", "[REDACTED_KEY]", s)
+        s = re.sub(r"\\bAIza[0-9A-Za-z_\\-]{20,}\\b", "[REDACTED_KEY]", s)
+        s = re.sub(r"([?&](?:api[_-]?key|token|secret|key)=)([^&\\s\"'#]+)", r"\\1[REDACTED]", s, flags=re.I)
+        s = re.sub(r"(https?://[^/\\s:@]+:)([^/\\s@]+)(@)", r"\\1[REDACTED]\\3", s, flags=re.I)
+        return s
+
     def call_codex(inst, prompt):
         bp = resolve_bin(inst, "codex")
         if not bp: return None, "worker.noCodex"
@@ -552,9 +593,12 @@ if MODE == "batches":
             return None, "worker.launch"
 
     def call_openai_compat(inst, prompt):
+        cred_err = inst.get("_credentialError")
+        if isinstance(cred_err, str) and cred_err:
+            return None, cred_err
         base_url = str(inst.get("apiBaseUrl") or "").strip().rstrip("/")
         model = str(inst.get("defaultModel") or "").strip()
-        api_key = str(inst.get("apiKey") or "").strip()
+        api_key = str(runtime_secrets.get(inst.get("id")) or "").strip()
         if not base_url or not model:
             return None, "worker.missingApi"
         url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
@@ -575,9 +619,10 @@ if MODE == "batches":
                     return content.strip(), None
                 return None, "worker.empty"
         except urllib.error.HTTPError as e:
-            return None, f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:180]}"
+            body_err = redact_text(e.read().decode("utf-8", errors="replace"), api_key)[:180]
+            return None, f"HTTP {e.code}: {body_err}"
         except Exception as e:
-            return None, str(e)[:200]
+            return None, redact_text(str(e), api_key)[:200]
 
     def call_instance(inst, prompt):
         k = inst.get("kind")
@@ -658,11 +703,43 @@ function resolveWorkDir(dataDirOverride?: string | null): string | null {
   return base && base.trim() ? join(base, "ai-work") : null;
 }
 
+function applyCredentialStatusOverlay(
+  inst: AiProviderInstance,
+  status: AiProviderProbeStatus,
+  credState: ProviderCredentialState | undefined,
+): AiProviderProbeStatus {
+  if (inst.kind !== "openai-compatible") return status;
+  const sanitizedPath = sanitizeUrlForDisplay(status.path);
+  const base: AiProviderProbeStatus = {
+    ...status,
+    path: sanitizedPath,
+  };
+  if (!inst.enabled || !credState) return base;
+  if (credState.mode === "legacy-failed") {
+    return {
+      ...base,
+      ready: false,
+      authStatus: "check_failed",
+      hint: "worker.credentialMigrationFailed",
+    };
+  }
+  if (credState.mode === "keychain-missing") {
+    return {
+      ...base,
+      ready: false,
+      authStatus: "check_failed",
+      hint: "worker.credentialMissing",
+    };
+  }
+  return base;
+}
+
 /**
  * Probes every configured AI provider instance in parallel (with per-instance binary & configDir isolation).
  */
 export async function probeAiProviderInstances(
   instances: readonly AiProviderInstance[],
+  credentialStates?: Readonly<Record<string, ProviderCredentialState>>,
 ): Promise<Record<string, AiProviderProbeStatus>> {
   const now = Date.now();
   const payload = instances.map((i) => ({
@@ -695,7 +772,7 @@ export async function probeAiProviderInstances(
           if (!inst) continue;
           const rawVer = typeof rec.version === "string" ? rec.version : undefined;
           const rawId = typeof rec.identity === "string" ? rec.identity : undefined;
-          map[id] = {
+          const rawStatus: AiProviderProbeStatus = {
             instanceId: id,
             kind: inst.kind,
             installed: Boolean(rec.installed),
@@ -714,6 +791,11 @@ export async function probeAiProviderInstances(
             checkedAt:
               typeof rec.checkedAt === "number" ? rec.checkedAt : now,
           };
+          map[id] = applyCredentialStatusOverlay(
+            inst,
+            rawStatus,
+            credentialStates?.[id],
+          );
         }
         return map;
       }
@@ -724,16 +806,45 @@ export async function probeAiProviderInstances(
 
   const fallback: Record<string, AiProviderProbeStatus> = {};
   for (const inst of instances) {
-    fallback[inst.id] = {
-      instanceId: inst.id,
-      kind: inst.kind,
-      installed: inst.kind === "openai-compatible",
-      ready: false,
-      authStatus: inst.enabled ? "check_failed" : "disabled",
-      hint: "worker.noResult",
-      loginCommand: buildLoginCommand(inst),
-      checkedAt: now,
-    };
+    const baseFallback: AiProviderProbeStatus =
+      inst.kind === "openai-compatible"
+        ? {
+            instanceId: inst.id,
+            kind: inst.kind,
+            installed: true,
+            ready: Boolean(inst.apiBaseUrl?.trim() && inst.defaultModel?.trim()),
+            authStatus: !inst.enabled
+              ? "disabled"
+              : inst.apiBaseUrl?.trim() && inst.defaultModel?.trim()
+                ? "configured"
+                : "unauthenticated",
+            authMethodLabel:
+              inst.apiBaseUrl?.trim() && inst.defaultModel?.trim()
+                ? "worker.api"
+                : undefined,
+            path: sanitizeUrlForDisplay(inst.apiBaseUrl),
+            version: inst.defaultModel?.trim() || undefined,
+            hint:
+              inst.apiBaseUrl?.trim() && inst.defaultModel?.trim()
+                ? undefined
+                : "worker.needsModel",
+            checkedAt: now,
+          }
+        : {
+            instanceId: inst.id,
+            kind: inst.kind,
+            installed: false,
+            ready: false,
+            authStatus: inst.enabled ? "check_failed" : "disabled",
+            hint: "worker.noResult",
+            loginCommand: buildLoginCommand(inst),
+            checkedAt: now,
+          };
+    fallback[inst.id] = applyCredentialStatusOverlay(
+      inst,
+      baseFallback,
+      credentialStates?.[inst.id],
+    );
   }
   return fallback;
 }
@@ -745,9 +856,13 @@ export class AiRunError extends Error {
   }
 }
 
-function formatFailure(entry: unknown): string {
+function formatFailure(
+  entry: unknown,
+  extraSecrets?: readonly string[],
+): string {
   if (!Array.isArray(entry)) return t("worker.noSuggestions");
-  return String(entry[0]) + ": " + providerText(String(entry[1]));
+  const detail = redactSecrets(providerText(String(entry[1])), extraSecrets);
+  return String(entry[0]) + ": " + detail;
 }
 
 function runWorkerStream(
@@ -755,6 +870,7 @@ function runWorkerStream(
   cwd: string,
   onLine: (msg: Record<string, unknown>) => void,
   onSpawn: (c: ChildProcess | null) => void,
+  options?: { stdinPayload?: string; redactExtraSecrets?: readonly string[] },
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     let child: ChildProcess;
@@ -762,6 +878,7 @@ function runWorkerStream(
       child = process.spawn("python3", ["-c", UNIFIED_AI_WORKER_PY, ...args], {
         cwd,
         lines: true,
+        ...(options?.stdinPayload !== undefined ? { stdin: "pipe" as const } : {}),
       });
     } catch (err) {
       reject(err);
@@ -784,9 +901,30 @@ function runWorkerStream(
     child.on("exit", ({ code, signal }) => {
       onSpawn(null);
       if (signal) reject(new Error("worker.cancelled"));
-      else if (code !== 0) reject(new AiRunError(() => stderrBuf.trim() || t("run.exit", { code: code ?? "?" })));
-      else resolve();
+      else if (code !== 0) {
+        const cleanStderr = redactSecrets(
+          stderrBuf.trim(),
+          options?.redactExtraSecrets,
+        );
+        reject(
+          new AiRunError(() => cleanStderr || t("run.exit", { code: code ?? "?" })),
+        );
+      } else resolve();
     });
+    if (options?.stdinPayload !== undefined) {
+      try {
+        child.write(options.stdinPayload);
+        child.end();
+      } catch (err) {
+        try {
+          child.kill();
+        } catch {
+          // Ignore
+        }
+        onSpawn(null);
+        reject(err);
+      }
+    }
   });
 }
 
@@ -874,6 +1012,7 @@ export function startAiBookmarkOrganize(params: {
   onGoogleAuthError?: (id: string, hint: string) => void;
   onPartialPlan?: (plan: AiOrganizePlan) => void;
   dataDirOverride?: string | null;
+  credentialManager?: CredentialManager;
 }): AiRunHandle {
   let cancelled = false;
   let activeChild: ChildProcess | null = null;
@@ -1013,11 +1152,53 @@ export function startAiBookmarkOrganize(params: {
         ),
       }));
 
+      const credManager = params.credentialManager ?? defaultCredentialManager;
+      const runtimeSecrets: Record<string, string> = {};
+      const sanitizedInstances: Array<
+        AiProviderInstance & { _credentialError?: string }
+      > = [];
+
+      for (const cleanInst of stripProviderSecrets(runnableInstances)) {
+        if (cleanInst.kind === "openai-compatible") {
+          const resolved = await credManager.resolveSecret(
+            cleanInst.id,
+            cleanInst.credentialRef,
+          );
+          if (resolved.secret) {
+            runtimeSecrets[cleanInst.id] = resolved.secret;
+            sanitizedInstances.push(cleanInst);
+          } else if (resolved.source === "legacy-failed") {
+            sanitizedInstances.push({
+              ...cleanInst,
+              _credentialError: "worker.credentialMigrationFailed",
+            });
+          } else if (resolved.source === "keychain-missing") {
+            sanitizedInstances.push({
+              ...cleanInst,
+              _credentialError:
+                resolved.errorCode === "credential_not_found"
+                  ? "worker.credentialMissing"
+                  : "worker.credentialReadFailed",
+            });
+          } else {
+            sanitizedInstances.push(cleanInst);
+          }
+        } else {
+          sanitizedInstances.push(cleanInst);
+        }
+      }
+
+      const knownSecretsForRedaction = [
+        ...Object.values(runtimeSecrets),
+        ...credManager.collectKnownSecretsForRedaction(),
+      ];
+
+      // Disk job file NEVER contains plaintext API keys; secrets travel strictly over stdin pipe.
       const jobPath = join(workDir, `job_${Date.now()}.json`);
       await fs.writeFile(
         jobPath,
         JSON.stringify({
-          instances: runnableInstances,
+          instances: sanitizedInstances,
           allowFailover,
           workDir,
           concurrency: AI_CONCURRENCY,
@@ -1041,7 +1222,7 @@ export function startAiBookmarkOrganize(params: {
       try {
         if (cancelled) throw new Error("worker.cancelled");
         await runWorkerStream(
-          ["batches", jobPath],
+          ["batches", jobPath, "--secrets-stdin"],
           workDir,
           (msg) => {
             if (msg.event === "google-auth-error" && typeof msg.id === "string" && typeof msg.hint === "string") {
@@ -1067,7 +1248,7 @@ export function startAiBookmarkOrganize(params: {
                 const failure = msg.fallbackNotice;
                 const name = resolvedDisplayName;
                 fallbackNotice = () => t("run.failover", {
-                  reason: formatFailure(failure), name,
+                  reason: formatFailure(failure, knownSecretsForRedaction), name,
                 });
               }
               const allowed = new Set(batchUnits.map((u) => u.unitId));
@@ -1115,7 +1296,13 @@ export function startAiBookmarkOrganize(params: {
               }
             } else if (Array.isArray(msg.errors)) {
               const errors = msg.errors;
-              batchErrors.push(new AiRunError(() => errors.map(formatFailure).join(" · ")));
+              batchErrors.push(
+                new AiRunError(() =>
+                  errors
+                    .map((entry) => formatFailure(entry, knownSecretsForRedaction))
+                    .join(" · "),
+                ),
+              );
             }
 
             const elapsedSec = Math.round((Date.now() - startedAt) / 100) / 10;
@@ -1131,6 +1318,10 @@ export function startAiBookmarkOrganize(params: {
           },
           (c) => {
             activeChild = c;
+          },
+          {
+            stdinPayload: JSON.stringify({ secrets: runtimeSecrets }) + "\n",
+            redactExtraSecrets: knownSecretsForRedaction,
           },
         );
       } finally {

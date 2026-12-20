@@ -391,7 +391,7 @@ describe("Issue #23 (A01): scope isolation, mixed records, exclusions & consent 
       enabled: true,
       apiBaseUrl: "https://api.deepseek.com/v1",
       defaultModel: "deepseek-chat",
-      apiKey: "sk-test",
+      credentialRef: "test-key-reference",
     };
     const extDisc = describeProviderService(externalApi);
     expect(extDisc.category).toBe("external-api");

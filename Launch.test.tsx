@@ -163,9 +163,6 @@ function createLocalChromeModules(options?: {
         runs.push({ command, args: [...args] });
         return runImpl(command, args);
       },
-      spawn: () => {
-        throw new Error("spawn disabled in test");
-      },
     },
     nsh: {
       openUrl: async (url: string) => {

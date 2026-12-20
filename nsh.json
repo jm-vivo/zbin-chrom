@@ -56,7 +56,9 @@
         "https_proxy",
         "all_proxy",
         "NO_PROXY",
-        "no_proxy"
+        "no_proxy",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR"
       ]
     },
     "openUrl": {

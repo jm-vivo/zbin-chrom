@@ -260,6 +260,81 @@ describe("书签中枢 App E2E", () => {
     expect(app.shows("id:organize-provider-btn-api")).toBe(false);
   });
 
+  test("Issue #24 (A03): API key input is masked by default, explains storage, and supports session-only, replace, and delete", async () => {
+    const MOCK_KEY_1 = "sk-mock-ui-first-1234567890";
+    const MOCK_KEY_2 = "sk-mock-ui-second-0987654321";
+
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      const app = await open("./App.tsx", {
+        width: 860,
+        height: 680,
+        platform: "macos",
+        locale,
+      });
+
+      await app.press("id:nav-settings-page");
+      await app.waitUntil(() => app.shows("id:settings-providers-section"), {
+        timeout: 5000,
+      });
+      await app.press("id:add-provider-btn");
+      await app.press("id:add-provider-kind-openai-compatible");
+      await app.waitUntil(() => app.shows("id:provider-api-key-section"), {
+        timeout: 5000,
+      });
+
+      // Default state: Not Set, input is masked by default (toggle says Show / 显示)
+      expect(app.shows("id:provider-api-key-input")).toBe(true);
+      expect(app.texts()).toContain(locale === "zh-CN" ? "未设置" : "Not Set");
+      expect(app.texts()).toContain(locale === "zh-CN" ? "显示" : "Show");
+
+      // Enter simulated key: raw key never surfaces in visible text list
+      await app.type("id:provider-api-key-input", MOCK_KEY_1);
+      expect(app.texts().join("\n")).not.toContain(MOCK_KEY_1);
+
+      // Save in session-only mode (also available when OS credential store is unavailable)
+      await app.press("id:save-api-key-session-btn");
+      await app.waitUntil(() => app.shows("id:provider-api-key-masked"), {
+        timeout: 5000,
+      });
+      expect(app.texts()).toContain("••••••••••••");
+      expect(app.texts()).toContain(
+        locale === "zh-CN" ? "仅本次会话" : "Session Only",
+      );
+      expect(app.texts().join("\n")).not.toContain(MOCK_KEY_1);
+
+      // Replace opens an empty, masked draft input (never prefills saved secret)
+      await app.press("id:replace-api-key-btn");
+      await app.waitUntil(() => app.shows("id:provider-api-key-input"), {
+        timeout: 5000,
+      });
+      expect(app.value("id:provider-api-key-input")).toBe("");
+      expect(app.texts()).toContain(locale === "zh-CN" ? "显示" : "Show");
+      await app.type("id:provider-api-key-input", MOCK_KEY_2);
+      await app.press("id:save-api-key-session-btn");
+      await app.waitUntil(() => app.shows("id:provider-api-key-masked"), {
+        timeout: 5000,
+      });
+      expect(app.texts().join("\n")).not.toContain(MOCK_KEY_2);
+
+      // Delete removes key and resets status to Not Set
+      await app.press("id:delete-api-key-btn");
+      await app.waitUntil(() => app.shows("id:provider-api-key-input"), {
+        timeout: 5000,
+      });
+      expect(app.shows("id:provider-api-key-masked")).toBe(false);
+      expect(app.texts()).toContain(locale === "zh-CN" ? "未设置" : "Not Set");
+
+      // Verify zero untranslated keys and zero Chinese characters in en-US
+      for (const text of app.texts()) {
+        if (!text.trim() || text === "简体中文") continue;
+        expect(/^((zh-CN|en|worker|settings|toast)\.|.*%\{)/.test(text)).toBe(false);
+        if (locale === "en-US") {
+          expect(/[\u3400-\u9fff]/.test(text)).toBe(false);
+        }
+      }
+    }
+  });
+
   test("reopens main window on macOS reopen after closing it (Issue #4)", async () => {
     const app = await open("./App.tsx", {
       width: 1200,
@@ -1732,9 +1807,7 @@ describe("Issue #22 (D04) · 备份版本化与写入失败保护 E2E", () => {
       locale: "zh-CN",
       storage: Object.fromEntries(store.entries()),
     });
-    await restartedApp.waitUntil(() => restartedApp.shows("id:pick-import-btn"));
-    restartedApp.onPick(() => buildSampleImportFiles().filter((f) => f.name !== "sample-backup.json"));
-    await restartedApp.press("id:pick-import-btn");
+    // #21 restores the imported sources from storage without a second file pick.
     await restartedApp.waitUntil(() => restartedApp.shows("id:inspector-open-btn"));
     await restartedApp.press(`id:bookmark-row-${fnv1aHex(normalizeUrl("https://github.com/longbridge/nsh"))}`);
     await restartedApp.waitUntil(
