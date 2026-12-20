@@ -2,6 +2,7 @@ import { t } from "nsh/i18n";
 import { Text, token, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { BookmarkList } from "../components/BookmarkList";
+import { ExportDialog } from "../components/ExportDialog";
 import { Inspector } from "../components/Inspector";
 import { LaunchDialog } from "../components/LaunchDialog";
 import { Sidebar } from "../components/Sidebar";
@@ -78,6 +79,8 @@ export function LibraryPage() {
           </View>
         </View>
       </If>
+
+      <ExportDialog />
 
       <If when={toastMessage()}>
         {(msg) => (

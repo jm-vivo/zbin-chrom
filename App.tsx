@@ -9,6 +9,7 @@ import {
   dismissLaunchDialog,
   ensureBridgeStarted,
   launchDialog,
+  exportDialogOpen,
   mainOpen,
   moveSelection,
   openItem,
@@ -57,7 +58,7 @@ function AppRoot() {
       requestSearchFocus();
     });
     const inLibrary = () =>
-      mainOpen() && !quickOpen() && activePage() === "library" && !launchDialog();
+      mainOpen() && !quickOpen() && activePage() === "library" && !launchDialog() && !exportDialogOpen();
     const unbindNav = keymap.bind(
       {
         down: () => { if (inLibrary()) moveSelection(1); },

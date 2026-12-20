@@ -1,13 +1,13 @@
 import { describe, expect, open, test } from "nsh/test";
-import { sanitizeAccountKey } from "./src/core/account-bridge";
-import {
-  type AccountInjectPayload,
-} from "./src/core/account-bridge";
+import { sanitizeAccountKey, type AccountInjectPayload } from "./src/core/account-bridge";
+import { exportBackupJson } from "./src/core/backup";
 import { fnv1aHex } from "./src/core/hash";
+import { parseNetscapeHtml } from "./src/core/html-importer";
 import { normalizeUrl } from "./src/core/normalize";
 import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
+  type PickedFixtureFile,
 } from "./tests/sample-fixture";
 
 const CHROME_WORK_ID = SAMPLE_IMPORTED_SOURCE_IDS["chrome:Profile 1"]!;
@@ -1098,6 +1098,353 @@ describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址
         true,
         true,
       ]);
+    }
+  });
+});
+
+function buildWorkPersonalImportFiles(): {
+  files: PickedFixtureFile[];
+  workSourceId: string;
+  personalSourceId: string;
+} {
+  const enc = new TextEncoder();
+  const personalPayload: AccountInjectPayload = {
+    schemaVersion: 1,
+    browser: "chrome",
+    profileName: "个人",
+    accountEmail: "me@personal.me",
+    syncedAt: 1700000300000,
+    bookmarks: [
+      {
+        id: "0",
+        title: "",
+        children: [
+          {
+            title: "个人私密",
+            children: [
+              {
+                id: "p-only",
+                title: "私人日记",
+                url: "https://personal.me/diary",
+                dateAdded: 1700000300000,
+              },
+              {
+                id: "p-shared",
+                title: "私人共享标题",
+                url: "https://shared.example/guide?utm_source=personal#secret",
+                dateAdded: 1700000250000,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const workPayload: AccountInjectPayload = {
+    schemaVersion: 1,
+    browser: "chrome",
+    profileName: "工作",
+    accountEmail: "work@corp.com",
+    syncedAt: 1700000200000,
+    bookmarks: [
+      {
+        id: "0",
+        title: "",
+        children: [
+          {
+            title: "工作书签",
+            children: [
+              {
+                id: "w-only",
+                title: "公司 RFC 文档",
+                url: "https://work.internal/rfc",
+                dateAdded: 1700000200000,
+              },
+              {
+                id: "w-shared",
+                title: "工作指南",
+                url: "https://shared.example/guide?utm_source=work",
+                dateAdded: 1700000100000,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const sharedId = fnv1aHex(
+    normalizeUrl("https://shared.example/guide?utm_source=work"),
+  );
+  const backupJson = exportBackupJson({
+    userData: {
+      [sharedId]: {
+        title: "本地私有自定义标题",
+        tags: ["个人/隐私", "工作/文档"],
+        note: "私人备注不要外泄",
+      },
+    },
+    exportedAt: 1700000300000,
+  });
+
+  const personalSourceId = `ext:${sanitizeAccountKey("chrome", "me@personal.me", undefined, "个人")}`;
+  const workSourceId = `ext:${sanitizeAccountKey("chrome", "work@corp.com", undefined, "工作")}`;
+
+  return {
+    workSourceId,
+    personalSourceId,
+    files: [
+      {
+        name: "personal.json",
+        type: "application/json",
+        data: enc.encode(JSON.stringify(personalPayload)),
+      },
+      {
+        name: "work.json",
+        type: "application/json",
+        data: enc.encode(JSON.stringify(workPayload)),
+      },
+      {
+        name: "meta-backup.json",
+        type: "application/json",
+        data: enc.encode(backupJson),
+      },
+    ],
+  };
+}
+
+describe("Issue #20 / D01 · 导出前确认", () => {
+  test("confirms scope, accounts, count and fields before export; isolates Work, updates all-visible count, blocks empty fallback and cancel", async () => {
+    const { files, workSourceId, personalSourceId } =
+      buildWorkPersonalImportFiles();
+    const writtenExports: { path: string; content: string }[] = [];
+    const memoryFiles = new Map<string, string>();
+
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules: {
+        process: {
+          "default.dataDir": "/mock-data",
+        },
+        "fs/promises": {
+          mkdir: async () => {},
+          writeFile: async (path: string, content: string) => {
+            memoryFiles.set(path, content);
+            if (path.includes("/exports/") && path.endsWith(".html")) {
+              writtenExports.push({ path, content });
+            }
+          },
+          readFile: async (path: string) => {
+            const v = memoryFiles.get(path);
+            if (v === undefined) {
+              const err = new Error("ENOENT") as Error & { code?: string };
+              err.code = "ENOENT";
+              throw err;
+            }
+            return v;
+          },
+          readdir: async () => [],
+          exists: async (path: string) => memoryFiles.has(path),
+          stat: async () => ({ mtimeMs: 0 }),
+          unlink: async (path: string) => {
+            memoryFiles.delete(path);
+          },
+        },
+        "nsh/desktop": {
+          revealPath: async () => {},
+        },
+      },
+    });
+
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+    app.onPick(() => files);
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows(`id:source-chip-${workSourceId}`));
+
+    // Filter to Work source (shows 2 items out of 3 total visible)
+    await app.press(`id:source-chip-${workSourceId}`);
+    await app.waitUntil(() => app.texts().includes("2 条"));
+
+    // Open export confirmation dialog from StatusBar
+    await app.press("id:statusbar-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+
+    // Defaults to Current Results (Work), count = 2, shows only Work account, tags/notes off
+    expect(app.accessibility("id:export-scope-current")?.selected).toBe(true);
+    expect(app.texts()).toContain("将导出 2 条书签");
+    expect(app.shows(`id:export-preview-source-${workSourceId}`)).toBe(true);
+    expect(app.shows(`id:export-preview-source-${personalSourceId}`)).toBe(false);
+    expect(
+      app.accessibility(`id:export-preview-source-${workSourceId}`)?.label,
+    ).toContain("work@corp.com");
+    expect(app.texts()).toContain("原标题");
+    expect(app.texts()).toContain("原始链接");
+    expect(app.texts()).toContain("原目录");
+    expect(app.accessibility("id:export-include-tags-switch")?.checked).toBe(
+      "false",
+    );
+    expect(app.accessibility("id:export-include-notes-switch")?.checked).toBe(
+      "false",
+    );
+
+    // Cancel closes dialog without writing any file
+    await app.press("id:export-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+    expect(writtenExports).toHaveLength(0);
+    expect(app.texts().some((s) => s.includes("已导出"))).toBe(false);
+
+    // Open again from SettingsPage -> General & Backup -> Export Netscape HTML
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-general");
+    await app.press("id:settings-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    expect(app.texts()).toContain("将导出 2 条书签");
+
+    // Switch to All Visible -> preview count updates to 3 and lists both accounts
+    await app.press("id:export-scope-all");
+    expect(app.accessibility("id:export-scope-all")?.selected).toBe(true);
+    expect(app.texts()).toContain("将导出 3 条书签");
+    expect(app.shows(`id:export-preview-source-${workSourceId}`)).toBe(true);
+    expect(app.shows(`id:export-preview-source-${personalSourceId}`)).toBe(true);
+
+    // Confirm All Visible export -> exact 3 records written matching preview count
+    await app.press("id:export-confirm-btn");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+    await app.waitUntil(() => app.texts().some((s) => s.includes("已导出 3 条书签")));
+    expect(writtenExports).toHaveLength(1);
+    expect(
+      parseNetscapeHtml(writtenExports[0]!.content, "verify:all").bookmarks,
+    ).toHaveLength(3);
+
+    // Reopen, switch to Specific Source (Personal), verify switches toggle tags/notes fields, then close without writing
+    await app.press("id:settings-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    await app.press("id:export-scope-source");
+    await app.waitUntil(() => app.shows("id:export-source-picker"));
+    await app.press(`id:export-source-option-${personalSourceId}`);
+    expect(app.texts()).toContain("将导出 2 条书签");
+    expect(app.shows(`id:export-preview-source-${personalSourceId}`)).toBe(true);
+    expect(app.shows(`id:export-preview-source-${workSourceId}`)).toBe(false);
+
+    await app.press("id:export-include-tags-switch");
+    expect(app.accessibility("id:export-include-tags-switch")?.checked).toBe(
+      "true",
+    );
+    await app.press("id:export-include-notes-switch");
+    expect(app.accessibility("id:export-include-notes-switch")?.checked).toBe(
+      "true",
+    );
+    expect(app.texts()).toContain("标签");
+    expect(app.texts()).toContain("备注");
+
+    // Close via close button -> no extra export written
+    await app.press("id:export-dialog-close");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+    expect(writtenExports).toHaveLength(1);
+
+    // Return to library and test empty search result guard (no fallback to all, confirm disabled, no write)
+    await app.press("id:nav-all");
+    await app.type("id:main-search-input", "unmatched-empty-filter-xyz");
+    await app.waitUntil(() => app.texts().includes("0 条"));
+
+    await app.press("id:statusbar-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    expect(app.accessibility("id:export-scope-current")?.selected).toBe(true);
+    expect(app.texts()).toContain("将导出 0 条书签");
+    expect(app.shows("id:export-empty-warning")).toBe(true);
+    expect(app.enabled("id:export-confirm-btn")).toBe(false);
+    expect(writtenExports).toHaveLength(1);
+
+    // Clear search -> reopen under Work filter -> confirm export writes strictly Work's 2 records
+    await app.press("id:export-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+    await app.clear("id:main-search-input");
+    await app.waitUntil(() => app.texts().includes("2 条"));
+    await app.press("id:statusbar-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    expect(app.enabled("id:export-confirm-btn")).toBe(true);
+    await app.press("id:export-confirm-btn");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+    await app.waitUntil(() => app.texts().some((s) => s.includes("已导出 2 条书签")));
+
+    expect(writtenExports).toHaveLength(2);
+    const workHtml = writtenExports[1]!.content;
+    const workParsed = parseNetscapeHtml(workHtml, "verify:e2e-work");
+    expect(workParsed.bookmarks).toHaveLength(2);
+    expect(workHtml).toContain("https://work.internal/rfc");
+    expect(workHtml).toContain("https://shared.example/guide?utm_source=work");
+    expect(workHtml).toContain("工作指南");
+    expect(workHtml).toContain("<DT><H3>工作书签</H3>");
+    expect(workHtml).not.toContain("personal.me");
+    expect(workHtml).not.toContain("私人日记");
+    expect(workHtml).not.toContain("个人私密");
+    expect(workHtml).not.toContain("私人共享标题");
+    expect(workHtml).not.toContain("本地私有自定义标题");
+    expect(workHtml).not.toContain("utm_source=personal");
+    expect(workHtml).not.toContain("个人/隐私");
+    expect(workHtml).not.toContain("TAGS=");
+    expect(workHtml).not.toContain("私人备注不要外泄");
+  });
+
+  test("renders ExportDialog cleanly in English at minimum window width (860x520) with no overflow, untranslated keys, or Chinese text", async () => {
+    const app = await open("./App.tsx", {
+      width: 860,
+      height: 520,
+      platform: "macos",
+      locale: "en-US",
+    });
+
+    await app.waitUntil(() => app.shows("id:statusbar-export-html-btn"));
+    // Empty library check: no Chinese characters, no untranslated keys, confirm disabled
+    await app.press("id:statusbar-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    const emptyTexts = app.texts();
+    expect(emptyTexts).toContain("Export Netscape HTML");
+    expect(emptyTexts).toContain("Current Results");
+    expect(emptyTexts).toContain("Specific Source");
+    expect(emptyTexts).toContain("All Visible");
+    expect(emptyTexts).toContain("Nothing to Export");
+    expect(app.enabled("id:export-confirm-btn")).toBe(false);
+    expect(emptyTexts.filter((s) => /[\u3400-\u9fff]/.test(s))).toEqual([]);
+    expect(
+      emptyTexts.filter((s) => /^((zh-CN|en|exportDialog)\.|.*%\{)/.test(s)),
+    ).toEqual([]);
+
+    // Escape closes dialog cleanly
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:export-confirm-dialog"));
+
+    // Import fixtures, reopen, switch to Specific Source with 5 sources, and verify layout bounds
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:inspector-open-btn"));
+
+    await app.press("id:statusbar-export-html-btn");
+    await app.waitUntil(() => app.shows("id:export-confirm-dialog"));
+    await app.press("id:export-scope-source");
+    await app.waitUntil(() => app.shows("id:export-source-picker"));
+
+    for (const id of [
+      "export-confirm-dialog",
+      "export-scope-current",
+      "export-scope-source",
+      "export-scope-all",
+      "export-cancel-btn",
+      "export-confirm-btn",
+    ]) {
+      const box = app.layout("id:" + id)!;
+      expect([
+        id,
+        box.clipped,
+        box.x >= 0,
+        box.y >= 0,
+        box.x + box.width <= 860,
+        box.y + box.height <= 520,
+      ]).toEqual([id, false, true, true, true, true]);
     }
   });
 });
