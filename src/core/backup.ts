@@ -29,6 +29,181 @@ export interface BackupExportInput {
   exportedAt?: number;
 }
 
+export interface BackupSourceDisclosure {
+  id: string;
+  browser: BrowserKind;
+  name: string;
+  account?: string;
+  profileDir: string;
+  bookmarksPath: string;
+}
+
+export interface BackupExportPreview {
+  metadataRecordCount: number;
+  starredCount: number;
+  notedCount: number;
+  taggedCount: number;
+  customTitleCount: number;
+  hiddenCount: number;
+  sourceCount: number;
+  accounts: string[];
+  paths: string[];
+  sources: BackupSourceDisclosure[];
+  containsSensitiveSourceInfo: boolean;
+}
+
+export interface MetadataMatchReport {
+  totalCount: number;
+  matchedCount: number;
+  pendingCount: number;
+  matchedIds: string[];
+  pendingIds: string[];
+  starredCount: number;
+  notedCount: number;
+  taggedCount: number;
+  customTitleCount: number;
+  hiddenCount: number;
+}
+
+/**
+ * Returns true when a `UserItemMeta` entry holds at least one active piece of
+ * user organization metadata (star, hidden flag, note, custom title, or tag).
+ */
+export function hasMeaningfulUserMeta(meta: UserItemMeta | undefined): boolean {
+  if (!meta) return false;
+  if (meta.starred === true) return true;
+  if (meta.hidden === true) return true;
+  if (typeof meta.note === "string" && meta.note.trim().length > 0) return true;
+  if (typeof meta.title === "string" && meta.title.trim().length > 0) return true;
+  if (Array.isArray(meta.tags) && meta.tags.some((tag) => tag.trim().length > 0)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Inspects what a JSON metadata backup will contain prior to export,
+ * including exact metadata counts and any source account / local path descriptors.
+ */
+export function inspectBackupExport(
+  input: BackupExportInput,
+): BackupExportPreview {
+  let metadataRecordCount = 0;
+  let starredCount = 0;
+  let notedCount = 0;
+  let taggedCount = 0;
+  let customTitleCount = 0;
+  let hiddenCount = 0;
+
+  for (const meta of Object.values(input.userData ?? {})) {
+    if (!hasMeaningfulUserMeta(meta)) continue;
+    metadataRecordCount += 1;
+    if (meta.starred === true) starredCount += 1;
+    if (typeof meta.note === "string" && meta.note.trim().length > 0) {
+      notedCount += 1;
+    }
+    if (Array.isArray(meta.tags) && meta.tags.some((t) => t.trim().length > 0)) {
+      taggedCount += 1;
+    }
+    if (typeof meta.title === "string" && meta.title.trim().length > 0) {
+      customTitleCount += 1;
+    }
+    if (meta.hidden === true) hiddenCount += 1;
+  }
+
+  const accounts: string[] = [];
+  const seenAccounts = new Set<string>();
+  const paths: string[] = [];
+  const seenPaths = new Set<string>();
+  const sources: BackupSourceDisclosure[] = [];
+
+  for (const src of input.sources ?? []) {
+    const account = src.account?.trim() || undefined;
+    const bookmarksPath = src.bookmarksPath.trim();
+    if (account && !seenAccounts.has(account)) {
+      seenAccounts.add(account);
+      accounts.push(account);
+    }
+    if (bookmarksPath && !seenPaths.has(bookmarksPath)) {
+      seenPaths.add(bookmarksPath);
+      paths.push(bookmarksPath);
+    }
+    sources.push({
+      id: src.id,
+      browser: src.browser,
+      name: src.name,
+      ...(account ? { account } : {}),
+      profileDir: src.profileDir,
+      bookmarksPath: src.bookmarksPath,
+    });
+  }
+
+  return {
+    metadataRecordCount,
+    starredCount,
+    notedCount,
+    taggedCount,
+    customTitleCount,
+    hiddenCount,
+    sourceCount: sources.length,
+    accounts,
+    paths,
+    sources,
+    containsSensitiveSourceInfo: accounts.length > 0 || paths.length > 0,
+  };
+}
+
+/**
+ * Compares imported or stored `UserData` against the canonical bookmark IDs
+ * currently loaded in the library, reporting exact matched vs pending counts.
+ */
+export function analyzeMetadataMatch(
+  userData: UserData,
+  libraryItemIds: ReadonlySet<string>,
+): MetadataMatchReport {
+  const matchedIds: string[] = [];
+  const pendingIds: string[] = [];
+  let starredCount = 0;
+  let notedCount = 0;
+  let taggedCount = 0;
+  let customTitleCount = 0;
+  let hiddenCount = 0;
+
+  for (const [id, meta] of Object.entries(userData)) {
+    if (!hasMeaningfulUserMeta(meta)) continue;
+    if (meta.starred === true) starredCount += 1;
+    if (typeof meta.note === "string" && meta.note.trim().length > 0) {
+      notedCount += 1;
+    }
+    if (Array.isArray(meta.tags) && meta.tags.some((t) => t.trim().length > 0)) {
+      taggedCount += 1;
+    }
+    if (typeof meta.title === "string" && meta.title.trim().length > 0) {
+      customTitleCount += 1;
+    }
+    if (meta.hidden === true) hiddenCount += 1;
+
+    if (libraryItemIds.has(id)) {
+      matchedIds.push(id);
+    } else {
+      pendingIds.push(id);
+    }
+  }
+
+  return {
+    totalCount: matchedIds.length + pendingIds.length,
+    matchedCount: matchedIds.length,
+    pendingCount: pendingIds.length,
+    matchedIds,
+    pendingIds,
+    starredCount,
+    notedCount,
+    taggedCount,
+    customTitleCount,
+    hiddenCount,
+  };
+}
+
 export class BackupParseError extends Error {
   readonly code = "E_BACKUP_PARSE" as const;
 
@@ -329,7 +504,9 @@ function validateRule(raw: unknown, index: number): AutoTagRule {
 }
 
 /**
- * Serializes local library state into a versioned JSON backup string (`schemaVersion: 1`).
+ * Serializes local organization metadata (`userData`), source descriptors (`sources`),
+ * collections, and auto-tag rules into a versioned JSON metadata backup string (`schemaVersion: 1`).
+ * Note: bookmark URLs and browser folder trees are NOT stored in this file.
  */
 export function exportBackupJson(input: BackupExportInput): string {
   const payload: BackupPayload = {

@@ -22,6 +22,35 @@ interface GroupBucket {
 }
 
 /**
+ * Computes the stable canonical bookmark ID used as the key in `UserData`.
+ */
+export function canonicalBookmarkId(
+  url: string,
+  normalizeOpts?: Partial<NormalizeOptions>,
+): string | null {
+  const trimmedUrl = url.trim();
+  if (!trimmedUrl) return null;
+  const canonical = normalizeUrl(trimmedUrl, normalizeOpts) || trimmedUrl;
+  return fnv1aHex(canonical);
+}
+
+/**
+ * Collects all canonical bookmark IDs present in a set of raw bookmarks (including items
+ * that may currently be hidden by `UserData`), matching the exact ID derivation of `buildLibrary`.
+ */
+export function collectCanonicalBookmarkIds(
+  raw: readonly RawBookmark[],
+  normalizeOpts?: Partial<NormalizeOptions>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const bm of raw) {
+    const id = canonicalBookmarkId(bm.url, normalizeOpts);
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/**
  * Merges raw bookmarks across sources into canonical LibraryItem entries
  * and overlays locally persisted UserData (tags, notes, stars, custom titles).
  */
@@ -37,7 +66,7 @@ export function buildLibrary(
     const trimmedUrl = bm.url.trim();
     if (!trimmedUrl) continue;
     const canonical = normalizeUrl(trimmedUrl, normalizeOpts) || trimmedUrl;
-    const id = fnv1aHex(canonical);
+    const id = canonicalBookmarkId(trimmedUrl, normalizeOpts)!;
     const title = bm.title.trim();
     const occKey = `${bm.sourceId}\0${bm.guid}`;
 

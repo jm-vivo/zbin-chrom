@@ -22,6 +22,7 @@ import { Button } from "../ui/Button";
 import { SearchField } from "../ui/SearchField";
 import { TagPill } from "../ui/TagPill";
 import { BookmarkRow, ROW_HEIGHT } from "./BookmarkRow";
+import { MetadataImportBanner } from "./MetadataImportBanner";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
 
@@ -185,6 +186,8 @@ export function BookmarkList() {
           </View>
         )}
       </If>
+
+      <MetadataImportBanner />
 
       <List
         testID="bookmark-list"

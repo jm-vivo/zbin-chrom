@@ -1,4 +1,6 @@
 import { describe, expect, open, test } from "nsh/test";
+import { exportBackupJson } from "./src/core/backup";
+import { canonicalBookmarkId } from "./src/core/library";
 import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
@@ -410,5 +412,152 @@ describe("方案 16 · 书签库", () => {
     expect(app.shows("id:inspector-open-btn")).toBe(true);
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
+  });
+});
+
+describe("Issue #34 (D03) · JSON 整理信息备份与空库换机演练", () => {
+  test("discloses JSON vs HTML scope before export, reports 0 matched / N pending on empty import, and aligns metadata after reconnecting bookmarks", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    const urlOne = "https://github.com/longbridge/nsh";
+    const urlTwo = "https://nsh.dev/docs/project-structure/";
+    const idOne = canonicalBookmarkId(urlOne)!;
+    const idTwo = canonicalBookmarkId(urlTwo)!;
+
+    // 1. Check Settings -> General & Backup disclosures before export
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-general");
+    await app.waitUntil(() => app.shows("id:backup-json-disclosure"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:backup-html-disclosure")).toBe(true);
+    expect(app.shows("id:migration-steps-card")).toBe(true);
+    expect(app.shows("id:backup-export-preview")).toBe(true);
+
+    const settingsText = app.texts().join("\n");
+    expect(settingsText).toContain("整理信息备份（JSON）");
+    expect(settingsText).toContain("不含书签网址");
+    expect(settingsText).toContain("Netscape HTML 书签导出");
+    expect(settingsText).toContain("换机与恢复三步路径");
+    expect(settingsText).toContain("当前未连接含账号邮箱或本机路径的来源。");
+
+    // 2. Import JSON metadata backup into an empty library
+    const backupJson = exportBackupJson({
+      exportedAt: 1797673200000,
+      sources: [
+        {
+          id: "chrome:Profile 1",
+          browser: "chrome",
+          profileDir: "Profile 1",
+          name: "工作",
+          account: "migrate@example.com",
+          bookmarksPath: "/Users/oldmac/Library/Application Support/Google/Chrome/Profile 1/Bookmarks",
+          enabled: true,
+        },
+      ],
+      userData: {
+        [idOne]: {
+          starred: true,
+          note: "迁移备注A",
+          tags: ["dev", "migration"],
+        },
+        [idTwo]: {
+          note: "迁移备注B",
+          tags: ["docs"],
+        },
+      },
+    });
+    const enc = new TextEncoder();
+    app.onPick(() => [
+      {
+        name: "org-metadata.json",
+        type: "application/json",
+        data: enc.encode(backupJson),
+      },
+    ]);
+    await app.press("id:settings-import-btn");
+
+    await app.waitUntil(() => app.shows("id:metadata-import-banner"), {
+      timeout: 5000,
+    });
+    const afterJsonText = app.texts().join("\n");
+    expect(afterJsonText).toContain("已匹配：0");
+    expect(afterJsonText).toContain("待匹配：2");
+    expect(afterJsonText).toContain("下一步");
+
+    // Library itself must still be empty (JSON carries zero bookmarks)
+    await app.press("id:nav-all");
+    await app.waitUntil(() => app.shows("id:permission-notice"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:metadata-import-banner")).toBe(true);
+    expect(app.texts().join("\n")).toContain("已匹配：0");
+    expect(app.texts().join("\n")).toContain("待匹配：2");
+
+    // 3. Click next-step button -> reconnect sources page keeps banner visible
+    await app.press("id:metadata-reconnect-sources-btn");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+    expect(app.shows("id:metadata-import-banner")).toBe(true);
+
+    // 4. Import HTML bookmarks export -> banner flips to 2 matched / 0 pending
+    const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>迁移目录</H3>
+  <DL><p>
+    <DT><A HREF="${urlOne}" ADD_DATE="1797604200">GitHub · longbridge/nsh</A>
+    <DT><A HREF="${urlTwo}" ADD_DATE="1797604200">Native Shell Docs</A>
+  </DL><p>
+</DL><p>`;
+    app.onPick(() => [
+      {
+        name: "bookmarks.html",
+        type: "text/html",
+        data: enc.encode(html),
+      },
+    ]);
+    await app.press("id:sources-pick-file-btn");
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("已匹配：2")),
+      { timeout: 5000 },
+    );
+    const alignedText = app.texts().join("\n");
+    expect(alignedText).toContain("已匹配：2");
+    expect(alignedText).toContain("待匹配：0");
+    expect(alignedText).toContain("整理信息已全部对齐");
+
+    // Verify star, note, and tags were restored onto the matched bookmark
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("#migration")),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((t) => t.includes("#dev"))).toBe(true);
+    expect(app.value("id:inspector-note")).toBe("迁移备注A");
+
+    // Verify starred smart view includes the restored starred bookmark
+    await app.press("id:nav-starred");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+
+    // 5. Connect an account-injected source and confirm pre-export preview discloses account & path
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:nav-sources-page");
+    await app.press("id:sources-pick-file-btn");
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-general");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("将包含账号信息：")),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((t) => t.includes("将包含"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("imported://"))).toBe(true);
   });
 });

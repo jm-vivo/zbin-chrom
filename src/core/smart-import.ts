@@ -1,6 +1,6 @@
 import { t } from "nsh/i18n";
 import { parseInjectedPayload, buildInjectedSource } from "./account-bridge";
-import { parseBackupJson } from "./backup";
+import { hasMeaningfulUserMeta, parseBackupJson } from "./backup";
 import { parseBookmarksJson } from "./chrome-parser";
 import { fnv1aHex } from "./hash";
 import { parseNetscapeHtml } from "./html-importer";
@@ -12,6 +12,7 @@ export interface SmartImportResult {
   bookmarks: RawBookmark[];
   tagsByCanonicalUrl: Record<string, string[]>;
   userData?: UserData;
+  backupSources?: Source[];
   summary: string;
 }
 
@@ -91,15 +92,18 @@ export function detectAndImportFile(
         };
       }
 
-      // 1c. 书签中枢 JSON Backup (`schemaVersion` & `userData`)
+      // 1c. 书签中枢 JSON 整理信息备份 (`schemaVersion` & `userData`)
       if ("schemaVersion" in probe && "userData" in probe) {
         const backup = parseBackupJson(trimmed);
-        const count = Object.keys(backup.userData).length;
+        const count = Object.values(backup.userData).filter(
+          hasMeaningfulUserMeta,
+        ).length;
         return {
           kind: "json-backup",
           bookmarks: [],
           tagsByCanonicalUrl: {},
           userData: backup.userData,
+          backupSources: backup.sources,
           summary: t("importFile.backup", { count }),
         };
       }

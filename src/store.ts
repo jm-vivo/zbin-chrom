@@ -42,7 +42,15 @@ import {
   type AiRunHandle,
   type AiRunProgress,
 } from "./core/ai-runner";
-import { BackupParseError, exportBackupJson, mergeUserData } from "./core/backup";
+import {
+  analyzeMetadataMatch,
+  BackupParseError,
+  exportBackupJson,
+  inspectBackupExport,
+  mergeUserData,
+  type BackupExportPreview,
+  type MetadataMatchReport,
+} from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
 import {
@@ -57,7 +65,11 @@ import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
-import { buildLibrary, findDuplicates } from "./core/library";
+import {
+  buildLibrary,
+  collectCanonicalBookmarkIds,
+  findDuplicates,
+} from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
@@ -116,6 +128,22 @@ export interface OrganizeReport {
   providerLabel?: string;
 }
 
+export interface MetadataImportState {
+  importedAt: number;
+  fileName: string;
+  userData: UserData;
+  backupSourceCount: number;
+  backupAccounts: string[];
+  dismissed: boolean;
+}
+
+export interface MetadataImportReport extends MetadataMatchReport {
+  importedAt: number;
+  fileName: string;
+  backupSourceCount: number;
+  backupAccounts: string[];
+}
+
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const _sources = signal<Source[]>([]);
@@ -171,6 +199,7 @@ const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
+const _metadataImportState = signal<MetadataImportState | null>(null);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
@@ -392,6 +421,47 @@ export function appLocale(): "zh-CN" | "en" {
 const _enabledSourceIds = computed(
   () => new Set(_sources().filter((s) => s.enabled).map((s) => s.id)),
 );
+
+const _enabledCanonicalIds = computed<ReadonlySet<string>>(() => {
+  const enabled = _enabledSourceIds();
+  const filteredRaw = _rawBookmarks().filter((b) => enabled.has(b.sourceId));
+  return collectCanonicalBookmarkIds(filteredRaw, _normalizeOptions());
+});
+
+const _backupExportPreview = computed<BackupExportPreview>(() =>
+  inspectBackupExport({
+    sources: _sources(),
+    userData: _userData(),
+    rules: [...DEFAULT_AUTO_TAG_RULES],
+  }),
+);
+
+export function backupExportPreview(): BackupExportPreview {
+  return _backupExportPreview();
+}
+
+const _metadataImportReport = computed<MetadataImportReport | null>(() => {
+  const state = _metadataImportState();
+  if (!state || state.dismissed) return null;
+  const match = analyzeMetadataMatch(state.userData, _enabledCanonicalIds());
+  return {
+    ...match,
+    importedAt: state.importedAt,
+    fileName: state.fileName,
+    backupSourceCount: state.backupSourceCount,
+    backupAccounts: state.backupAccounts,
+  };
+});
+
+export function metadataImportReport(): MetadataImportReport | null {
+  return _metadataImportReport();
+}
+
+export function dismissMetadataImportReport(): void {
+  _metadataImportState.update((prev) =>
+    prev ? { ...prev, dismissed: true } : null,
+  );
+}
 
 const _items = computed<LibraryItem[]>(() => {
   const enabled = _enabledSourceIds();
@@ -1175,7 +1245,11 @@ async function applyImportedEntries(
   entries: { name: string; content: string }[],
 ): Promise<number> {
   let totalBookmarks = 0;
-  let restoredMetaCount = 0;
+  let hasJsonBackup = false;
+  let lastBackupFileName = "";
+  let backupSourceCount = 0;
+  const backupAccounts = new Set<string>();
+  let importedMeta: UserData = {};
   const summaries: string[] = [];
   const opts = untracked(() => _normalizeOptions());
   const addedSources: Source[] = [];
@@ -1189,8 +1263,17 @@ async function applyImportedEntries(
       summaries.push(res.summary);
 
       if (res.kind === "json-backup" && res.userData) {
+        hasJsonBackup = true;
+        lastBackupFileName = entry.name;
         updatedUserData = mergeUserData(updatedUserData, res.userData);
-        restoredMetaCount += Object.keys(res.userData).length;
+        importedMeta = mergeUserData(importedMeta, res.userData);
+        if (res.backupSources) {
+          backupSourceCount += res.backupSources.length;
+          for (const src of res.backupSources) {
+            const acc = src.account?.trim();
+            if (acc) backupAccounts.add(acc);
+          }
+        }
         userDataDirty = true;
         continue;
       }
@@ -1227,8 +1310,35 @@ async function applyImportedEntries(
     schedulePersist();
   }
 
+  const addedIds = new Set(addedSources.map((s) => s.id));
+  let matchReport: MetadataMatchReport | null = null;
+  if (hasJsonBackup) {
+    const nextEnabledIds = new Set(untracked(() => _enabledSourceIds()));
+    for (const s of addedSources) {
+      if (s.enabled) nextEnabledIds.add(s.id);
+    }
+    const nextRaw = addedSources.length > 0
+      ? [
+          ...untracked(() => _rawBookmarks()).filter((b) => !addedIds.has(b.sourceId)),
+          ...addedRaw,
+        ]
+      : untracked(() => _rawBookmarks());
+    const canonicalIds = collectCanonicalBookmarkIds(
+      nextRaw.filter((b) => nextEnabledIds.has(b.sourceId)),
+      opts,
+    );
+    matchReport = analyzeMetadataMatch(importedMeta, canonicalIds);
+    _metadataImportState.set({
+      importedAt: Date.now(),
+      fileName: lastBackupFileName,
+      userData: importedMeta,
+      backupSourceCount,
+      backupAccounts: Array.from(backupAccounts),
+      dismissed: false,
+    });
+  }
+
   if (addedSources.length > 0) {
-    const addedIds = new Set(addedSources.map((s) => s.id));
     batch(() => {
       _sources.update((prev) => [
         ...prev.filter((s) => !addedIds.has(s.id)),
@@ -1245,9 +1355,32 @@ async function applyImportedEntries(
       setSourceFilter(null);
       _selectedId.set(null);
     });
-    showToast(t("toast.imported", { summary: summaries.join(" · ") }));
-  } else if (restoredMetaCount > 0) {
-    showToast(t("toast.restored", { count: restoredMetaCount }));
+    if (matchReport) {
+      showToast(
+        t("toast.importedWithMetadata", {
+          summary: summaries.join(" · "),
+          matched: matchReport.matchedCount,
+          pending: matchReport.pendingCount,
+        }),
+      );
+    } else {
+      showToast(t("toast.imported", { summary: summaries.join(" · ") }));
+    }
+  } else if (matchReport) {
+    if (matchReport.totalCount === 0) {
+      showToast(t("toast.metadataEmpty"));
+    } else if (matchReport.pendingCount > 0) {
+      showToast(
+        t("toast.metadataPending", {
+          matched: matchReport.matchedCount,
+          pending: matchReport.pendingCount,
+        }),
+      );
+    } else {
+      showToast(
+        t("toast.metadataMatched", { matched: matchReport.matchedCount }),
+      );
+    }
   }
 
   return totalBookmarks;

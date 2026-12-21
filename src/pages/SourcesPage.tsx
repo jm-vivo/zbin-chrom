@@ -2,6 +2,7 @@ import { Scroll, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
+import { MetadataImportBanner } from "../components/MetadataImportBanner";
 import { getBrowserMeta } from "../core/browsers";
 import type { SourceOrigin } from "../core/types";
 import {
@@ -86,6 +87,8 @@ export function SourcesPage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        <MetadataImportBanner />
+
         {/* Hero Card: Zero-jargon 3-step multi-Google-account live injection */}
         <View
           testID="account-connect-wizard"
