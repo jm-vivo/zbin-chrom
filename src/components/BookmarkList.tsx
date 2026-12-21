@@ -4,6 +4,7 @@ import { TAG_TONE_LABELS, type TagTone } from "../core/tag-tone";
 import type { SortField } from "../core/types";
 import {
   activeView,
+  inAppSearchDisplay,
   openItem,
   query,
   results,
@@ -106,7 +107,7 @@ export function BookmarkList() {
         testID="main-search-input"
         value={query()}
         placeholder={t("rail.search", { count: viewCounts().all })}
-        shortcutHint="⌘K"
+        shortcutHint={inAppSearchDisplay()}
         actionLabel={extraView() ? t(extraView()!.label) : t("rail.filters")}
         actionActive={filtersOpen() || !!extraView()}
         onAction={() => filtersOpen.update((open) => !open)}

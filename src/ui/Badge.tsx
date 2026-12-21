@@ -45,10 +45,12 @@ export function Badge(props: {
 export function Kbd(props: {
   children: string;
   tone?: "default" | "popover";
+  testID?: string;
 }) {
   const isPopover = () => props.tone === "popover";
   return (
     <View
+      testID={props.testID}
       class="rounded-(--radius) border px-1.5 py-0.5"
       classList={{
         "border-border bg-muted": !isPopover(),
