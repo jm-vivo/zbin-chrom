@@ -56,7 +56,7 @@ function countTreeBookmarks(nodes) {
   while (stack.length) {
     const n = stack.pop();
     if (!n) continue;
-    if (n.url) count += 1;
+    if (typeof n.url === "string" && n.url.trim()) count += 1;
     if (Array.isArray(n.children)) stack.push(...n.children);
   }
   return count;
@@ -111,12 +111,15 @@ async function syncCurrentAccount(overrideLabel) {
   }
 
   const result = await resp.json();
-  const bookmarkCount = result.bookmarkCount ?? countTreeBookmarks(tree);
+  const bookmarkCount =
+    result.rawCount ?? result.bookmarkCount ?? countTreeBookmarks(tree);
+  const syncedAt = result.syncedAt ?? payload.syncedAt;
 
   await chrome.storage.local.set({
     customLabel: label,
-    lastSyncAt: payload.syncedAt,
+    lastSyncAt: syncedAt,
     lastCount: bookmarkCount,
+    lastRawCount: bookmarkCount,
   });
 
   try {
@@ -135,6 +138,8 @@ async function syncCurrentAccount(overrideLabel) {
     accountEmail: account.email,
     profileName: label,
     bookmarkCount,
+    rawCount: bookmarkCount,
+    syncedAt,
     accountsCount: result.accountsCount ?? 1,
   };
 }
@@ -202,11 +207,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       } catch {
         bridge = null;
       }
+      const rawCount = countTreeBookmarks(tree);
       sendResponse({
         ok: true,
         browser: detectBrowserKind(),
         accountEmail: account.email,
-        bookmarkCount: countTreeBookmarks(tree),
+        bookmarkCount: rawCount,
+        rawCount,
         prefs,
         bridge,
       });

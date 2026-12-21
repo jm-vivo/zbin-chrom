@@ -68,6 +68,7 @@ export function detectAndImportFile(
           bookmarksPath: `imported://${fileName}`,
           enabled: true,
           lastSyncedAt: now,
+          lastRawCount: bookmarks.length,
         };
         return {
           kind: "chrome-bookmarks",
@@ -122,6 +123,7 @@ export function detectAndImportFile(
       bookmarksPath: `imported://${fileName}`,
       enabled: true,
       lastSyncedAt: now,
+      lastRawCount: parsed.bookmarks.length,
     };
     return {
       kind: "netscape-html",

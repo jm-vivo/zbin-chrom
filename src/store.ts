@@ -10,6 +10,7 @@ import {
   readInjectedSignature,
   removeImportedSource,
   removeInjectedAccount,
+  saveBridgeCountSummary,
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
@@ -57,7 +58,7 @@ import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
-import { buildLibrary, findDuplicates } from "./core/library";
+import { buildLibrary, findDuplicates, summarizeLibraryCounts } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
@@ -94,12 +95,14 @@ import type {
   ActiveView,
   DiscoveryError,
   HealthState,
+  LibraryCountSummary,
   LibraryItem,
   NormalizeOptions,
   RawBookmark,
   SearchHit,
   SortField,
   Source,
+  SourceCountBreakdown,
   UserData,
   UserItemMeta,
 } from "./core/types";
@@ -176,6 +179,7 @@ let _initializedUserData = false;
 let _initializedProviders = false;
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
+let _persistBridgeCountsTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
@@ -506,6 +510,25 @@ export function viewCounts(): ViewCounts {
   return _viewCounts();
 }
 
+const _countSummary = computed<LibraryCountSummary>(() =>
+  summarizeLibraryCounts(
+    _sources(),
+    _rawBookmarks(),
+    _userData(),
+    _normalizeOptions(),
+  ),
+);
+
+export function countSummary(): LibraryCountSummary {
+  return _countSummary();
+}
+
+export function sourceCountBreakdown(
+  sourceId: string,
+): SourceCountBreakdown | undefined {
+  return _countSummary().bySource[sourceId];
+}
+
 const _tagTree = computed<TagTree>(() =>
   buildTagTree(_items(), _tagTreeSort()),
 );
@@ -680,6 +703,18 @@ function schedulePersist(): void {
   }, 500);
 }
 
+function schedulePersistBridgeCounts(): void {
+  if (untracked(() => _bridgeStatus()) !== "running") return;
+  if (_persistBridgeCountsTimer !== undefined) {
+    clearTimeout(_persistBridgeCountsTimer);
+  }
+  _persistBridgeCountsTimer = setTimeout(() => {
+    _persistBridgeCountsTimer = undefined;
+    if (untracked(() => _bridgeStatus()) !== "running") return;
+    void saveBridgeCountSummary(untracked(() => _countSummary()));
+  }, 150) as unknown as number;
+}
+
 function updateItemMeta(
   id: string,
   updater: (prev: UserItemMeta) => UserItemMeta,
@@ -786,9 +821,20 @@ export function toggleSource(sourceId: string): void {
   batch(() => {
     if (_sourceFilter() === sourceId) setSourceFilter(null);
     _sources.update((list) =>
-      list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
+      list.map((s) => {
+        if (s.id !== sourceId) return s;
+        const currentRaw = untracked(
+          () => _countSummary().bySource[sourceId]?.rawCount,
+        );
+        return {
+          ...s,
+          enabled: !s.enabled,
+          lastRawCount: currentRaw ?? s.lastRawCount,
+        };
+      }),
     );
   });
+  schedulePersistBridgeCounts();
 }
 
 export function toggleStar(id: string): void {
@@ -930,6 +976,7 @@ export function hideItem(id: string): void {
   if (_selectedId() === id) {
     _selectedId.set(null);
   }
+  schedulePersistBridgeCounts();
   showToast(t("toast.hidden"));
 }
 
@@ -942,6 +989,7 @@ export function setNormalizeOption<K extends keyof NormalizeOptions>(
   value: NormalizeOptions[K],
 ): void {
   _normalizeOptions.update((prev) => ({ ...prev, [key]: value }));
+  schedulePersistBridgeCounts();
 }
 
 export function setAppLocale(next: "zh-CN" | "en"): void {
@@ -973,9 +1021,18 @@ export async function syncAll(options?: {
       }
     }
 
-    const prevEnabled = new Map(
-      untracked(() => _sources()).map((s) => [s.id, s.enabled]),
-    );
+    const prevSources = untracked(() => _sources());
+    const prevSourcesById = new Map(prevSources.map((s) => [s.id, s]));
+    const prevRawBySource = new Map<string, RawBookmark[]>();
+    for (const bm of untracked(() => _rawBookmarks())) {
+      let list = prevRawBySource.get(bm.sourceId);
+      if (!list) {
+        list = [];
+        prevRawBySource.set(bm.sourceId, list);
+      }
+      list.push(bm);
+    }
+
     const [discovered, injected, imported] = await Promise.all([
       discoverSources(),
       loadInjectedAccounts(),
@@ -983,30 +1040,43 @@ export async function syncAll(options?: {
     ]);
 
     const now = Date.now();
-    const localSources: Source[] = discovered.sources.map((s) => ({
-      ...s,
-      origin: "local",
-      enabled: prevEnabled.get(s.id) ?? true,
-      lastSyncedAt: now,
-    }));
-
+    const localSources: Source[] = [];
     const localRaw: RawBookmark[] = [];
-    for (const src of localSources) {
+    for (const s of discovered.sources) {
+      const prev = prevSourcesById.get(s.id);
+      const enabled = prev?.enabled ?? true;
+      let lastRawCount = prev?.lastRawCount;
+      let lastSyncedAt = prev?.lastSyncedAt;
       try {
-        const text = await fs.readFile(src.bookmarksPath, "utf8");
-        localRaw.push(...parseBookmarksJson(text, src.id));
+        const text = await fs.readFile(s.bookmarksPath, "utf8");
+        const parsed = parseBookmarksJson(text, s.id);
+        localRaw.push(...parsed);
+        lastRawCount = parsed.length;
+        lastSyncedAt = now;
       } catch {
-        // Keep other sources syncing cleanly
+        // Keep previous raw snapshot/count if read fails (especially while disabled)
+        const prevRaw = prevRawBySource.get(s.id);
+        if (prevRaw && prevRaw.length > 0) {
+          localRaw.push(...prevRaw);
+          lastRawCount = prevRaw.length;
+        }
       }
+      localSources.push({
+        ...s,
+        origin: "local",
+        enabled,
+        lastSyncedAt: lastSyncedAt ?? now,
+        lastRawCount,
+      });
     }
 
     const injectedSources: Source[] = injected.sources.map((s) => ({
       ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
+      enabled: prevSourcesById.get(s.id)?.enabled ?? true,
     }));
     const importedSources: Source[] = imported.sources.map((s) => ({
       ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
+      enabled: prevSourcesById.get(s.id)?.enabled ?? true,
     }));
 
     // Order: live extension accounts first, then local discovered profiles, then imported files
@@ -1034,6 +1104,7 @@ export async function syncAll(options?: {
       _lastSyncedAt.set(now);
       _syncStatus.set("ready");
     });
+    schedulePersistBridgeCounts();
 
     if (!options?.silent && mergedSources.length > 0) {
       const extPart =
@@ -1052,6 +1123,9 @@ export async function syncAll(options?: {
 export async function ensureBridgeStarted(): Promise<void> {
   await startLocalBridge((status) => {
     _bridgeStatus.set(status);
+    if (status === "running") {
+      schedulePersistBridgeCounts();
+    }
   });
 }
 
@@ -1196,7 +1270,11 @@ async function applyImportedEntries(
       }
 
       if (res.source && res.bookmarks.length > 0) {
-        const persisted = { ...res.source, origin: "imported" as const };
+        const persisted = {
+          ...res.source,
+          origin: "imported" as const,
+          lastRawCount: res.bookmarks.length,
+        };
         await saveImportedSource(persisted, res.bookmarks);
         addedSources.push(persisted);
         addedRaw.push(...res.bookmarks);
@@ -1246,8 +1324,10 @@ async function applyImportedEntries(
       _selectedId.set(null);
     });
     showToast(t("toast.imported", { summary: summaries.join(" · ") }));
+    schedulePersistBridgeCounts();
   } else if (restoredMetaCount > 0) {
     showToast(t("toast.restored", { count: restoredMetaCount }));
+    schedulePersistBridgeCounts();
   }
 
   return totalBookmarks;
@@ -1343,6 +1423,7 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
     _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
     if (_sourceFilter() === sourceId) setSourceFilter(null);
   });
+  schedulePersistBridgeCounts();
   showToast(t("toast.removed", { source: src.account ?? src.name }));
 }
 
@@ -1520,6 +1601,7 @@ export async function runAutoOrganize(): Promise<OrganizeSummary> {
     _duplicateChoices.set({});
   });
   schedulePersist();
+  schedulePersistBridgeCounts();
 
   const parts: string[] = [];
   if (summary.tagsAddedCount > 0) parts.push(t("toast.tags", { count: summary.tagsAddedCount }));
@@ -1936,6 +2018,7 @@ export function undoLastOrganize(): boolean {
       _lastOrganizeReport.set(null);
     });
     schedulePersist();
+    schedulePersistBridgeCounts();
     showToast(t("toast.undoAI"));
     return true;
   }
@@ -1951,6 +2034,7 @@ export function undoLastOrganize(): boolean {
     _lastOrganizeReport.set(null);
   });
   schedulePersist();
+  schedulePersistBridgeCounts();
   showToast(t("toast.undo"));
   return true;
 }
@@ -1979,6 +2063,7 @@ export function importNetscapeHtml(
     bookmarksPath: `imported://${sourceName}`,
     enabled: true,
     lastSyncedAt: now,
+    lastRawCount: parsed.bookmarks.length,
   };
 
   batch(() => {
@@ -2003,6 +2088,7 @@ export function importNetscapeHtml(
     }
   });
   schedulePersist();
+  schedulePersistBridgeCounts();
   showToast(t("toast.html", { count: parsed.bookmarks.length, source: sourceName }));
   return parsed.bookmarks.length;
 }

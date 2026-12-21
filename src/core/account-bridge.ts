@@ -3,7 +3,13 @@ import { join } from "path";
 import process from "process";
 import type { ChildProcess } from "process";
 import { fnv1aHex } from "./hash";
-import type { BrowserKind, RawBookmark, Source } from "./types";
+import type {
+  BrowserKind,
+  LibraryCountSummary,
+  RawBookmark,
+  Source,
+  SourceCountBreakdown,
+} from "./types";
 
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = 49271;
@@ -225,6 +231,7 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
     enabled: true,
     lastSyncedAt: payload.syncedAt,
     mtimeMs: payload.syncedAt,
+    lastRawCount: bookmarks.length,
   };
 
   return { source, bookmarks };
@@ -240,6 +247,60 @@ function resolveImportedDir(dataDirOverride?: string | null): string | null {
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
   return join(base, "imported");
+}
+
+function resolveBridgeSummaryPath(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "source-counts.json");
+}
+
+export interface BridgeCountSummaryPayload {
+  schemaVersion: 1;
+  updatedAt: number;
+  bySource: Record<string, SourceCountBreakdown>;
+  totalRawCount: number;
+  enabledRawCount: number;
+  sourceVisibleSum: number;
+  libraryVisibleCount: number;
+  crossSourceDedupReducedCount: number;
+  sharedVisibleItemCount: number;
+  disabledSourceCount: number;
+}
+
+/**
+ * Persists the desktop's latest per-source and whole-library count summary to
+ * `${dataDir}/source-counts.json` so the local HTTP bridge can align extension
+ * popup counts against the exact same received batch (`batchSyncedAt` + `rawCount`).
+ */
+export async function saveBridgeCountSummary(
+  summary: LibraryCountSummary,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveBridgeSummaryPath(dataDirOverride);
+  if (!filePath) return false;
+  try {
+    const dir = dataDirOverride ?? process.dataDir;
+    if (dir && dir.trim()) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    const payload: BridgeCountSummaryPayload = {
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      bySource: summary.bySource,
+      totalRawCount: summary.totalRawCount,
+      enabledRawCount: summary.enabledRawCount,
+      sourceVisibleSum: summary.sourceVisibleSum,
+      libraryVisibleCount: summary.libraryVisibleCount,
+      crossSourceDedupReducedCount: summary.crossSourceDedupReducedCount,
+      sharedVisibleItemCount: summary.sharedVisibleItemCount,
+      disabledSourceCount: summary.disabledSourceCount,
+    };
+    await fs.writeFile(filePath, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -351,7 +412,11 @@ export async function loadImportedSources(
         typeof parsed.source.id === "string" &&
         Array.isArray(parsed.bookmarks)
       ) {
-        sources.push({ ...parsed.source, origin: "imported" });
+        sources.push({
+          ...parsed.source,
+          origin: "imported",
+          lastRawCount: parsed.source.lastRawCount ?? parsed.bookmarks.length,
+        });
         rawBookmarks.push(...parsed.bookmarks);
       }
     } catch {
@@ -469,6 +534,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
+SUMMARY_FILE = os.path.join(os.path.dirname(INJECTED_DIR), "source-counts.json")
 MAX_BYTES = 32 * 1024 * 1024
 os.makedirs(INJECTED_DIR, exist_ok=True)
 
@@ -493,7 +559,44 @@ def count_urls(nodes):
             stack.extend(children)
     return total
 
-def list_accounts():
+def load_desktop_summary():
+    try:
+        with open(SUMMARY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+def build_library_summary(summary):
+    if not isinstance(summary, dict) or "libraryVisibleCount" not in summary:
+        return None
+    return {
+        "updatedAt": int(summary.get("updatedAt") or 0),
+        "totalRawCount": int(summary.get("totalRawCount") or 0),
+        "enabledRawCount": int(summary.get("enabledRawCount") or 0),
+        "sourceVisibleSum": int(summary.get("sourceVisibleSum") or 0),
+        "libraryVisibleCount": int(summary.get("libraryVisibleCount") or 0),
+        "crossSourceDedupReducedCount": int(summary.get("crossSourceDedupReducedCount") or 0),
+        "sharedVisibleItemCount": int(summary.get("sharedVisibleItemCount") or 0),
+        "disabledSourceCount": int(summary.get("disabledSourceCount") or 0),
+    }
+
+def _opt_int(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+def list_accounts(desktop_summary=None):
+    if desktop_summary is None:
+        desktop_summary = load_desktop_summary()
+    by_source = desktop_summary.get("bySource") if isinstance(desktop_summary, dict) else None
+    if not isinstance(by_source, dict):
+        by_source = {}
     items = []
     try:
         for fn in sorted(os.listdir(INJECTED_DIR)):
@@ -503,13 +606,35 @@ def list_accounts():
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
-                items.append({
+                source_id = f"ext:{fn[:-5]}"
+                synced_at = int(d.get("syncedAt") or 0)
+                raw_count = count_urls(d.get("bookmarks", []))
+                item = {
+                    "sourceId": source_id,
                     "browser": d.get("browser", "chrome"),
                     "profileName": d.get("profileName", ""),
                     "accountEmail": d.get("accountEmail", ""),
-                    "syncedAt": d.get("syncedAt", 0),
-                    "bookmarkCount": count_urls(d.get("bookmarks", [])),
-                })
+                    "syncedAt": synced_at,
+                    "bookmarkCount": raw_count,
+                    "rawCount": raw_count,
+                }
+                entry = by_source.get(source_id)
+                if (
+                    isinstance(entry, dict)
+                    and _opt_int(entry.get("batchSyncedAt")) == synced_at
+                    and _opt_int(entry.get("rawCount")) == raw_count
+                ):
+                    item["desktopCounts"] = {
+                        "enabled": bool(entry.get("enabled", True)),
+                        "batchSyncedAt": int(entry.get("batchSyncedAt") or 0),
+                        "rawCount": int(entry.get("rawCount") or 0),
+                        "uniqueCount": int(entry.get("uniqueCount") or 0),
+                        "dedupReducedCount": int(entry.get("dedupReducedCount") or 0),
+                        "hiddenCount": int(entry.get("hiddenCount") or 0),
+                        "enabledVisibleCount": int(entry.get("enabledVisibleCount") or 0),
+                        "visibleCount": int(entry.get("visibleCount") or 0),
+                    }
+                items.append(item)
             except Exception:
                 pass
     except Exception:
@@ -542,17 +667,27 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health" or self.path == "/api/health":
-            accs = list_accounts()
-            self._send_json(200, {
+            summary = load_desktop_summary()
+            accs = list_accounts(summary)
+            payload = {
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
                 "accountsCount": len(accs),
                 "accounts": accs,
-            })
+            }
+            lib_summary = build_library_summary(summary)
+            if lib_summary is not None:
+                payload["librarySummary"] = lib_summary
+            self._send_json(200, payload)
             return
         if self.path == "/api/accounts":
-            self._send_json(200, {"ok": True, "accounts": list_accounts()})
+            summary = load_desktop_summary()
+            payload = {"ok": True, "accounts": list_accounts(summary)}
+            lib_summary = build_library_summary(summary)
+            if lib_summary is not None:
+                payload["librarySummary"] = lib_summary
+            self._send_json(200, payload)
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -611,6 +746,8 @@ class Handler(BaseHTTPRequestHandler):
             "sourceId": f"ext:{key}",
             "accountLabel": email or profile,
             "bookmarkCount": cnt,
+            "rawCount": cnt,
+            "syncedAt": payload["syncedAt"],
             "accountsCount": len(list_accounts()),
         })
 

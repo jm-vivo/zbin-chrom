@@ -28,5 +28,12 @@ describe("extension-bundle", () => {
 
     // Embedded icon128.png starts with PNG magic header in base64 ("iVBORw")
     expect(EXTENSION_ICON_PNG_BASE64.startsWith("iVBORw")).toBe(true);
+
+    // Issue #30 (S07): popup aligns raw vs visible counts for the same batch
+    expect(EXTENSION_TEXT_FILES["popup.html"]).toContain("原始 0 条");
+    expect(EXTENSION_TEXT_FILES["popup.js"]).toContain("收到 ${rawCount} 条 · 可见 ${dc.visibleCount} 条");
+    expect(EXTENSION_TEXT_FILES["popup.js"]).toContain("去重减少");
+    expect(EXTENSION_TEXT_FILES["popup.js"]).toContain("不能直接相加");
+    expect(EXTENSION_TEXT_FILES["background.js"]).toContain("rawCount");
   });
 });

@@ -2,7 +2,7 @@ import { computed, effect, Scroll, signal, Text, View, type ScrollRef, type View
 import { Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { Source } from "../core/types";
-import { formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts } from "../store";
+import { formatSourceLabel, setSourceFilter, sourceCountBreakdown, sourceFilter, sources, viewCounts } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
 
@@ -10,6 +10,13 @@ function SourceChip(props: { source?: Source; label: string; maxWidth?: number; 
   let chip: ViewRef | undefined;
   const id = () => props.source?.id ?? null;
   const selected = () => sourceFilter() === id();
+  const tooltipText = () => {
+    if (!props.source) return props.label;
+    const b = sourceCountBreakdown(props.source.id);
+    const who = props.source.account ?? props.label;
+    if (!b) return who;
+    return `${who} · ${t("sources.batchSummary", { raw: b.rawCount, visible: b.visibleCount })}`;
+  };
   effect(() => {
     if (selected() && props.maxWidth) chip?.reveal({ horizontal: "nearest", animated: false });
   });
@@ -20,7 +27,7 @@ function SourceChip(props: { source?: Source; label: string; maxWidth?: number; 
       role="button"
       accessibilityLabel={props.label}
       accessibilityState={{ selected: selected() }}
-      tooltip={<Hint text={props.source?.account ?? props.label} />}
+      tooltip={<Hint text={tooltipText()} />}
       onPress={() => setSourceFilter(id())}
       style={{ maxWidth: props.maxWidth, width: props.fill ? props.maxWidth : undefined }}
       class="h-7 shrink-0 flex-row items-center justify-center gap-1.5 rounded-full border px-2.5 transition-colors"

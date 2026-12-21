@@ -84,6 +84,8 @@ describe("account-bridge", () => {
     expect(source.account).toBe("alice@company.dev");
     expect(source.name).toBe("工作账号");
     expect(source.origin).toBe("extension");
+    expect(source.lastRawCount).toBe(3);
+    expect(source.lastSyncedAt).toBe(1797673200000);
     expect(bookmarks).toHaveLength(3);
 
     // Same Google email produces identical deterministic key even if profile label changes

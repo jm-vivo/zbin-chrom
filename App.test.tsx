@@ -411,4 +411,100 @@ describe("方案 16 · 书签库", () => {
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
   });
+
+  test("Issue #30 (S07): explains raw 3 / dedup 1 / hidden 1 / visible 1, disable/re-enable, and cross-source overlap", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+
+    const t1Html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
+<DL><p>
+  <DT><H3>T1</H3>
+  <DL><p>
+    <DT><A HREF="https://s07.example.com/docs/" ADD_DATE="1797604200">T1 主文档</A>
+    <DT><A HREF="https://www.s07.example.com/docs?utm_source=hn#top" ADD_DATE="1797604300">T1 追踪副本</A>
+    <DT><A HREF="https://s07-hidden.example.com/secret" ADD_DATE="1797604400">T1 待隐藏书签</A>
+  </DL><p>
+</DL><p>`;
+    app.onPick(() => [
+      {
+        name: "t1_account.html",
+        type: "text/html",
+        data: new TextEncoder().encode(t1Html),
+      },
+    ]);
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("T1 待隐藏书签")),
+      { timeout: 5000 },
+    );
+
+    // Hide 1 unique bookmark
+    await app.press("T1 待隐藏书签");
+    await app.waitUntil(
+      () => app.texts().includes("从库中隐藏"),
+      { timeout: 5000 },
+    );
+    await app.press("从库中隐藏");
+    await app.waitUntil(
+      () => !app.texts().some((t) => t.includes("T1 待隐藏书签")),
+      { timeout: 5000 },
+    );
+
+    // Navigate to SourcesPage and inspect exact T1 batch breakdown
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+    expect(app.shows("id:library-count-summary")).toBe(true);
+    expect(app.texts()).toContain("收到 3 条 · 可见 1 条");
+
+    // Find the toggle button by pressing via text since source id is hashed
+    await app.press("明细 ▾");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("去重减少 1")),
+      { timeout: 5000 },
+    );
+    const expandedTexts = app.texts();
+    expect(expandedTexts).toContain("原始 3");
+    expect(expandedTexts).toContain("去重减少 1");
+    expect(expandedTexts).toContain("隐藏 1");
+    expect(expandedTexts).toContain("可见 1");
+
+    // Disable source -> preserves received 3, shows visible 0
+    await app.press("role:switch");
+    await app.waitUntil(
+      () => app.texts().includes("收到 3 条 · 可见 0 条"),
+      { timeout: 5000 },
+    );
+    expect(
+      app.texts().some((t) => t.includes("保留上次收到 3 条")),
+    ).toBe(true);
+
+    // Re-enable source -> restores visible 1
+    await app.press("role:switch");
+    await app.waitUntil(
+      () => app.texts().includes("收到 3 条 · 可见 1 条"),
+      { timeout: 5000 },
+    );
+    expect(app.texts()).toContain("可见 1");
+
+    // Import multi-source sample fixtures with shared links and verify cross-source explanation
+    app.onPick(() => buildSampleImportFiles());
+    await app.press("id:sources-pick-file-btn");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("跨来源重复")),
+      { timeout: 5000 },
+    );
+    expect(
+      app.texts().some((t) => t.includes("不能直接相加")),
+    ).toBe(true);
+  });
 });

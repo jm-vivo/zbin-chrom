@@ -23,6 +23,30 @@ export interface Source {
   enabled: boolean;
   lastSyncedAt?: number;
   mtimeMs?: number;
+  lastRawCount?: number;
+}
+
+export interface SourceCountBreakdown {
+  sourceId: string;
+  enabled: boolean;
+  batchSyncedAt?: number;
+  rawCount: number;
+  uniqueCount: number;
+  dedupReducedCount: number;
+  hiddenCount: number;
+  enabledVisibleCount: number;
+  visibleCount: number;
+}
+
+export interface LibraryCountSummary {
+  bySource: Record<string, SourceCountBreakdown>;
+  totalRawCount: number;
+  enabledRawCount: number;
+  sourceVisibleSum: number;
+  libraryVisibleCount: number;
+  crossSourceDedupReducedCount: number;
+  sharedVisibleItemCount: number;
+  disabledSourceCount: number;
 }
 
 export interface RawBookmark {
