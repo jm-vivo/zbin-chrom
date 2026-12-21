@@ -10,6 +10,22 @@ export type HealthState = "ok" | "dead" | "redirect";
 
 export type SourceOrigin = "local" | "extension" | "imported" | "x";
 
+export type SourceSyncState = "ok" | "error" | "unknown";
+
+export interface SourceError {
+  code: string;
+  message: string;
+  at: number;
+}
+
+export interface SourceSyncRecord {
+  state: SourceSyncState;
+  lastSuccessAt?: number;
+  lastError?: SourceError;
+  /** Only set when the sender explicitly reports whether auto-sync is enabled. */
+  autoSyncEnabled?: boolean;
+}
+
 export interface XPost {
   id: string;
   author: string;
@@ -49,6 +65,10 @@ export interface Source {
   /** Compatibility alias for the source's own effective timestamp (receivedAt/syncedAt, importedAt, or lastReadAt). */
   lastSyncedAt?: number;
   mtimeMs?: number;
+  /** Explicitly reported auto-sync setting from the extension; undefined means no evidence. */
+  autoSync?: boolean;
+  /** Per-source runtime status tracking last success snapshot and last failure. */
+  syncStatus?: SourceSyncRecord;
   /** Full-content SHA-256 hex digest for manually imported bookmark files. */
   contentHash?: string;
   /** Original base filename of a manually imported bookmark file (e.g. "bookmarks.html"). */

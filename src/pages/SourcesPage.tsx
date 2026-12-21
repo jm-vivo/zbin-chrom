@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { FirstSyncBanner } from "../components/FirstSyncBanner";
@@ -17,10 +17,12 @@ import {
   type InstallBrowserChoice,
   type StageState,
 } from "../core/install-guide";
+import { describeSourceStatus, type DescribedSourceStatus } from "../core/source-sync";
 import type { Source, SourceOrigin } from "../core/types";
 import { launchCapability } from "../core/launcher";
 import {
   addSourceOpen,
+  bridgeDiagnostics,
   bridgePort,
   bridgeStatus,
   browserInstallGuide,
@@ -34,6 +36,7 @@ import {
   installBrowser,
   installChecks,
   installProgress,
+  isRetryingSource,
   lastRefreshedAt,
   onboardingSession,
   openExtensionFolder,
@@ -47,6 +50,7 @@ import {
   refreshStatus,
   removeSavedSource,
   resolveLegacyMigration,
+  retrySource,
   setActivePage,
   setActiveView,
   setAddSourceOpen,
@@ -54,6 +58,7 @@ import {
   setSourceFilter,
   sources,
   startSearchingFromNotice,
+  syncSummary,
   toggleSource,
   viewCounts,
 } from "../store";
@@ -187,7 +192,54 @@ function firstBatchReasonText(): string {
   return t("sources.firstBatchNoConn");
 }
 
+function bridgeBadgeLabel(status: ReturnType<typeof bridgeStatus>): string {
+  if (status === "ready") return t("sources.ready");
+  if (status === "starting") return t("sources.starting");
+  if (status === "unavailable") return t("sources.unavailable");
+  return t("sources.waiting");
+}
+
+function bridgeBadgeVariant(
+  status: ReturnType<typeof bridgeStatus>,
+): "accent" | "default" | "warning" {
+  if (status === "ready") return "accent";
+  if (status === "unavailable") return "warning";
+  return "default";
+}
+
+function bridgeReasonLabel(reason?: string): string {
+  if (!reason) return t("sources.diagNoError");
+  if (reason === "port_occupied" || reason === "unexpected_service") {
+    return t("sources.diagPortOccupied");
+  }
+  if (reason === "startup_timeout" || reason === "health_timeout") {
+    return t("sources.diagTimeout");
+  }
+  if (reason === "missing_data_dir" || reason === "no_data_dir") {
+    return t("sources.diagNoDataDir");
+  }
+  return reason;
+}
+
+function sourceTimeLabel(info: DescribedSourceStatus): string {
+  if (!info.lastSuccessAt) {
+    return info.origin === "extension"
+      ? t("sources.neverReceived")
+      : t("status.neverSynced");
+  }
+  const time = formatRelativeTime(info.lastSuccessAt);
+  if (info.retainingSnapshot) {
+    if (info.origin === "extension") return t("sources.retainedReceived", { time });
+    if (info.origin === "imported") return t("sources.retainedImported", { time });
+    return t("sources.retainedRead", { time });
+  }
+  if (info.origin === "extension") return t("sources.lastReceived", { time });
+  if (info.origin === "imported") return t("sources.importedAt", { time });
+  return t("sources.lastRead", { time });
+}
+
 export function SourcesPage() {
+  const showDiagnostics = signal(false);
   const hasSources = () => sources().length > 0;
   const showWizard = () => !hasSources() || addSourceOpen();
   const enabledCount = () => sources().filter((s) => s.enabled).length;
@@ -204,7 +256,7 @@ export function SourcesPage() {
   const showOpenError = () => checks().openFolder.status === "failed";
   const showPrepareError = () => checks().prepareFolder.status === "failed";
   const showBridgeError = () =>
-    checks().bridge.status === "failed" && bridgeStatus() !== "running";
+    checks().bridge.status === "failed" && bridgeStatus() !== "ready";
   const showFirstBatchError = () => progress().firstBatchMissing;
   const showMetrics = () =>
     session().startedAt !== null ||
@@ -220,15 +272,22 @@ export function SourcesPage() {
             {t("nav.manageSources")}
           </Text>
           <Badge
-            label={
-              bridgeStatus() === "running"
-                ? t("sources.readyShort", { port: bridgePort() })
-                : t("sources.waitingShort")
-            }
-            variant={bridgeStatus() === "running" ? "accent" : "default"}
+            label={bridgeBadgeLabel(bridgeStatus())}
+            variant={bridgeBadgeVariant(bridgeStatus())}
           />
         </View>
         <View class="shrink-0 flex-row items-center gap-2">
+          <Button
+            testID="bridge-diagnostics-toggle"
+            size="sm"
+            variant="ghost"
+            label={
+              showDiagnostics()
+                ? t("sources.hideDiagnostics")
+                : t("sources.showDiagnostics")
+            }
+            onPress={() => showDiagnostics.update((v) => !v)}
+          />
           <If when={hasSources() && addSourceOpen()}>
             <Button
               testID="sources-close-add-btn"
@@ -277,6 +336,62 @@ export function SourcesPage() {
       >
         <FirstSyncBanner />
         <MetadataImportBanner />
+        <If when={showDiagnostics()}>
+          <View
+            testID="bridge-diagnostics-panel"
+            class="gap-1.5 rounded-(--radius) border border-border bg-card px-4 py-3"
+          >
+            <Text class="text-xs font-semibold text-foreground">
+              {t("sources.diagTitle")}
+            </Text>
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("sources.diagStatus", { status: bridgeBadgeLabel(bridgeStatus()) })}
+            </Text>
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("sources.diagEndpoint", {
+                endpoint: bridgeDiagnostics().endpoint,
+                port: bridgeDiagnostics().port,
+              })}
+            </Text>
+            <If when={bridgeDiagnostics().checkedAt}>
+              {(ts) => (
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.diagCheckedAt", {
+                    time: formatRelativeTime(ts()),
+                  })}
+                </Text>
+              )}
+            </If>
+            <If when={bridgeDiagnostics().reason}>
+              {(reason) => (
+                <Text class="text-xs text-warning">
+                  {t("sources.diagReason", { reason: bridgeReasonLabel(reason()) })}
+                </Text>
+              )}
+            </If>
+          </View>
+        </If>
+        <If when={syncSummary() && syncSummary()!.failedCount > 0}>
+          <View
+            testID="sources-sync-summary"
+            class="gap-1 rounded-(--radius) border border-warning/40 bg-warning/10 px-4 py-2.5"
+          >
+            <Text class="text-xs font-semibold text-warning">
+              {t("sources.summaryPartial", {
+                succeeded: syncSummary()!.succeededCount,
+                failed: syncSummary()!.failedCount,
+              })}
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("sources.retainedHint")}
+            </Text>
+            <If when={syncSummary()!.unmappedErrors.length > 0}>
+              <Text class="font-mono text-xs text-warning">
+                {syncSummary()!.unmappedErrors.map((e) => e.message).join(" · ")}
+              </Text>
+            </If>
+          </View>
+        </If>
 
         {/* Add-source wizard: shown automatically when 0 sources, otherwise tucked behind Add Source */}
         <If when={showWizard()}>
@@ -949,10 +1064,20 @@ export function SourcesPage() {
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
                   const count = () => viewCounts().bySource[src().id] ?? 0;
+                  const info = () => describeSourceStatus(src());
+                  const failed = () => info().state === "error";
+                  const retrying = () => isRetryingSource(src().id);
                   const canRemove = () =>
                     src().origin === "extension" || src().origin === "imported" || src().origin === "x";
                   return (
-                    <View class="overflow-hidden rounded-(--radius) border border-border bg-card">
+                    <View
+                      testID={`source-card-${src().id}`}
+                      class="overflow-hidden rounded-(--radius) border bg-card"
+                      classList={{
+                        "border-destructive/40": failed(),
+                        "border-border": !failed(),
+                      }}
+                    >
                       {/* Archival pigment top accent line */}
                       <View
                         class="h-0.5 w-full"
@@ -979,6 +1104,24 @@ export function SourcesPage() {
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
                                 />
+                                <If when={failed()}>
+                                  <Badge
+                                    label={t("sources.statusFailed")}
+                                    variant="destructive"
+                                  />
+                                </If>
+                                <If when={!failed() && info().state === "ok" && info().autoSync === true}>
+                                  <Badge
+                                    label={t("sources.autoSyncOn")}
+                                    variant="accent"
+                                  />
+                                </If>
+                                <If when={!failed() && info().state === "ok" && info().autoSync === false}>
+                                  <Badge
+                                    label={t("sources.manualOnly")}
+                                    variant="default"
+                                  />
+                                </If>
                                 <If when={!src().enabled}>
                                   <Badge
                                     label={t("sources.disabled")}
@@ -1012,6 +1155,22 @@ export function SourcesPage() {
                             <Text class="font-mono text-xs font-semibold text-foreground">
                               {t("status.total", { count: count() })}
                             </Text>
+                            <If when={failed()}>
+                              <Button
+                                testID={`source-retry-${src().id}`}
+                                size="sm"
+                                variant="secondary"
+                                label={
+                                  retrying()
+                                    ? t("sources.retrying")
+                                    : t("sources.retry")
+                                }
+                                disabled={retrying()}
+                                onPress={() => {
+                                  void retrySource(src().id);
+                                }}
+                              />
+                            </If>
                             <Switch
                               testID={`source-enabled-${src().id}`}
                               checked={src().enabled}
@@ -1050,11 +1209,27 @@ export function SourcesPage() {
                             </Text>
                             <Text
                               testID={`source-timestamp-${src().id}`}
-                              class="shrink-0 text-xs text-muted-foreground"
+                              class="shrink-0 text-xs"
+                              classList={{
+                                "text-warning": info().retainingSnapshot,
+                                "text-muted-foreground": !info().retainingSnapshot,
+                              }}
                             >
-                              {sourceTimestampLabel(src())}
+                              {failed() || info().retainingSnapshot
+                                ? sourceTimeLabel(info())
+                                : sourceTimestampLabel(src())}
                             </Text>
                           </View>
+                          <If when={failed() ? info().lastError : null}>
+                            {(err) => (
+                              <Text
+                                testID={`source-error-${src().id}`}
+                                class="text-xs text-destructive"
+                              >
+                                {t("sources.errorDetail", { message: err().message })}
+                              </Text>
+                            )}
+                          </If>
                           <If when={src().origin !== "x"}>
                             <Text class="text-xs text-muted-foreground">
                               {sourceOriginHint(src().origin)}

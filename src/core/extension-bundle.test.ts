@@ -96,4 +96,14 @@ describe("extension-bundle", () => {
     expect(combined).not.toContain("一键注入");
     expect(combined).not.toContain("联网实时同步");
   });
+
+  test("background.js verifies receiver identity, reports explicit autoSync, and records sync errors", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const bg = new TextDecoder().decode(files["background.js"]);
+    expect(bg).toContain('const BRIDGE_APP_ID = "zbin-chrom";');
+    expect(bg).toContain("data.app === BRIDGE_APP_ID");
+    expect(bg).toContain("autoSync: Boolean(prefs.autoSync)");
+    expect(bg).toContain("recordSyncError");
+    expect(bg).toContain('"lastError"');
+  });
 });

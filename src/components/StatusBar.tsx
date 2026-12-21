@@ -5,7 +5,7 @@ import {
   activePage, bridgeStatus, firstSyncNotice, lastRefreshedAt, openAddSourceFlow,
   openExportDialog, quickShortcutBoundDisplay,
   quickShortcutError, quickShortcutStatus, refreshLibrary, refreshStatus, results,
-  setActivePage, setQuickOpen,
+  setActivePage, setQuickOpen, syncSummary,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Button } from "../ui/Button";
@@ -13,6 +13,16 @@ import { formatRelativeTime } from "./format";
 
 export function refreshLabel() {
   if (refreshStatus() === "refreshing") return t("actions.syncing");
+  const summary = syncSummary();
+  if (refreshStatus() === "partial" && summary) {
+    return t("status.partialSync", {
+      succeeded: summary.succeededCount,
+      failed: summary.failedCount,
+    });
+  }
+  if (refreshStatus() === "error" && summary && summary.failedCount > 0) {
+    return t("status.syncFailed", { count: summary.failedCount });
+  }
   const ts = lastRefreshedAt();
   return ts ? t("status.synced", { time: formatRelativeTime(ts) }) : t("status.neverSynced");
 }
@@ -40,7 +50,7 @@ export function StatusBar() {
       </View>
       <If when={showConnectBtn()}>
         <View testID="sidebar-connect-accounts-btn" role="button"
-          tooltip={<Hint text={bridgeStatus() === "running" ? t("status.ready") : t("status.connect")} />}
+          tooltip={<Hint text={bridgeStatus() === "ready" ? t("status.ready") : t("status.connect")} />}
           onPress={openAddSourceFlow} class="rounded-lg px-2 py-1 hover:bg-card/80">
           <Text class="text-xs text-primary">{t("sidebar.connect")}</Text>
         </View>

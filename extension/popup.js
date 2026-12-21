@@ -195,7 +195,9 @@ function refreshStatus(afterSync = false) {
       prefsLoaded = true;
     }
 
-    const connected = Boolean(res.bridge?.ok);
+    const connected = Boolean(
+      res.bridge && res.bridge.ok === true && res.bridge.app === "zbin-chrom",
+    );
     updateX(res.x, res.bridge);
     connDot.classList.toggle("on", connected);
     connText.textContent = connected ? "已连接桌面端" : "桌面端未连接";
@@ -209,8 +211,15 @@ function refreshStatus(afterSync = false) {
 
     renderAccounts(res.bridge.accounts || [], res);
     if (!afterSync) {
-      const lastSync = res.prefs?.lastSyncAt;
-      showMsg("", lastSync ? `上次同步 · ${formatSyncTime(lastSync)}` : "");
+      if (res.prefs?.lastError) {
+        const when = res.prefs.lastErrorAt
+          ? `（${formatSyncTime(res.prefs.lastErrorAt)}）`
+          : "";
+        showMsg("err", `上次同步失败${when}：${res.prefs.lastError}`);
+      } else {
+        const lastSync = res.prefs?.lastSyncAt;
+        showMsg("", lastSync ? `上次收到 · ${formatSyncTime(lastSync)}` : "");
+      }
     }
   });
 }

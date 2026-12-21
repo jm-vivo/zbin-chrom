@@ -1,4 +1,5 @@
 const BRIDGE_BASE = "http://127.0.0.1:49271";
+const BRIDGE_APP_ID = "zbin-chrom";
 const ALARM_NAME = "zbin-chrom-periodic-sync";
 
 importScripts("x-bookmarks.js");
@@ -118,6 +119,8 @@ async function getStoredPrefs() {
     "lastCount",
     "lastSourceId",
     "lastMigrationStatus",
+    "lastError",
+    "lastErrorAt",
   ]);
   return {
     profileId: normalizeProfileId(data.profileId),
@@ -130,10 +133,25 @@ async function getStoredPrefs() {
       typeof data.lastMigrationStatus === "string"
         ? data.lastMigrationStatus
         : "none",
+    lastError: typeof data.lastError === "string" ? data.lastError : "",
+    lastErrorAt: typeof data.lastErrorAt === "number" ? data.lastErrorAt : 0,
   };
 }
 
-async function syncCurrentAccount(overrideLabel) {
+async function recordSyncError(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  try {
+    await chrome.storage.local.set({
+      lastError: message,
+      lastErrorAt: Date.now(),
+    });
+  } catch {
+    // Ignore storage quota errors
+  }
+  return message;
+}
+
+async function syncCurrentAccount(overrideLabel, trigger) {
   const [profileId, account, tree, prefs] = await Promise.all([
     getOrCreateProfileId(),
     getProfileAccountInfo(),
@@ -159,24 +177,41 @@ async function syncCurrentAccount(overrideLabel) {
     accountEmail: account.email || undefined,
     accountId: account.id || undefined,
     syncedAt: Date.now(),
+    autoSync: Boolean(prefs.autoSync),
+    trigger: trigger || "manual",
     bookmarks: tree,
   };
 
   // Older receivers would ignore profileId and overwrite same-name snapshots.
-  const resp = await fetch(`${BRIDGE_BASE}/api/v2/inject`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  let resp;
+  try {
+    resp = await fetch(`${BRIDGE_BASE}/api/v2/inject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    await recordSyncError(err);
+    throw err;
+  }
 
   if (resp.status === 404) {
-    throw new Error("请先升级并重启「书签中枢」桌面端，以支持独立配置同步。");
+    const err = new Error("请先升级并重启「书签中枢」桌面端，以支持独立配置同步。");
+    await recordSyncError(err);
+    throw err;
   }
   if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+    const err = new Error(`HTTP ${resp.status}`);
+    await recordSyncError(err);
+    throw err;
   }
 
   const result = await resp.json();
+  if (!result || result.ok !== true) {
+    const err = new Error((result && result.error) || "Invalid receiver response");
+    await recordSyncError(err);
+    throw err;
+  }
   const bookmarkCount = result.bookmarkCount ?? countTreeBookmarks(tree);
   const migrationStatus =
     (result.migration && result.migration.status) || "none";
@@ -187,6 +222,8 @@ async function syncCurrentAccount(overrideLabel) {
     lastCount: bookmarkCount,
     lastSourceId: typeof result.sourceId === "string" ? result.sourceId : "",
     lastMigrationStatus: migrationStatus,
+    lastError: "",
+    lastErrorAt: 0,
   };
   if (hasExplicitOverride) {
     storageUpdate.customLabel = effectiveCustomLabel;
@@ -232,9 +269,9 @@ function scheduleAutoSync() {
     const prefs = await getStoredPrefs();
     if (!prefs.autoSync || !prefs.lastSyncAt) return;
     try {
-      await syncCurrentAccount();
+      await syncCurrentAccount(undefined, "auto");
     } catch {
-      // Desktop app may be closed; retry on next event or alarm
+      // Failure recorded in chrome.storage.local (lastError / lastErrorAt)
     }
   }, 2500);
 }
@@ -247,7 +284,11 @@ chrome.bookmarks.onMoved.addListener(scheduleAutoSync);
 function pingBridgeConnected() {
   const browser = detectBrowserKind();
   return fetch(`${BRIDGE_BASE}/health?client=extension&browser=${encodeURIComponent(browser)}`)
-    .then((resp) => (resp.ok ? resp.json() : null))
+    .then(async (resp) => {
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      return data && data.ok === true && data.app === BRIDGE_APP_ID ? data : null;
+    })
     .catch(() => null);
 }
 

@@ -6,6 +6,7 @@ import { setLocale, t } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
   BRIDGE_PORT,
+  getBridgeDiagnostics,
   loadImportRecoveryPoints,
   loadImportedSources,
   loadInjectedAccounts,
@@ -18,6 +19,8 @@ import {
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
+  type BridgeDiagnostics,
+  type BridgeStatus,
   type LegacyMigrationReview,
   saveImportRecoveryPoint,
   type ImportRecoveryPoint,
@@ -200,6 +203,13 @@ import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
 import {
+  deriveOverallSyncStatus,
+  normalizeSourceError,
+  reconcileSources,
+  type SourceLoadError,
+  type SourceSyncSummary,
+} from "./core/source-sync";
+import {
   DEFAULT_QUICK_SHORTCUT,
   formatShortcut,
   IN_APP_SEARCH_SHORTCUT,
@@ -234,8 +244,8 @@ import type {
 
 export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SettingsSection = "providers" | "sync" | "general";
-export type RefreshStatus = "idle" | "refreshing" | "ready" | "error";
-export type SyncStatus = "idle" | "syncing" | "ready" | "error";
+export type RefreshStatus = "idle" | "refreshing" | "ready" | "partial" | "error";
+export type SyncStatus = "idle" | "syncing" | "ready" | "partial" | "error";
 export type RefreshReason = "manual" | "startup" | "extension-received" | "background";
 export type QuickShortcutStatus =
   | "idle"
@@ -416,6 +426,8 @@ const _quickShortcutStatus = signal<QuickShortcutStatus>("idle");
 const _quickShortcutError = signal<QuickShortcutError | null>(null);
 const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
+const _syncSummary = signal<SourceSyncSummary | null>(null);
+const _retryingSourceIds = signal<Record<string, boolean>>({});
 const _discoveryErrors = signal<DiscoveryError[]>([]);
 const _toast = signal<ToastNotice | null>(null);
 const _lastHidden = signal<{ id: string; title: string; sourceCount: number } | null>(null);
@@ -430,7 +442,8 @@ const _pendingNormalizeOptions = signal<NormalizeOptions | null>(null);
 const _dedupeConflictChoices = signal<Record<string, DedupeConflictResolution>>({});
 const _dedupeRollbackHistory = signal<DedupeRollbackSnapshot[]>([]);
 const _searchFocusTick = signal<number>(0);
-const _bridgeStatus = signal<"stopped" | "running">("stopped");
+const _bridgeStatus = signal<BridgeStatus>("stopped");
+const _bridgeDiagnostics = signal<BridgeDiagnostics>(getBridgeDiagnostics());
 const _extensionDir = signal<string | null>(null);
 const _pendingMigrations = signal<LegacyMigrationReview[]>([]);
 const _isDragOver = signal<boolean>(false);
@@ -538,12 +551,24 @@ export function sources(): Source[] {
   return _sources();
 }
 
-export function bridgeStatus(): "stopped" | "running" {
+export function bridgeStatus(): BridgeStatus {
   return _bridgeStatus();
+}
+
+export function bridgeDiagnostics(): BridgeDiagnostics {
+  return _bridgeDiagnostics();
 }
 
 export function bridgePort(): number {
   return BRIDGE_PORT;
+}
+
+export function syncSummary(): SourceSyncSummary | null {
+  return _syncSummary();
+}
+
+export function isRetryingSource(sourceId: string): boolean {
+  return Boolean(_retryingSourceIds()[sourceId]);
 }
 
 export function extensionDir(): string | null {
@@ -2213,7 +2238,7 @@ export const installProgress = computed<InstallProgressState>(() => {
 
   return computeInstallProgress({
     browser: _installBrowser(),
-    bridgeRunning: _bridgeStatus() === "running",
+    bridgeRunning: _bridgeStatus() === "ready",
     extensionDir: _extensionDir(),
     checks: _installChecks(),
     connection: _extensionConnection(),
@@ -2948,8 +2973,15 @@ export interface RefreshLibraryOptions {
     rawBookmarks: RawBookmark[];
     signature: string;
     pendingMigrations?: LegacyMigrationReview[];
+    errors?: SourceLoadError[];
   }>;
-  loadImported?: typeof loadImportedSources;
+  loadImported?: (
+    dataDirOverride?: string | null,
+  ) => Promise<{
+    sources: Source[];
+    rawBookmarks: RawBookmark[];
+    errors?: SourceLoadError[];
+  }>;
   readInjectedSig?: typeof readInjectedSignature;
 }
 
@@ -3026,9 +3058,8 @@ export async function refreshLibrary(
       }
     }
 
-    const prevById = new Map(
-      untracked(() => _sources()).map((s) => [s.id, s]),
-    );
+    const prevSources = untracked(() => _sources());
+    const prevRawBookmarks = untracked(() => _rawBookmarks());
     const discoverFn = options?.discover ?? discoverSources;
     const loadInjectedFn = options?.loadInjected ?? loadInjectedAccounts;
     const loadImportedFn = options?.loadImported ?? loadImportedSources;
@@ -3041,77 +3072,51 @@ export async function refreshLibrary(
     ]);
 
     const now = options?.now ?? Date.now();
-    const localSources: Source[] = [];
-    const localRaw: RawBookmark[] = [];
+    const localReadResults = new Map<
+      string,
+      { ok: true; bookmarks: RawBookmark[] } | { ok: false; error: { code: string; message: string; at: number } }
+    >();
     for (const s of discovered.sources) {
-      const prev = prevById.get(s.id);
-      let readOk = false;
       try {
         const text = await fs.readFile(s.bookmarksPath, "utf8");
-        localRaw.push(...parseBookmarksJson(text, s.id));
-        readOk = true;
-      } catch {
-        // Keep other sources refreshing cleanly; do not fabricate a new read timestamp on failure.
+        localReadResults.set(s.id, { ok: true, bookmarks: parseBookmarksJson(text, s.id) });
+      } catch (err) {
+        localReadResults.set(s.id, {
+          ok: false,
+          error: normalizeSourceError(err, now, "E_READ_FAILED"),
+        });
       }
-      const lastReadAt = readOk ? now : (prev?.lastReadAt ?? prev?.lastSyncedAt);
-      localSources.push({
-        ...s,
-        origin: "local",
-        enabled: prev?.enabled ?? true,
-        lastReadAt,
-        lastSyncedAt: lastReadAt,
-      });
     }
 
-    const injectedSources: Source[] = injected.sources.map((s) => {
-      let enabled = prevById.get(s.id)?.enabled;
-      if (enabled === undefined && s.migratedFrom) {
-        for (const oldId of s.migratedFrom) {
-          if (prevById.has(oldId)) {
-            enabled = prevById.get(oldId)?.enabled;
-            break;
-          }
-        }
-      }
-      const receivedAt = s.receivedAt ?? s.syncedAt ?? s.lastSyncedAt;
-      return {
-        ...s,
-        origin: s.origin === "x" ? "x" : "extension",
-        enabled: enabled ?? true,
-        syncedAt: s.syncedAt ?? receivedAt,
-        receivedAt,
-        lastSyncedAt: receivedAt,
-      };
-    });
-    const importedSources: Source[] = imported.sources.map((s) => {
-      const importedAt = s.importedAt ?? s.lastSyncedAt;
-      return {
-        ...s,
-        origin: "imported",
-        enabled: prevById.get(s.id)?.enabled ?? true,
-        importedAt,
-        lastSyncedAt: importedAt,
-      };
+    const reconciled = reconcileSources({
+      now,
+      prevSources,
+      prevRawBookmarks,
+      discoveredLocalSources: discovered.sources,
+      localReadResults,
+      discoveryErrors: discovered.errors,
+      injectedSources: injected.sources,
+      injectedRawBookmarks: injected.rawBookmarks,
+      injectedErrors: injected.errors ?? [],
+      importedSources: imported.sources,
+      importedRawBookmarks: imported.rawBookmarks,
+      importedErrors: "errors" in imported && Array.isArray(imported.errors) ? imported.errors : [],
     });
 
-    // Order: live extension accounts first, then local discovered profiles, then imported files
-    const mergedSources: Source[] = [
-      ...injectedSources,
-      ...localSources,
-      ...importedSources,
-    ];
-    const allRaw: RawBookmark[] = [
-      ...injected.rawBookmarks,
-      ...localRaw,
-      ...imported.rawBookmarks,
-    ];
+    const mergedSources = reconciled.sources;
+    const allRaw = reconciled.rawBookmarks;
+    const injectedSources = mergedSources.filter((s) => s.origin === "extension" || s.origin === "x");
+    const overallStatus = deriveOverallSyncStatus(
+      mergedSources,
+      reconciled.summary.unmappedErrors.length,
+    );
 
     _lastInjectedSignature = injected.signature;
-    if (localSources.length > 0) {
+    if (discovered.sources.length > 0) {
       _waitingForPermission = false;
     }
 
-    const prevSourceCount = untracked(() => _sources().length);
+    const prevSourceCount = prevSources.length;
     const prevItemCount = untracked(() => _items().length);
     batch(() => {
       _sources.set(mergedSources);
@@ -3120,8 +3125,9 @@ export async function refreshLibrary(
       _discoveryErrors.set(discovered.errors);
       _pendingMigrations.set(injected.pendingMigrations ?? []);
       _importRecoveryPoints.set(recoveryPoints);
+      _syncSummary.set(reconciled.summary);
       _lastSyncedAt.set(now);
-      _syncStatus.set("ready");
+      _syncStatus.set(overallStatus);
       _extensionConnection.set(extConn);
       _installClockTick.set(now);
     });
@@ -3164,7 +3170,14 @@ export async function refreshLibrary(
     _hasCompletedInitialSync = true;
 
     if (!options?.silent) {
-      if (reason === "extension-received" && mergedSources.length > 0) {
+      if (reconciled.summary.failedCount > 0) {
+        showToast(
+          t("toast.syncPartial", {
+            succeeded: reconciled.summary.succeededCount,
+            failed: reconciled.summary.failedCount,
+          }),
+        );
+      } else if (reason === "extension-received" && mergedSources.length > 0) {
         showToast(
           t("toast.extensionReceived", {
             sources: injectedSources.length || mergedSources.length,
@@ -3193,12 +3206,165 @@ export async function refreshLibrary(
 
 export const syncAll = refreshLibrary;
 
+function updateSummaryFromSources(
+  nextSources: readonly Source[],
+  unmappedErrors: SourceSyncSummary["unmappedErrors"] = [],
+  at = Date.now(),
+): void {
+  let succeededCount = 0;
+  const failedSourceIds: string[] = [];
+  for (const s of nextSources) {
+    if (s.syncStatus?.state === "error") failedSourceIds.push(s.id);
+    else if (s.syncStatus?.state === "ok" || (s.lastSyncedAt ?? 0) > 0) {
+      succeededCount += 1;
+    }
+  }
+  _syncSummary.set({
+    succeededCount,
+    failedCount: failedSourceIds.length + unmappedErrors.length,
+    failedSourceIds,
+    unmappedErrors,
+    at,
+  });
+  _syncStatus.set(deriveOverallSyncStatus(nextSources, unmappedErrors.length));
+}
+
+export async function retrySource(sourceId: string): Promise<boolean> {
+  const src = untracked(() => _sources().find((s) => s.id === sourceId));
+  if (!src) return false;
+  if (untracked(() => _retryingSourceIds()[sourceId])) return false;
+
+  _retryingSourceIds.update((prev) => ({ ...prev, [sourceId]: true }));
+  const now = Date.now();
+  const prevUnmapped = untracked(() => _syncSummary()?.unmappedErrors ?? []);
+
+  const applyFailure = (err: { code: string; message: string; at: number }) => {
+    batch(() => {
+      _sources.update((list) =>
+        list.map((s) => {
+          if (s.id !== sourceId) return s;
+          const prevSuccessAt = s.syncStatus?.lastSuccessAt ?? s.lastSyncedAt;
+          return {
+            ...s,
+            lastSyncedAt: prevSuccessAt,
+            syncStatus: {
+              state: "error",
+              lastSuccessAt: prevSuccessAt,
+              lastError: err,
+              ...(s.autoSync !== undefined ? { autoSyncEnabled: s.autoSync } : {}),
+            },
+          };
+        }),
+      );
+      updateSummaryFromSources(untracked(() => _sources()), prevUnmapped, now);
+    });
+    showToast(t("toast.retryFailed", { source: src.name }));
+  };
+
+  const applySuccess = (updatedSource: Source, bookmarks: RawBookmark[], successAt: number) => {
+    batch(() => {
+      _sources.update((list) =>
+        list.map((s) => {
+          if (s.id !== sourceId) return s;
+          return {
+            ...updatedSource,
+            enabled: s.enabled,
+            lastSyncedAt: successAt,
+            syncStatus: {
+              state: "ok",
+              lastSuccessAt: successAt,
+              ...(updatedSource.autoSync !== undefined
+                ? { autoSyncEnabled: updatedSource.autoSync }
+                : {}),
+            },
+          };
+        }),
+      );
+      _rawBookmarks.update((list) => [
+        ...list.filter((b) => b.sourceId !== sourceId),
+        ...bookmarks,
+      ]);
+      _lastSyncedAt.set(now);
+      updateSummaryFromSources(untracked(() => _sources()), prevUnmapped, now);
+    });
+    showToast(t("toast.retrySucceeded", { source: src.name }));
+  };
+
+  try {
+    if (src.origin === "extension" || src.origin === "x") {
+      const injected = await loadInjectedAccounts();
+      _lastInjectedSignature = injected.signature;
+      const err = injected.errors.find((e) => e.sourceId === sourceId);
+      if (err) {
+        applyFailure({ code: err.code, message: err.message, at: now });
+        return false;
+      }
+      const next = injected.sources.find((s) => s.id === sourceId);
+      if (!next) {
+        applyFailure({ code: "E_NOT_FOUND", message: "Extension snapshot not found", at: now });
+        return false;
+      }
+      applySuccess(
+        next,
+        injected.rawBookmarks.filter((b) => b.sourceId === sourceId),
+        next.lastSyncedAt ?? now,
+      );
+      return true;
+    }
+
+    if (src.origin === "imported") {
+      const imported = await loadImportedSources();
+      const targetKey = `/${fnv1aHex(sourceId)}.json`;
+      const err = imported.errors.find(
+        (e) => e.sourceId === sourceId || e.path.endsWith(targetKey),
+      );
+      if (err) {
+        applyFailure({ code: err.code, message: err.message, at: now });
+        return false;
+      }
+      const next = imported.sources.find((s) => s.id === sourceId);
+      if (!next) {
+        applyFailure({ code: "E_NOT_FOUND", message: "Imported snapshot not found", at: now });
+        return false;
+      }
+      applySuccess(
+        next,
+        imported.rawBookmarks.filter((b) => b.sourceId === sourceId),
+        next.lastSyncedAt ?? now,
+      );
+      return true;
+    }
+
+    const text = await fs.readFile(src.bookmarksPath, "utf8");
+    const parsed = parseBookmarksJson(text, src.id);
+    let mtimeMs = src.mtimeMs;
+    try {
+      const stats = await fs.stat(src.bookmarksPath);
+      mtimeMs = stats.mtimeMs;
+    } catch {
+      // Optional stat refresh
+    }
+    applySuccess({ ...src, origin: "local", mtimeMs, lastReadAt: now }, parsed, now);
+    return true;
+  } catch (err) {
+    applyFailure(normalizeSourceError(err, now, "E_READ_FAILED"));
+    return false;
+  } finally {
+    _retryingSourceIds.update((prev) => {
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
+  }
+}
+
 export async function ensureBridgeStarted(options?: {
   recordMetric?: boolean;
 }): Promise<boolean> {
   const now = Date.now();
-  const ok = await startLocalBridge((status) => {
+  const ok = await startLocalBridge((status, diag) => {
     _bridgeStatus.set(status);
+    _bridgeDiagnostics.set(diag);
   });
   _installChecks.update((prev) => ({
     ...prev,
@@ -3219,7 +3385,9 @@ export async function ensureBridgeStarted(options?: {
 
 export function shutdownBridge(): void {
   stopLocalBridge();
-  _bridgeStatus.set("stopped");
+  const diag = getBridgeDiagnostics();
+  _bridgeStatus.set(diag.status);
+  _bridgeDiagnostics.set(diag);
 }
 
 /**
@@ -4320,6 +4488,10 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
         .filter((r) => r.candidates.length > 0),
     );
     if (_sourceFilter() === sourceId) setSourceFilter(null);
+    updateSummaryFromSources(
+      untracked(() => _sources()),
+      untracked(() => _syncSummary()?.unmappedErrors ?? []),
+    );
     if (_sources().length === 0) {
       _addSourceOpen.set(false);
       _firstSyncNotice.set(null);
