@@ -1,8 +1,9 @@
 import fs from "fs/promises";
-import { join } from "path";
+import { dirname, join } from "path";
 import process from "process";
 import type { ChildProcess } from "process";
 import { fnv1aHex } from "./hash";
+import type { ExtensionConnectionState } from "./install-guide";
 import type { BrowserKind, RawBookmark, Source } from "./types";
 
 export const BRIDGE_HOST = "127.0.0.1";
@@ -242,6 +243,54 @@ function resolveImportedDir(dataDirOverride?: string | null): string | null {
   return join(base, "imported");
 }
 
+function resolveExtensionConnectionPath(
+  dataDirOverride?: string | null,
+): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "extension-connection.json");
+}
+
+/**
+ * Reads the last recorded companion extension connection state (kept outside `injected/`
+ * so it never pollutes the synced account list).
+ */
+export async function readExtensionConnection(
+  dataDirOverride?: string | null,
+): Promise<ExtensionConnectionState | null> {
+  const filePath = resolveExtensionConnectionPath(dataDirOverride);
+  if (!filePath) return null;
+  try {
+    if (!(await fs.exists(filePath))) return null;
+    const raw = await fs.readFile(filePath, "utf8");
+    const parsed = JSON.parse(raw) as Partial<ExtensionConnectionState>;
+    if (!parsed || typeof parsed.connectedAt !== "number") return null;
+    const browserRaw =
+      typeof parsed.browser === "string" ? parsed.browser.toLowerCase() : "";
+    const browser = VALID_BROWSERS.has(browserRaw)
+      ? (browserRaw as BrowserKind)
+      : undefined;
+    return {
+      connectedAt: parsed.connectedAt,
+      browser,
+      lastInjectedAt:
+        typeof parsed.lastInjectedAt === "number"
+          ? parsed.lastInjectedAt
+          : undefined,
+      lastInjectedBookmarkCount:
+        typeof parsed.lastInjectedBookmarkCount === "number"
+          ? parsed.lastInjectedBookmarkCount
+          : undefined,
+      lastInjectedSourceId:
+        typeof parsed.lastInjectedSourceId === "string"
+          ? parsed.lastInjectedSourceId
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Computes a cheap stat-only signature of `${dataDir}/injected/` so background polling
  * avoids re-parsing JSON when no Chrome extension sync has happened.
@@ -466,11 +515,50 @@ export async function loadInjectedAccounts(
 export const BRIDGE_PYTHON_SCRIPT = `
 import hashlib, json, os, signal, sys, tempfile, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
+CONNECTION_FILE = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].strip() else None
 MAX_BYTES = 32 * 1024 * 1024
 os.makedirs(INJECTED_DIR, exist_ok=True)
+if CONNECTION_FILE:
+    os.makedirs(os.path.dirname(CONNECTION_FILE), exist_ok=True)
+
+def record_connection(browser=None, injected_count=None, source_id=None):
+    if not CONNECTION_FILE:
+        return
+    now_ms = int(time.time() * 1000)
+    data = {}
+    try:
+        if os.path.exists(CONNECTION_FILE):
+            with open(CONNECTION_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    data = loaded
+    except Exception:
+        data = {}
+    if not isinstance(data.get("connectedAt"), (int, float)):
+        data["connectedAt"] = now_ms
+    if browser:
+        data["browser"] = str(browser).lower()
+    if injected_count is not None:
+        data["lastInjectedAt"] = now_ms
+        data["lastInjectedBookmarkCount"] = int(injected_count)
+    if source_id:
+        data["lastInjectedSourceId"] = str(source_id)
+    target_dir = os.path.dirname(CONNECTION_FILE)
+    fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".conn_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, CONNECTION_FILE)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
 
 def fnv1a(s):
     h = 0x811c9dc5
@@ -541,7 +629,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path == "/health" or self.path == "/api/health":
+        parsed = urlparse(self.path)
+        path = parsed.path
+        qs = parse_qs(parsed.query)
+        if path == "/health" or path == "/api/health":
+            client = (qs.get("client") or [""])[0]
+            if client == "extension":
+                browser = (qs.get("browser") or [""])[0] or None
+                record_connection(browser=browser)
             accs = list_accounts()
             self._send_json(200, {
                 "ok": True,
@@ -551,13 +646,28 @@ class Handler(BaseHTTPRequestHandler):
                 "accounts": accs,
             })
             return
-        if self.path == "/api/accounts":
+        if path == "/api/accounts":
             self._send_json(200, {"ok": True, "accounts": list_accounts()})
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self):
-        if self.path != "/api/inject":
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/connect":
+            browser = None
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if 0 < length <= 4096:
+                    raw = self.rfile.read(length)
+                    body = json.loads(raw.decode("utf-8"))
+                    if isinstance(body, dict) and isinstance(body.get("browser"), str):
+                        browser = body["browser"]
+            except Exception:
+                pass
+            record_connection(browser=browser)
+            self._send_json(200, {"ok": True, "connected": True})
+            return
+        if parsed.path != "/api/inject":
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
         try:
@@ -606,6 +716,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
 
         cnt = count_urls(payload["bookmarks"])
+        record_connection(browser=browser, injected_count=cnt, source_id=f"ext:{key}")
         self._send_json(200, {
             "ok": True,
             "sourceId": f"ext:{key}",
@@ -650,14 +761,16 @@ export async function startLocalBridge(
 
   const injectedDir = resolveInjectedDir(dataDirOverride);
   if (!injectedDir) return false;
+  const connectionFile = resolveExtensionConnectionPath(dataDirOverride);
 
   try {
     await fs.mkdir(injectedDir, { recursive: true });
-    const child = process.spawn(
-      "python3",
-      ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(BRIDGE_PORT)],
-      { cwd: injectedDir, lines: true },
-    );
+    if (connectionFile) {
+      await fs.mkdir(dirname(connectionFile), { recursive: true });
+    }
+    const args = ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(BRIDGE_PORT)];
+    if (connectionFile) args.push(connectionFile);
+    const child = process.spawn("python3", args, { cwd: injectedDir, lines: true });
     _bridgeChild = child;
     let portInUse = false;
 

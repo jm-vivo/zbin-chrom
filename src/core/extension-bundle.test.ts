@@ -28,5 +28,18 @@ describe("extension-bundle", () => {
 
     // Embedded icon128.png starts with PNG magic header in base64 ("iVBORw")
     expect(EXTENSION_ICON_PNG_BASE64.startsWith("iVBORw")).toBe(true);
+
+    // Install guide lists only verified Chrome/Edge paths and file-import fallback for other browsers
+    const guide = EXTENSION_TEXT_FILES["使用说明.txt"]!;
+    expect(guide).toContain("chrome://extensions");
+    expect(guide).toContain("edge://extensions");
+    expect(guide).toContain("其他浏览器（未验证）");
+    expect(guide).toContain(".html");
+    expect(guide).toContain("已收到第一批书签");
+
+    // Background worker reports extension connection heartbeat with browser kind
+    expect(EXTENSION_TEXT_FILES["background.js"]).toContain(
+      "/health?client=extension&browser=",
+    );
   });
 });

@@ -159,8 +159,16 @@ chrome.bookmarks.onChanged.addListener(scheduleAutoSync);
 chrome.bookmarks.onRemoved.addListener(scheduleAutoSync);
 chrome.bookmarks.onMoved.addListener(scheduleAutoSync);
 
+function pingBridgeConnected() {
+  const browser = detectBrowserKind();
+  return fetch(`${BRIDGE_BASE}/health?client=extension&browser=${encodeURIComponent(browser)}`)
+    .then((resp) => (resp.ok ? resp.json() : null))
+    .catch(() => null);
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
+  void pingBridgeConnected();
 });
 
 chrome.runtime.onStartup.addListener(async () => {
@@ -196,12 +204,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         getStoredPrefs(),
       ]);
       let bridge = null;
-      try {
-        const resp = await fetch(`${BRIDGE_BASE}/health`);
-        if (resp.ok) bridge = await resp.json();
-      } catch {
-        bridge = null;
-      }
+      bridge = await pingBridgeConnected();
       sendResponse({
         ok: true,
         browser: detectBrowserKind(),
