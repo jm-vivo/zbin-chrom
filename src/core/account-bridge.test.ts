@@ -288,9 +288,30 @@ describe("account-bridge", () => {
     expect(source.browser).toBe("chrome");
     expect(source.account).toBe("alice@company.dev");
     expect(source.name).toBe("工作账号");
+    expect(source.profileDir).toBe("工作账号");
+    expect(source.profileDir).not.toBe(source.account);
+    expect(source.bookmarksPath).not.toContain("alice@company.dev");
     expect(source.origin).toBe("extension");
     expect(source.identityKind).toBe("account_email");
     expect(bookmarks).toHaveLength(3);
+
+    // When profileName is omitted or equals accountEmail, profileDir does not duplicate the email
+    const emailAsProfile = buildInjectedSource(
+      parseInjectedPayload(
+        JSON.stringify({
+          schemaVersion: 1,
+          browser: "chrome",
+          profileName: "alice@company.dev",
+          accountEmail: "alice@company.dev",
+          syncedAt: 1797673200000,
+          bookmarks: [],
+        }),
+      ),
+    );
+    expect(emailAsProfile.source.profileDir).toBe("extension");
+    expect(emailAsProfile.source.bookmarksPath).not.toContain(
+      "alice@company.dev",
+    );
 
     // Same Google email produces identical deterministic key even if profile label changes
     const k1 = sanitizeAccountKey("chrome", "Alice@Company.dev", undefined, "A");

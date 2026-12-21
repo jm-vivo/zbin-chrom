@@ -1,5 +1,5 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Dialog, Switch } from "nsh/base";
+import { computed, Scroll, signal, Text, View } from "nsh";
+import { Dialog, Input, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { FirstSyncBanner } from "../components/FirstSyncBanner";
 import { formatBatchTimestamp, formatRelativeTime } from "../components/format";
@@ -18,6 +18,10 @@ import {
   type StageState,
 } from "../core/install-guide";
 import { describeSourceStatus, type DescribedSourceStatus } from "../core/source-sync";
+import {
+  buildSourceDisplayMap,
+  type SourceDisplayInfo,
+} from "../core/source-display";
 import type { Source, SourceOrigin } from "../core/types";
 import { launchCapability } from "../core/launcher";
 import {
@@ -59,8 +63,10 @@ import {
   setActiveView,
   setAddSourceOpen,
   setInstallBrowser,
+  setSourceAlias,
   setSourceEnabled,
   setSourceFilter,
+  sourceAliases,
   sourceCountBreakdown,
   sourceRawBookmarkCount,
   sourceToggleError,
@@ -96,6 +102,10 @@ function sourceOriginHint(origin?: SourceOrigin): string {
   if (origin === "extension") return t("sources.extensionManualHint");
   if (origin === "imported") return t("sources.fileStaticHint");
   return t("sources.localReadOnlyHint");
+}
+
+function originTextClean(origin?: SourceOrigin): string {
+  return originBadgeLabel(origin).replace(/^✦\s*/, "");
 }
 
 function originBadgeLabel(origin?: SourceOrigin): string {
@@ -248,6 +258,32 @@ function sourceTimeLabel(info: DescribedSourceStatus): string {
 export function SourcesPage() {
   const showDiagnostics = signal(false);
   const expandedMap = signal<Record<string, boolean>>({});
+  const editingAliasId = signal<string | null>(null);
+  const aliasDraft = signal("");
+  const displayMap = computed(() =>
+    buildSourceDisplayMap(sources(), sourceAliases(), {
+      originLabel: originTextClean,
+      noEmailLabel: t("sources.noEmail"),
+      accountIndexLabel: (index) => t("sources.accountIndex", { index }),
+      unnamedLabel: t("sources.unnamed"),
+    }),
+  );
+  const beginEditAlias = (id: string, info: SourceDisplayInfo) => {
+    editingAliasId.set(id);
+    aliasDraft.set(info.hasCustomAlias ? info.displayName : "");
+  };
+  const cancelEditAlias = () => {
+    editingAliasId.set(null);
+    aliasDraft.set("");
+  };
+  const submitAlias = (id: string) => {
+    setSourceAlias(id, aliasDraft());
+    cancelEditAlias();
+  };
+  const resetAlias = (id: string) => {
+    setSourceAlias(id, "");
+    cancelEditAlias();
+  };
   const pendingSourceId = signal<string | null>(null);
   const busyAction = signal(false);
   const dialogError = signal<string | null>(null);
@@ -1171,6 +1207,7 @@ export function SourcesPage() {
               <Each of={sources()}>
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
+                  const display = () => displayMap().get(src().id);
                   const breakdown = () => sourceCountBreakdown(src().id);
                   const rawCount = () =>
                     breakdown()?.rawCount ?? src().lastRawCount ?? 0;
@@ -1217,9 +1254,22 @@ export function SourcesPage() {
                             <SourceDot browser={src().browser} size="md" />
                             <View class="min-w-0 flex-1 gap-1">
                               <View class="flex-row flex-wrap items-center gap-2">
-                                <Text class="text-sm font-semibold text-foreground">
-                                  {src().channel ?? meta().label} · {src().name}
+                                <Text
+                                  testID={`source-title-${src().id}`}
+                                  class="text-sm font-semibold text-foreground"
+                                >
+                                  {display()?.displayName ?? `${src().channel ?? meta().label} · ${src().name}`}
                                 </Text>
+                                <Button
+                                  testID={`source-edit-alias-${src().id}`}
+                                  size="sm"
+                                  variant="ghost"
+                                  label={t("sources.editAlias")}
+                                  onPress={() => {
+                                    const d = display();
+                                    if (d) beginEditAlias(src().id, d);
+                                  }}
+                                />
                                 <Badge
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
@@ -1384,6 +1434,45 @@ export function SourcesPage() {
                               </Text>
                             </View>
                           )}
+                        </If>
+
+                        <If when={editingAliasId() === src().id}>
+                          <View
+                            testID={`source-alias-editor-${src().id}`}
+                            class="flex-row flex-wrap items-center gap-2 rounded-(--radius) border border-border bg-background px-3 py-2"
+                          >
+                            <Input
+                              testID={`source-alias-input-${src().id}`}
+                              value={aliasDraft()}
+                              placeholder={t("sources.aliasPlaceholder")}
+                              onChange={(e) => aliasDraft.set(e.value)}
+                              onSubmit={() => submitAlias(src().id)}
+                              class="min-w-44 flex-1 rounded-(--radius) border border-input bg-card px-2.5 py-1 text-xs text-foreground"
+                            />
+                            <Button
+                              testID={`source-alias-save-${src().id}`}
+                              size="sm"
+                              variant="primary"
+                              label={t("sources.aliasSave")}
+                              onPress={() => submitAlias(src().id)}
+                            />
+                            <If when={display()?.hasCustomAlias}>
+                              <Button
+                                testID={`source-alias-reset-${src().id}`}
+                                size="sm"
+                                variant="secondary"
+                                label={t("sources.aliasReset")}
+                                onPress={() => resetAlias(src().id)}
+                              />
+                            </If>
+                            <Button
+                              testID={`source-alias-cancel-${src().id}`}
+                              size="sm"
+                              variant="ghost"
+                              label={t("sources.aliasCancel")}
+                              onPress={cancelEditAlias}
+                            />
+                          </View>
                         </If>
 
                         <If when={isExpanded(src().id)}>

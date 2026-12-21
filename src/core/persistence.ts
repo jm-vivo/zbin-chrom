@@ -29,6 +29,7 @@ const EXPORTS_DIR = "exports";
 const SETTINGS_FILE = "settings.json";
 const DEDUPE_ROLLBACK_FILE = "dedupe-rollback.json";
 const SOURCE_PREFS_FILE = "source-prefs.json";
+const SOURCE_ALIASES_FILE = "source-aliases.json";
 export const SOURCE_PREFS_STORAGE_KEY = "source-prefs";
 
 export type SourceVisibilityPrefs = Record<string, boolean>;
@@ -1194,5 +1195,52 @@ export async function saveSourcePrefs(
       // Ignore cleanup failure for temp file
     }
     return { ok: false, error: formatPersistError(err) };
+  }
+}
+
+export function sanitizeSourceAliases(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key !== "string" || !key.trim()) continue;
+    if (typeof val !== "string") continue;
+    const trimmed = val.trim();
+    if (trimmed.length > 0) {
+      out[key] = trimmed;
+    }
+  }
+  return out;
+}
+
+export async function loadSourceAliases(
+  dataDirOverride?: string | null,
+): Promise<Record<string, string>> {
+  const dir = dataDirOverride ?? process.dataDir;
+  if (!dir || !dir.trim()) return {};
+  const filePath = join(dir, SOURCE_ALIASES_FILE);
+  try {
+    const text = await fs.readFile(filePath, "utf8");
+    return sanitizeSourceAliases(JSON.parse(text) as unknown);
+  } catch {
+    return {};
+  }
+}
+
+export async function saveSourceAliases(
+  aliases: Readonly<Record<string, string>>,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const dir = dataDirOverride ?? process.dataDir;
+  if (!dir || !dir.trim()) return false;
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const filePath = join(dir, SOURCE_ALIASES_FILE);
+    const cleaned = sanitizeSourceAliases(aliases);
+    await fs.writeFile(filePath, JSON.stringify(cleaned, null, 2));
+    return true;
+  } catch {
+    return false;
   }
 }

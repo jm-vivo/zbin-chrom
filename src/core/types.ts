@@ -48,6 +48,7 @@ export interface Source {
   identityKind?: SourceIdentityKind;
   migratedFrom?: string[];
   name: string;
+  alias?: string;
   account?: string;
   gaiaName?: string;
   channel?: string;

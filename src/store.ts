@@ -184,6 +184,7 @@ import {
   loadAndMigrateProviderInstances,
   loadAppSettings,
   loadDedupeRollbackHistory,
+  loadSourceAliases,
   loadSourcePrefs,
   loadUserData,
   persistencePathExists,
@@ -191,6 +192,7 @@ import {
   saveAppSettings,
   saveDedupeRollbackHistory,
   saveProviderInstances,
+  saveSourceAliases,
   saveSourcePrefs,
   saveUserDataResult,
   writeBackupFile,
@@ -221,6 +223,7 @@ import {
   type SourceLoadError,
   type SourceSyncSummary,
 } from "./core/source-sync";
+import { resolveSourceTitle } from "./core/source-display";
 import {
   DEFAULT_QUICK_SHORTCUT,
   formatShortcut,
@@ -416,6 +419,7 @@ export function formatBackupKindLabel(kind: BackupKind): string {
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const _sources = signal<Source[]>([]);
+const _sourceAliases = signal<Record<string, string>>({});
 const _disconnectedSources = signal<DisconnectedSourceRecord[]>([]);
 const _rawBookmarks = signal<RawBookmark[]>([]);
 const _userData = signal<UserData>({});
@@ -541,6 +545,8 @@ let _initializedUserData = false;
 let _initializedProviders = false;
 let _initializedOnboarding = false;
 let _initializedSourcePrefs = false;
+let _initializedSourceAliases = false;
+let _persistAliasesTimer: number | undefined;
 let _sourcePrefs: SourceVisibilityPrefs = {};
 let _sourcePrefsWriteQueue: Promise<void> = Promise.resolve();
 const _sourceToggleSeq = new Map<string, number>();
@@ -570,6 +576,10 @@ const _appliedAiPlans = new WeakSet<AiOrganizePlan>();
 
 export function sources(): Source[] {
   return _sources();
+}
+
+export function sourceAliases(): Record<string, string> {
+  return _sourceAliases();
 }
 
 export function disconnectedSources(): DisconnectedSourceRecord[] {
@@ -1973,7 +1983,41 @@ export function formatSourceLabel(sourceId: string): string {
   if (src.origin === "x") return src.name;
   const meta = getBrowserMeta(src.browser);
   const browserPrefix = src.channel ?? meta.shortLabel;
-  return `${browserPrefix}·${src.name}`;
+  const { title } = resolveSourceTitle(src, _sourceAliases()[sourceId], t("sources.unnamed"));
+  return `${browserPrefix}·${title}`;
+}
+
+function schedulePersistAliases(): void {
+  if (_persistAliasesTimer !== undefined) {
+    clearTimeout(_persistAliasesTimer);
+  }
+  _persistAliasesTimer = setTimeout(() => {
+    _persistAliasesTimer = undefined;
+    void saveSourceAliases(untracked(() => _sourceAliases()));
+  }, 200) as unknown as number;
+}
+
+export function setSourceAlias(sourceId: string, rawAlias: string): void {
+  const trimmed = rawAlias.trim();
+  batch(() => {
+    _sourceAliases.update((prev) => {
+      const next = { ...prev };
+      if (trimmed) next[sourceId] = trimmed;
+      else delete next[sourceId];
+      return next;
+    });
+    _sources.update((list) =>
+      list.map((s) =>
+        s.id === sourceId ? { ...s, alias: trimmed || undefined } : s,
+      ),
+    );
+  });
+  schedulePersistAliases();
+  showToast(
+    trimmed
+      ? t("toast.aliasSaved", { name: trimmed })
+      : t("toast.aliasReset"),
+  );
 }
 
 export function formatDistinctSourceLabel(sourceId: string): string {
@@ -3214,6 +3258,13 @@ export async function refreshLibrary(
       _initializedSourcePrefs = true;
       _sourcePrefs = { ...loadedPrefs, ..._sourcePrefs };
     }
+    if (!_initializedSourceAliases) {
+      const loadedAliases = await loadSourceAliases(options?.dataDirOverride);
+      _initializedSourceAliases = true;
+      if (Object.keys(loadedAliases).length > 0) {
+        _sourceAliases.update((prev) => ({ ...loadedAliases, ...prev }));
+      }
+    }
 
     const prevSources = untracked(() => _sources());
     const prevRawBookmarks = untracked(() => _rawBookmarks());
@@ -3261,6 +3312,7 @@ export async function refreshLibrary(
       importedErrors: "errors" in imported && Array.isArray(imported.errors) ? imported.errors : [],
     });
 
+    const aliasMap = untracked(() => _sourceAliases());
     const mergedSources = reconciled.sources
       .filter((s) =>
         s.origin !== "extension" ||
@@ -3268,6 +3320,7 @@ export async function refreshLibrary(
       )
       .map((s) => ({
         ...s,
+        alias: aliasMap[s.id] || undefined,
         enabled: resolveSourceEnabled(s.id, _sourcePrefs, new Map([[s.id, s.enabled]])),
       }));
     const activeSourceIds = new Set(mergedSources.map((s) => s.id));
@@ -4669,9 +4722,18 @@ export async function removeSavedSource(
     return ok;
   }
 
+  const removedAlias = untracked(() => _sourceAliases())[sourceId];
+  const hadAlias = removedAlias !== undefined;
   batch(() => {
     _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
     _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
+    if (hadAlias) {
+      _sourceAliases.update((prev) => {
+        const next = { ...prev };
+        delete next[sourceId];
+        return next;
+      });
+    }
     _pendingMigrations.update((prev) =>
       prev
         .filter((r) => r.targetSourceId !== sourceId)
@@ -4691,8 +4753,10 @@ export async function removeSavedSource(
       _firstSyncNotice.set(null);
     }
   });
+  if (hadAlias) schedulePersistAliases();
   schedulePersistBridgeCounts();
-  showToast(t("toast.removed", { source: label }));
+  const removedLabel = resolveSourceTitle(src, removedAlias, t("sources.unnamed")).title;
+  showToast(t("toast.removed", { source: removedLabel }));
   return true;
 }
 

@@ -4,6 +4,7 @@ import { hasMeaningfulUserMeta, parseBackupJson } from "./backup";
 import { parseBookmarksJson } from "./chrome-parser";
 import { normalizeImportContent, sha256Hex } from "./hash";
 import { parseNetscapeHtml } from "./html-importer";
+import { resolveSourceTitle } from "./source-display";
 import type { NormalizeOptions, RawBookmark, Source, UserData } from "./types";
 
 export interface SmartImportMeta {
@@ -159,7 +160,10 @@ export function detectAndImportFile(
           source,
           bookmarks: built.bookmarks,
           tagsByCanonicalUrl: {},
-          summary: t("importFile.account", { name: source.account ?? source.name, count: built.bookmarks.length }),
+          summary: t("importFile.account", {
+            name: resolveSourceTitle(built.source).title,
+            count: built.bookmarks.length,
+          }),
           contentHash,
           fileName: baseFileName,
           filePath: resolvedPath,
