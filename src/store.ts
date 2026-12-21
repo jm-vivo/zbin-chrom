@@ -16,6 +16,7 @@ import {
   removeImportedSource,
   removeInjectedAccount,
   resolveLegacyMigrationReview,
+  saveBridgeCountSummary,
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
@@ -154,6 +155,7 @@ import {
   findDuplicates,
   partitionLibrary,
   resolveItemOccurrence,
+  summarizeLibraryCounts,
   type OccurrenceRef,
   type ResolveOccurrenceOptions,
   type ResolvedOccurrence,
@@ -232,12 +234,14 @@ import type {
   ActiveView,
   DiscoveryError,
   HealthState,
+  LibraryCountSummary,
   LibraryItem,
   NormalizeOptions,
   RawBookmark,
   SearchHit,
   SortField,
   Source,
+  SourceCountBreakdown,
   UserData,
   UserItemMeta,
 } from "./core/types";
@@ -530,6 +534,7 @@ let _initializedDedupeRollback = false;
 let _settingsDirtyBeforeInit = false;
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
+let _persistBridgeCountsTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _launchSeq = 0;
 let _lastInjectedSignature = "";
@@ -1566,6 +1571,37 @@ export function viewCounts(): ViewCounts {
   return _viewCounts();
 }
 
+const _countSummary = computed<LibraryCountSummary>(() =>
+  summarizeLibraryCounts(
+    _sources(),
+    _rawBookmarks(),
+    _userData(),
+    _normalizeOptions(),
+  ),
+);
+
+export function countSummary(): LibraryCountSummary {
+  return _countSummary();
+}
+
+export function sourceCountBreakdown(
+  sourceId: string,
+): SourceCountBreakdown | undefined {
+  return _countSummary().bySource[sourceId];
+}
+
+function schedulePersistBridgeCounts(): void {
+  if (untracked(() => _bridgeStatus()) !== "ready") return;
+  if (_persistBridgeCountsTimer !== undefined) {
+    clearTimeout(_persistBridgeCountsTimer);
+  }
+  _persistBridgeCountsTimer = setTimeout(() => {
+    _persistBridgeCountsTimer = undefined;
+    if (untracked(() => _bridgeStatus()) !== "ready") return;
+    void saveBridgeCountSummary(untracked(() => _countSummary()));
+  }, 150) as unknown as number;
+}
+
 const _tagTree = computed<TagTree>(() =>
   buildTagTree(_items(), _tagTreeSort()),
 );
@@ -2496,9 +2532,20 @@ export function toggleSource(sourceId: string): void {
   batch(() => {
     if (_sourceFilter() === sourceId) setSourceFilter(null);
     _sources.update((list) =>
-      list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
+      list.map((s) => {
+        if (s.id !== sourceId) return s;
+        const currentRaw = untracked(
+          () => _countSummary().bySource[sourceId]?.rawCount,
+        );
+        return {
+          ...s,
+          enabled: !s.enabled,
+          lastRawCount: currentRaw ?? s.lastRawCount,
+        };
+      }),
     );
   });
+  schedulePersistBridgeCounts();
   if (xAssistant.bindings()[sourceId] && !sourceById(sourceId)?.enabled) xAssistant.configure(sourceId);
 }
 
@@ -3131,6 +3178,7 @@ export async function refreshLibrary(
       _extensionConnection.set(extConn);
       _installClockTick.set(now);
     });
+    schedulePersistBridgeCounts();
     void xAssistant.refresh();
 
     if (injected.rawBookmarks.length > 0) {

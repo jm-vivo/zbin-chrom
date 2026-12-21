@@ -25,3 +25,14 @@ export function formatDateTime(timestampMs: number): string {
 export function compactUrl(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "");
 }
+
+export function formatBatchTimestamp(timestampMs?: number): string {
+  if (!timestampMs || !Number.isFinite(timestampMs) || timestampMs <= 0) return "";
+  const d = new Date(timestampMs);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const min = String(d.getMinutes()).padStart(2, "0");
+  const sec = String(d.getSeconds()).padStart(2, "0");
+  return `${mm}-${dd} ${hh}:${min}:${sec}`;
+}

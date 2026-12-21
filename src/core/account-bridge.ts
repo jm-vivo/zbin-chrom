@@ -8,8 +8,10 @@ import type { ExtensionConnectionState } from "./install-guide";
 import { normalizeSourceError, type SourceLoadError } from "./source-sync";
 import type {
   BrowserKind,
+  LibraryCountSummary,
   RawBookmark,
   Source,
+  SourceCountBreakdown,
   SourceIdentityKind,
   XPost,
 } from "./types";
@@ -499,6 +501,7 @@ export function buildInjectedSource(
     receivedAt,
     lastSyncedAt: receivedAt,
     mtimeMs: receivedAt,
+    lastRawCount: bookmarks.length,
     ...(typeof payload.autoSync === "boolean"
       ? { autoSync: payload.autoSync }
       : {}),
@@ -572,6 +575,55 @@ function resolveExtensionConnectionPath(
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
   return join(base, "extension-connection.json");
+}
+
+function resolveBridgeSummaryPath(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "source-counts.json");
+}
+
+export interface BridgeCountSummaryPayload {
+  schemaVersion: 1;
+  updatedAt: number;
+  bySource: Record<string, SourceCountBreakdown>;
+  totalRawCount: number;
+  enabledRawCount: number;
+  sourceVisibleSum: number;
+  libraryVisibleCount: number;
+  crossSourceDedupReducedCount: number;
+  sharedVisibleItemCount: number;
+  disabledSourceCount: number;
+}
+
+export async function saveBridgeCountSummary(
+  summary: LibraryCountSummary,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveBridgeSummaryPath(dataDirOverride);
+  if (!filePath) return false;
+  try {
+    const dir = dataDirOverride ?? process.dataDir;
+    if (dir && dir.trim()) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    const payload: BridgeCountSummaryPayload = {
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      bySource: summary.bySource,
+      totalRawCount: summary.totalRawCount,
+      enabledRawCount: summary.enabledRawCount,
+      sourceVisibleSum: summary.sourceVisibleSum,
+      libraryVisibleCount: summary.libraryVisibleCount,
+      crossSourceDedupReducedCount: summary.crossSourceDedupReducedCount,
+      sharedVisibleItemCount: summary.sharedVisibleItemCount,
+      disabledSourceCount: summary.disabledSourceCount,
+    };
+    await fs.writeFile(filePath, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1347,6 +1399,7 @@ export async function loadImportedSources(
           origin: "imported",
           importedAt,
           lastSyncedAt: importedAt,
+          lastRawCount: parsed.source.lastRawCount ?? parsed.bookmarks.length,
         };
         const existing = byId.get(nextSource.id);
         if (

@@ -75,6 +75,31 @@ export interface Source {
   importFileName?: string;
   /** Original file path or folder-relative path when known at import time. */
   importFilePath?: string;
+  /** Last received raw bookmark count for this source (preserved when disabled). */
+  lastRawCount?: number;
+}
+
+export interface SourceCountBreakdown {
+  sourceId: string;
+  enabled: boolean;
+  batchSyncedAt?: number;
+  rawCount: number;
+  uniqueCount: number;
+  dedupReducedCount: number;
+  hiddenCount: number;
+  enabledVisibleCount: number;
+  visibleCount: number;
+}
+
+export interface LibraryCountSummary {
+  bySource: Record<string, SourceCountBreakdown>;
+  totalRawCount: number;
+  enabledRawCount: number;
+  sourceVisibleSum: number;
+  libraryVisibleCount: number;
+  crossSourceDedupReducedCount: number;
+  sharedVisibleItemCount: number;
+  disabledSourceCount: number;
 }
 
 export interface RawBookmark {

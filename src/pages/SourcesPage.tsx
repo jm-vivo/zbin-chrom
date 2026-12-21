@@ -2,7 +2,7 @@ import { Scroll, signal, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { FirstSyncBanner } from "../components/FirstSyncBanner";
-import { formatRelativeTime } from "../components/format";
+import { formatBatchTimestamp, formatRelativeTime } from "../components/format";
 import {
   formatShortProfileId,
   type LegacyMatchReason,
@@ -29,6 +29,7 @@ import {
   checkFirstBatchStatus,
   copyExtensionPath,
   copyExtensionsUrl,
+  countSummary,
   discoveryErrors,
   ensureBridgeStarted,
   extensionDir,
@@ -56,6 +57,7 @@ import {
   setAddSourceOpen,
   setInstallBrowser,
   setSourceFilter,
+  sourceCountBreakdown,
   sources,
   startSearchingFromNotice,
   syncSummary,
@@ -240,6 +242,12 @@ function sourceTimeLabel(info: DescribedSourceStatus): string {
 
 export function SourcesPage() {
   const showDiagnostics = signal(false);
+  const expandedMap = signal<Record<string, boolean>>({});
+  const summary = () => countSummary();
+  const isExpanded = (id: string) => Boolean(expandedMap()[id]);
+  const toggleExpanded = (id: string) => {
+    expandedMap.update((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
   const hasSources = () => sources().length > 0;
   const showWizard = () => !hasSources() || addSourceOpen();
   const enabledCount = () => sources().filter((s) => s.enabled).length;
@@ -1059,11 +1067,73 @@ export function SourcesPage() {
               </View>
             }
           >
+            <View
+              testID="library-count-summary"
+              class="gap-2 rounded-(--radius) border border-border bg-card px-4 py-3"
+            >
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-primary">
+                  {t("sources.summaryTitle")}
+                </Text>
+                <Text class="font-mono text-xs font-semibold text-foreground">
+                  {t("sources.libraryTotal", {
+                    count: summary().libraryVisibleCount,
+                  })}
+                </Text>
+              </View>
+              <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.summaryRaw", { count: summary().totalRawCount })}
+                </Text>
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.summarySourceSum", {
+                    count: summary().sourceVisibleSum,
+                  })}
+                </Text>
+                <If when={summary().crossSourceDedupReducedCount > 0}>
+                  <Text class="font-mono text-xs text-primary">
+                    {t("sources.summaryCrossDedup", {
+                      count: summary().crossSourceDedupReducedCount,
+                      shared: summary().sharedVisibleItemCount,
+                    })}
+                  </Text>
+                </If>
+                <If when={summary().disabledSourceCount > 0}>
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t("sources.summaryDisabled", {
+                      count: summary().disabledSourceCount,
+                    })}
+                  </Text>
+                </If>
+              </View>
+              <Text class="text-xs leading-5 text-muted-foreground">
+                {summary().crossSourceDedupReducedCount > 0
+                  ? t("sources.summaryExplainShared", {
+                      sum: summary().sourceVisibleSum,
+                      total: summary().libraryVisibleCount,
+                      reduced: summary().crossSourceDedupReducedCount,
+                    })
+                  : t("sources.summaryExplain")}
+              </Text>
+            </View>
+
             <View class="gap-3">
               <Each of={sources()}>
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
-                  const count = () => viewCounts().bySource[src().id] ?? 0;
+                  const breakdown = () => sourceCountBreakdown(src().id);
+                  const rawCount = () =>
+                    breakdown()?.rawCount ?? src().lastRawCount ?? 0;
+                  const visibleCount = () => breakdown()?.visibleCount ?? 0;
+                  const enabledVisibleCount = () =>
+                    breakdown()?.enabledVisibleCount ?? 0;
+                  const dedupReducedCount = () =>
+                    breakdown()?.dedupReducedCount ?? 0;
+                  const hiddenCount = () => breakdown()?.hiddenCount ?? 0;
+                  const batchTime = () => {
+                    const ts = breakdown()?.batchSyncedAt ?? src().lastSyncedAt;
+                    return ts ? formatBatchTimestamp(ts) : "";
+                  };
                   const info = () => describeSourceStatus(src());
                   const failed = () => info().state === "error";
                   const retrying = () => isRetryingSource(src().id);
@@ -1152,9 +1222,26 @@ export function SourcesPage() {
                                 setActiveView("x");
                               }} />
                             </If>
-                            <Text class="font-mono text-xs font-semibold text-foreground">
-                              {t("status.total", { count: count() })}
+                            <Text
+                              testID={`source-count-summary-${src().id}`}
+                              class="font-mono text-xs font-semibold text-foreground"
+                            >
+                              {t("sources.batchSummary", {
+                                raw: rawCount(),
+                                visible: visibleCount(),
+                              })}
                             </Text>
+                            <Button
+                              testID={`source-breakdown-toggle-${src().id}`}
+                              size="sm"
+                              variant="ghost"
+                              label={
+                                isExpanded(src().id)
+                                  ? t("sources.hideBreakdown")
+                                  : t("sources.showBreakdown")
+                              }
+                              onPress={() => toggleExpanded(src().id)}
+                            />
                             <If when={failed()}>
                               <Button
                                 testID={`source-retry-${src().id}`}
@@ -1201,6 +1288,52 @@ export function SourcesPage() {
                             </If>
                           </View>
                         </View>
+
+                        <If when={isExpanded(src().id)}>
+                          <View
+                            testID={`source-breakdown-${src().id}`}
+                            class="gap-1.5 rounded-(--radius) border border-border bg-background px-3 py-2.5"
+                          >
+                            <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+                              <Text class="font-mono text-xs text-foreground">
+                                {t("sources.rawCount", { count: rawCount() })}
+                              </Text>
+                              <Text class="font-mono text-xs text-muted-foreground">
+                                {t("sources.dedupReduced", {
+                                  count: dedupReducedCount(),
+                                })}
+                              </Text>
+                              <Text class="font-mono text-xs text-muted-foreground">
+                                {t("sources.hiddenCount", {
+                                  count: hiddenCount(),
+                                })}
+                              </Text>
+                              <Text class="font-mono text-xs font-semibold text-primary">
+                                {t("sources.visibleCount", {
+                                  count: visibleCount(),
+                                })}
+                              </Text>
+                            </View>
+                            <Text class="text-xs leading-5 text-muted-foreground">
+                              {src().enabled
+                                ? t("sources.formula", {
+                                    raw: rawCount(),
+                                    dedup: dedupReducedCount(),
+                                    hidden: hiddenCount(),
+                                    visible: visibleCount(),
+                                  })
+                                : t("sources.disabledNote", {
+                                    raw: rawCount(),
+                                    restore: enabledVisibleCount(),
+                                  })}
+                            </Text>
+                            <If when={batchTime()}>
+                              <Text class="font-mono text-xs text-muted-foreground">
+                                {t("sources.batchTime", { time: batchTime() })}
+                              </Text>
+                            </If>
+                          </View>
+                        </If>
 
                         <View class="gap-1 border-t border-border pt-2">
                           <View class="flex-row items-center justify-between gap-2">
