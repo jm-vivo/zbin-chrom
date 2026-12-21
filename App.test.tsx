@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { sanitizeAccountKey } from "./src/core/account-bridge";
 import {
   buildSampleImportFiles,
   SAMPLE_IMPORTED_SOURCE_IDS,
@@ -410,5 +411,153 @@ describe("方案 16 · 书签库", () => {
     expect(app.shows("id:inspector-open-btn")).toBe(true);
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
+  });
+});
+
+describe("Issue #40 · S06 账号行去重与技术详情收起", () => {
+  test("hides duplicate email, sync:// and port in default rows at 860×520, distinguishes accounts, edits alias, and copies details", async () => {
+    const enc = new TextEncoder();
+    const longEmail =
+      "very.long.enterprise.engineering.account.name+work@subsidiary.example-company.co.uk";
+    const mkPayload = (
+      profileName: string,
+      accountEmail?: string,
+      accountId?: string,
+      url = "https://example.com",
+    ) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName,
+        accountEmail,
+        accountId,
+        syncedAt: 1797673200000,
+        bookmarks: [
+          {
+            id: "0",
+            title: "",
+            children: [
+              {
+                id: "1",
+                title: "Bookmarks bar",
+                children: [
+                  {
+                    id: `b-${profileName}-${accountId ?? "x"}`,
+                    title: "Example",
+                    url,
+                    dateAdded: 1797673000000,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+    const app = await open("./App.tsx", {
+      width: 860,
+      height: 520,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+
+    app.onPick(() => [
+      {
+        name: "long.json",
+        type: "application/json",
+        data: enc.encode(mkPayload(longEmail, longEmail, undefined, "https://a.example.com")),
+      },
+      {
+        name: "same1.json",
+        type: "application/json",
+        data: enc.encode(mkPayload("工作", "alice@company.dev", "acc-1", "https://b.example.com")),
+      },
+      {
+        name: "same2.json",
+        type: "application/json",
+        data: enc.encode(mkPayload("工作", "bob@company.dev", "acc-2", "https://c.example.com")),
+      },
+      {
+        name: "noemail.json",
+        type: "application/json",
+        data: enc.encode(mkPayload("临时窗口", undefined, undefined, "https://d.example.com")),
+      },
+    ]);
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.shows("id:bookmark-list"), { timeout: 5000 });
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+
+    const allTexts = app.texts();
+    // Default rows & header must not expose full long email, sync:// protocol, or bridge port
+    expect(allTexts.some((t) => t.includes(longEmail))).toBe(false);
+    expect(allTexts.some((t) => t.includes("alice@company.dev"))).toBe(false);
+    expect(allTexts.some((t) => t.includes("sync://"))).toBe(false);
+    expect(allTexts.some((t) => t.includes("49271"))).toBe(false);
+    // Explicit status text, masked identifiers, and no-email label appear
+    expect(allTexts.some((t) => t.includes("已启用"))).toBe(true);
+    expect(allTexts.some((t) => t.includes("al***@company.dev"))).toBe(true);
+    expect(allTexts.some((t) => t.includes("b***@company.dev"))).toBe(true);
+    expect(allTexts.some((t) => t.includes("未绑定邮箱"))).toBe(true);
+    // Same-name Chrome accounts have explicit disambiguators and distinct badge text
+    expect(allTexts).toContain("账号 1");
+    expect(allTexts).toContain("账号 2");
+    expect(allTexts).toContain("C1");
+    expect(allTexts).toContain("C2");
+    expect(allTexts).toContain("C3");
+    expect(allTexts).toContain("C4");
+
+    // Check minimum window bounds & accessible controls
+    const longSourceId = `ext:${sanitizeAccountKey("chrome", longEmail, undefined, longEmail)}`;
+    const same1Id = `ext:${sanitizeAccountKey("chrome", "alice@company.dev", "acc-1", "工作")}`;
+
+    // Scroll source card into view at 860×520 minimum window before asserting clipped=false
+    await app.scroll("id:account-connect-wizard", 350);
+
+    // Distinct badge colors for sibling Chrome accounts
+    expect(app.viewStyle(`id:source-badge-${longSourceId}`)?.backgroundColor).not.toBe(
+      app.viewStyle(`id:source-badge-${same1Id}`)?.backgroundColor,
+    );
+
+    const titleBox = app.layout(`id:source-title-${longSourceId}`)!;
+    const countBox = app.layout(`id:source-count-${longSourceId}`)!;
+    expect(titleBox.x + titleBox.width <= countBox.x).toBe(true);
+
+    for (const id of [
+      `source-count-${longSourceId}`,
+      `source-status-${longSourceId}`,
+      `source-enabled-${longSourceId}`,
+      `source-menu-${longSourceId}`,
+      `source-details-toggle-${longSourceId}`,
+    ]) {
+      const b = app.layout("id:" + id)!;
+      expect({ id, clipped: b.clipped, fitsX: b.x + b.width <= 860, y: b.y, h: b.height }).toMatchObject({
+        id,
+        clipped: false,
+        fitsX: true,
+      });
+    }
+    expect(app.accessibility(`id:source-enabled-${longSourceId}`)?.label).toContain("已启用");
+    expect(app.accessibility(`id:source-menu-${longSourceId}`)?.label).toContain("更多操作");
+
+    // Edit alias via menu
+    await app.press(`id:source-menu-${longSourceId}`);
+    await app.press(`id:source-edit-alias-${longSourceId}`);
+    await app.waitUntil(() => app.shows(`id:source-alias-input-${longSourceId}`));
+    await app.type(`id:source-alias-input-${longSourceId}`, "公司研发主号");
+    await app.press(`id:source-alias-save-${longSourceId}`);
+    await app.waitUntil(
+      () => app.texts().includes("公司研发主号"),
+      { timeout: 5000 },
+    );
+
+    // Expand technical details panel to inspect and copy full email / path
+    await app.press(`id:source-details-toggle-${longSourceId}`);
+    await app.waitUntil(() => app.shows(`id:source-details-panel-${longSourceId}`));
+    expect(app.texts().some((t) => t.includes(longEmail))).toBe(true);
+    expect(app.texts().some((t) => t.includes("sync://chrome/"))).toBe(true);
+    await app.press(`id:source-copy-account-${longSourceId}`);
+    expect(app.clipboard()).toBe(longEmail);
   });
 });

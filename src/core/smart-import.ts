@@ -4,6 +4,7 @@ import { parseBackupJson } from "./backup";
 import { parseBookmarksJson } from "./chrome-parser";
 import { fnv1aHex } from "./hash";
 import { parseNetscapeHtml } from "./html-importer";
+import { resolveSourceTitle } from "./source-display";
 import type { NormalizeOptions, RawBookmark, Source, UserData } from "./types";
 
 export interface SmartImportResult {
@@ -87,7 +88,10 @@ export function detectAndImportFile(
           source: built.source,
           bookmarks: built.bookmarks,
           tagsByCanonicalUrl: {},
-          summary: t("importFile.account", { name: built.source.account ?? built.source.name, count: built.bookmarks.length }),
+          summary: t("importFile.account", {
+            name: resolveSourceTitle(built.source).title,
+            count: built.bookmarks.length,
+          }),
         };
       }
 

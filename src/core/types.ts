@@ -15,6 +15,7 @@ export interface Source {
   browser: BrowserKind;
   profileDir: string;
   name: string;
+  alias?: string;
   account?: string;
   gaiaName?: string;
   channel?: string;

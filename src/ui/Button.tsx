@@ -6,6 +6,9 @@ export interface ButtonProps {
   variant?: "primary" | "secondary" | "ghost" | "destructive";
   size?: "sm" | "md";
   disabled?: boolean;
+  expanded?: boolean;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
   testID?: string;
   onPress?: () => void;
   children?: JSX.Element;
@@ -20,8 +23,13 @@ export function Button(props: ButtonProps) {
       testID={props.testID}
       role="button"
       disabled={props.disabled}
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityHint={props.accessibilityHint}
+      accessibilityState={
+        props.expanded !== undefined ? { expanded: props.expanded } : undefined
+      }
       onPress={props.onPress}
-      class="flex-row items-center justify-center gap-1.5 rounded-(--radius) border transition-colors disabled:opacity-45"
+      class="flex-row items-center justify-center gap-1.5 rounded-(--radius) border transition-colors focus-visible:border-ring disabled:opacity-45"
       classList={{
         "px-2.5 py-1": size() === "sm",
         "px-3.5 py-1.5": size() === "md",

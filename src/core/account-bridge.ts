@@ -214,14 +214,22 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
   const sourceId = `ext:${key}`;
   const bookmarks = flattenExtensionTree(payload.bookmarks, sourceId);
 
+  const trimmedProfile = payload.profileName.trim();
+  const profileEqualsEmail =
+    Boolean(payload.accountEmail) &&
+    trimmedProfile.toLowerCase() === payload.accountEmail!.toLowerCase();
+  const profileDir =
+    payload.accountId?.trim() ||
+    (!profileEqualsEmail && trimmedProfile ? trimmedProfile : "extension");
+
   const source: Source = {
     id: sourceId,
     browser: payload.browser,
-    profileDir: payload.accountEmail ?? payload.profileName,
+    profileDir,
     name: payload.profileName,
     account: payload.accountEmail,
     origin: "extension",
-    bookmarksPath: `sync://${payload.browser}/${payload.accountEmail ?? payload.profileName}`,
+    bookmarksPath: `sync://${payload.browser}/${key}`,
     enabled: true,
     lastSyncedAt: payload.syncedAt,
     mtimeMs: payload.syncedAt,

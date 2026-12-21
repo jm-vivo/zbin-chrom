@@ -10,6 +10,7 @@ import type { UserData } from "./types";
 
 const LIBRARY_FILE = "library.json";
 const AI_PROVIDERS_FILE = "ai-providers.json";
+const SOURCE_ALIASES_FILE = "source-aliases.json";
 
 function resolveDataDir(override?: string | null): string | null {
   const dir = override ?? process.dataDir;
@@ -130,6 +131,64 @@ export async function loadProviderInstances(
     return sanitizeProviderInstances(JSON.parse(text) as unknown);
   } catch {
     return createDefaultProviderInstances();
+  }
+}
+
+/**
+ * Sanitizes a persisted source alias map, trimming strings and dropping blank entries.
+ */
+export function sanitizeSourceAliases(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key !== "string" || !key.trim()) continue;
+    if (typeof val !== "string") continue;
+    const trimmed = val.trim();
+    if (trimmed.length > 0) {
+      out[key] = trimmed;
+    }
+  }
+  return out;
+}
+
+/**
+ * Loads persisted user-defined source display aliases from `${dataDir}/source-aliases.json`.
+ */
+export async function loadSourceAliases(
+  dataDirOverride?: string | null,
+): Promise<Record<string, string>> {
+  const dir = resolveDataDir(dataDirOverride);
+  if (!dir) return {};
+
+  const filePath = join(dir, SOURCE_ALIASES_FILE);
+  try {
+    const text = await fs.readFile(filePath, "utf8");
+    return sanitizeSourceAliases(JSON.parse(text) as unknown);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists user-defined source display aliases to `${dataDir}/source-aliases.json`.
+ */
+export async function saveSourceAliases(
+  aliases: Readonly<Record<string, string>>,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const dir = resolveDataDir(dataDirOverride);
+  if (!dir) return false;
+
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const filePath = join(dir, SOURCE_ALIASES_FILE);
+    const cleaned = sanitizeSourceAliases(aliases);
+    await fs.writeFile(filePath, JSON.stringify(cleaned, null, 2));
+    return true;
+  } catch {
+    return false;
   }
 }
 

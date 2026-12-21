@@ -61,12 +61,15 @@ import { buildLibrary, findDuplicates } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
+  loadSourceAliases,
   loadUserData,
   saveProviderInstances,
+  saveSourceAliases,
   saveUserData,
   writeBackupFile,
   writeExportFile,
 } from "./core/persistence";
+import { resolveSourceTitle } from "./core/source-display";
 import {
   analyzeOrganizePlan,
   applyOrganizePlan,
@@ -119,6 +122,7 @@ export interface OrganizeReport {
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const _sources = signal<Source[]>([]);
+const _sourceAliases = signal<Record<string, string>>({});
 const _rawBookmarks = signal<RawBookmark[]>([]);
 const _userData = signal<UserData>({});
 const _healthMap = signal<Record<string, HealthState>>({});
@@ -174,8 +178,10 @@ const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
+let _initializedSourceAliases = false;
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
+let _persistAliasesTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
@@ -183,6 +189,10 @@ let _activeAiHandle: AiRunHandle | null = null;
 
 export function sources(): Source[] {
   return _sources();
+}
+
+export function sourceAliases(): Record<string, string> {
+  return _sourceAliases();
 }
 
 export function bridgeStatus(): "stopped" | "running" {
@@ -656,7 +666,47 @@ export function formatSourceLabel(sourceId: string): string {
   const src = sourceById(sourceId);
   if (!src) return sourceId;
   const meta = getBrowserMeta(src.browser);
-  return `${meta.shortLabel}·${src.name}`;
+  const { title } = resolveSourceTitle(src, _sourceAliases()[sourceId], t("sources.unnamed"));
+  return `${meta.shortLabel}·${title}`;
+}
+
+function schedulePersistAliases(): void {
+  if (_persistAliasesTimer !== undefined) {
+    clearTimeout(_persistAliasesTimer);
+  }
+  _persistAliasesTimer = setTimeout(() => {
+    _persistAliasesTimer = undefined;
+    void saveSourceAliases(untracked(() => _sourceAliases()));
+  }, 200) as unknown as number;
+}
+
+/**
+ * Sets or clears a persisted user-defined display alias for a bookmark source.
+ */
+export function setSourceAlias(sourceId: string, rawAlias: string): void {
+  const trimmed = rawAlias.trim();
+  batch(() => {
+    _sourceAliases.update((prev) => {
+      const next = { ...prev };
+      if (trimmed) {
+        next[sourceId] = trimmed;
+      } else {
+        delete next[sourceId];
+      }
+      return next;
+    });
+    _sources.update((list) =>
+      list.map((s) =>
+        s.id === sourceId ? { ...s, alias: trimmed || undefined } : s,
+      ),
+    );
+  });
+  schedulePersistAliases();
+  showToast(
+    trimmed
+      ? t("toast.aliasSaved", { name: trimmed })
+      : t("toast.aliasReset"),
+  );
 }
 
 export function showToast(message: string): void {
@@ -972,6 +1022,13 @@ export async function syncAll(options?: {
         _selectedProviderId.set(loadedProviders[0]!.id);
       }
     }
+    if (!_initializedSourceAliases) {
+      const loadedAliases = await loadSourceAliases();
+      _initializedSourceAliases = true;
+      if (Object.keys(loadedAliases).length > 0) {
+        _sourceAliases.update((prev) => ({ ...loadedAliases, ...prev }));
+      }
+    }
 
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
@@ -1010,11 +1067,15 @@ export async function syncAll(options?: {
     }));
 
     // Order: live extension accounts first, then local discovered profiles, then imported files
+    const aliasMap = untracked(() => _sourceAliases());
     const mergedSources: Source[] = [
       ...injectedSources,
       ...localSources,
       ...importedSources,
-    ];
+    ].map((s) => ({
+      ...s,
+      alias: aliasMap[s.id] || undefined,
+    }));
     const allRaw: RawBookmark[] = [
       ...injected.rawBookmarks,
       ...localRaw,
@@ -1196,7 +1257,11 @@ async function applyImportedEntries(
       }
 
       if (res.source && res.bookmarks.length > 0) {
-        const persisted = { ...res.source, origin: "imported" as const };
+        const persisted = {
+          ...res.source,
+          origin: "imported" as const,
+          alias: untracked(() => _sourceAliases())[res.source!.id] || undefined,
+        };
         await saveImportedSource(persisted, res.bookmarks);
         addedSources.push(persisted);
         addedRaw.push(...res.bookmarks);
@@ -1338,12 +1403,25 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
     return;
   }
 
+  const removedAlias = untracked(() => _sourceAliases())[sourceId];
+  const hadAlias = removedAlias !== undefined;
   batch(() => {
     _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
     _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
+    if (hadAlias) {
+      _sourceAliases.update((prev) => {
+        const next = { ...prev };
+        delete next[sourceId];
+        return next;
+      });
+    }
     if (_sourceFilter() === sourceId) setSourceFilter(null);
   });
-  showToast(t("toast.removed", { source: src.account ?? src.name }));
+  if (hadAlias) {
+    schedulePersistAliases();
+  }
+  const removedLabel = resolveSourceTitle(src, removedAlias, t("sources.unnamed")).title;
+  showToast(t("toast.removed", { source: removedLabel }));
 }
 
 // Use the selected profile for library actions. Quick Search stays global.
