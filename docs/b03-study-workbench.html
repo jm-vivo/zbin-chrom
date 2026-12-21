@@ -1,0 +1,1616 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>B03 商业化方向验证离线工作台 · 书签中枢</title>
+  <style>
+    :root {
+      --blue: #083884;
+      --blue-deep: #06285f;
+      --blue-soft: #e6eef9;
+      --paper: #f6efe2;
+      --card: #fffdf8;
+      --ink: #1a2233;
+      --muted: #566074;
+      --line: #d4c8b4;
+      --line-strong: #083884;
+      --good: #1b6b46;
+      --good-bg: #e7f4ed;
+      --warn: #8a5308;
+      --warn-bg: #fbf2e1;
+      --bad: #8e2424;
+      --bad-bg: #faeaea;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --serif: "Songti SC", "STSong", Georgia, serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--paper);
+      color: var(--ink);
+      line-height: 1.55;
+      font-size: 14px;
+    }
+
+    header.topbar {
+      background: var(--blue);
+      color: #f4f7fc;
+      padding: 16px 24px;
+      border-bottom: 2px solid var(--blue-deep);
+    }
+    .topbar-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 18px;
+      font-family: var(--serif);
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .brand .meta {
+      font-size: 12px;
+      color: #cbd9f0;
+      font-family: var(--mono);
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 11px;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      background: rgba(6, 40, 95, 0.45);
+      font-size: 12px;
+      font-family: var(--mono);
+      border-radius: 2px;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #f2c97d;
+    }
+
+    .guardrail-bar {
+      background: #efe4ce;
+      border-bottom: 1px solid var(--line);
+      padding: 8px 24px;
+      font-size: 12px;
+      color: #3c3323;
+    }
+    .guardrail-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      align-items: center;
+    }
+    .guardrail-inner strong { color: var(--blue-deep); }
+
+    nav.tabs {
+      background: var(--card);
+      border-bottom: 1px solid var(--line);
+      padding: 0 24px;
+    }
+    .tabs-inner {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .tab-group {
+      display: flex;
+      gap: 4px;
+    }
+    .tab-btn {
+      appearance: none;
+      background: transparent;
+      border: 0;
+      border-bottom: 3px solid transparent;
+      padding: 12px 16px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .tab-btn:hover { color: var(--blue); }
+    .tab-btn.active {
+      color: var(--blue);
+      border-bottom-color: var(--blue);
+    }
+
+    main {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: var(--card);
+      border: 1px solid var(--line);
+    }
+    .control-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+    label.inline {
+      font-size: 13px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    select, input[type="text"], input[type="number"], textarea {
+      font-family: var(--sans);
+      font-size: 13px;
+      color: var(--ink);
+      background: #fff;
+      border: 1px solid #b9ac96;
+      padding: 6px 8px;
+      border-radius: 2px;
+    }
+    select:focus, input:focus, textarea:focus {
+      outline: 2px solid rgba(8, 56, 132, 0.25);
+      border-color: var(--blue);
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--blue);
+      background: var(--blue);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 2px;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--blue-deep); }
+    .btn.secondary {
+      background: var(--card);
+      color: var(--blue);
+    }
+    .btn.secondary:hover { background: var(--blue-soft); }
+    .btn.danger {
+      background: var(--card);
+      color: var(--bad);
+      border-color: #c88e8e;
+    }
+    .btn.danger:hover { background: var(--bad-bg); }
+    .btn.sm { padding: 4px 9px; font-size: 12px; }
+
+    .toggle-switch {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--blue-deep);
+      cursor: pointer;
+    }
+
+    .trial-terms {
+      background: var(--blue-soft);
+      border: 1px solid #a8bfdf;
+      border-left: 4px solid var(--blue);
+      padding: 14px 16px;
+      margin-bottom: 18px;
+    }
+    .trial-terms h2 {
+      margin: 0 0 6px;
+      font-size: 14px;
+      color: var(--blue-deep);
+    }
+    .trial-terms ol {
+      margin: 0;
+      padding-left: 20px;
+      display: grid;
+      gap: 4px;
+    }
+
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    @media (max-width: 820px) {
+      .cards-grid { grid-template-columns: 1fr; }
+    }
+
+    .option-card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-top: 3px solid var(--blue);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .option-card.none-card {
+      margin-top: 16px;
+      border-top-color: #6b7280;
+      background: #faf7f0;
+    }
+    .option-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      border-bottom: 1px solid var(--line);
+      padding-bottom: 10px;
+    }
+    .option-slot {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--blue);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .option-code {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      background: #efe4ce;
+      border: 1px solid var(--line);
+      color: #4f4331;
+    }
+    .presenter-mode .internal-only { display: none !important; }
+    .option-card h3 {
+      margin: 4px 0 0;
+      font-family: var(--serif);
+      font-size: 19px;
+      color: var(--ink);
+    }
+    .promise {
+      margin: 0;
+      padding: 10px 12px;
+      background: #f5efe4;
+      border-left: 3px solid var(--blue);
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .option-card ul {
+      margin: 0;
+      padding-left: 18px;
+      display: grid;
+      gap: 6px;
+    }
+    .option-foot {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px dashed var(--line);
+      font-size: 12px;
+      color: var(--muted);
+      display: grid;
+      gap: 4px;
+    }
+
+    .moderator-box {
+      margin-top: 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 14px 18px;
+    }
+    .moderator-box h4 {
+      margin: 0 0 8px;
+      font-size: 14px;
+      color: var(--blue-deep);
+    }
+    .moderator-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      font-size: 13px;
+    }
+    @media (max-width: 820px) {
+      .moderator-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Table & Form */
+    .split-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .split-layout { grid-template-columns: 1fr; }
+    }
+
+    .box {
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 14px 16px;
+    }
+    .box h2, .box h3 {
+      margin: 0 0 10px;
+      font-size: 15px;
+      color: var(--blue-deep);
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: 7px 6px;
+      text-align: left;
+      white-space: nowrap;
+    }
+    th {
+      background: #efe4ce;
+      color: #3d3324;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    tr.selected-row td { background: var(--blue-soft); }
+    tr.clickable-row { cursor: pointer; }
+    tr.clickable-row:hover td { background: #f3ece0; }
+
+    .badge {
+      display: inline-block;
+      padding: 1px 6px;
+      font-size: 11px;
+      font-family: var(--mono);
+      border-radius: 2px;
+      border: 1px solid transparent;
+    }
+    .badge.neutral { background: #eee8dc; color: #5b5244; border-color: #d6cbb8; }
+    .badge.good { background: var(--good-bg); color: var(--good); border-color: #a9d5be; }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: #e4c58e; }
+    .badge.bad { background: var(--bad-bg); color: var(--bad); border-color: #dfa9a9; }
+    .badge.blue { background: var(--blue-soft); color: var(--blue-deep); border-color: #a8bfdf; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
+    .checks-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px 8px;
+      font-size: 12px;
+    }
+    .checks-grid label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-weight: 400;
+      color: var(--ink);
+    }
+
+    /* Dashboard */
+    .decision-banner {
+      padding: 16px 20px;
+      border: 1px solid var(--line);
+      border-left: 5px solid var(--warn);
+      background: var(--warn-bg);
+      margin-bottom: 16px;
+    }
+    .decision-banner.good { border-left-color: var(--good); background: var(--good-bg); }
+    .decision-banner.bad { border-left-color: var(--bad); background: var(--bad-bg); }
+    .decision-banner.blue { border-left-color: var(--blue); background: var(--blue-soft); }
+    .decision-banner h2 {
+      margin: 0 0 6px;
+      font-size: 18px;
+      font-family: var(--serif);
+    }
+    .decision-banner p { margin: 0; font-size: 13px; }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 820px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .kpi {
+      background: var(--card);
+      border: 1px solid var(--line);
+      padding: 12px 14px;
+    }
+    .kpi .k-label { font-size: 12px; color: var(--muted); }
+    .kpi .k-val { font-size: 22px; font-weight: 700; font-family: var(--mono); color: var(--blue-deep); margin: 4px 0 2px; }
+    .kpi .k-sub { font-size: 11px; color: var(--muted); }
+
+    .dash-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 860px) {
+      .dash-grid { grid-template-columns: 1fr; }
+    }
+
+    .bar-row {
+      display: grid;
+      grid-template-columns: 150px 1fr 78px;
+      gap: 8px;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 12px;
+    }
+    .bar-track {
+      height: 12px;
+      background: #ece3d2;
+      border: 1px solid var(--line);
+      position: relative;
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--blue);
+      width: 0%;
+    }
+    .bar-fill.alt { background: #2c7a5f; }
+    .bar-fill.muted { background: #7f7769; }
+    .bar-fill.warn { background: #b57219; }
+
+    .gate-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      gap: 8px;
+    }
+    .gate-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      background: #faf6ee;
+      font-size: 13px;
+    }
+
+    pre.md-preview {
+      background: #1d2330;
+      color: #e6ecf5;
+      padding: 12px 14px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      overflow-x: auto;
+      max-height: 360px;
+      border-radius: 2px;
+      margin: 10px 0 0;
+    }
+
+    .toast {
+      position: fixed;
+      right: 20px;
+      bottom: 20px;
+      background: var(--blue-deep);
+      color: #fff;
+      padding: 9px 14px;
+      font-size: 13px;
+      border-radius: 2px;
+      display: none;
+      z-index: 999;
+    }
+    .hint { font-size: 12px; color: var(--muted); }
+    .mono { font-family: var(--mono); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>B03 商业化方向验证离线工作台</h1>
+        <span class="meta">书签中枢 · Issue #39 · 零联网纯本地</span>
+      </div>
+      <div class="status-pill">
+        <span class="status-dot" id="headerDot"></span>
+        <span id="headerStatus">实测样本：0 / 8–12 · 待采集</span>
+      </div>
+    </div>
+  </header>
+
+  <div class="guardrail-bar">
+    <div class="guardrail-inner">
+      <strong>验收红线：</strong>
+      <span>① 不接支付 / 不代扣 / 不对外招募</span>
+      <span>② 试用期不限制第 2+ 账号</span>
+      <span>③ 导出 HTML 与 JSON 备份无障碍</span>
+      <span>④ 未真实付款不称「付费转化」</span>
+      <span>⑤ 严禁伪造访谈数据</span>
+    </div>
+  </div>
+
+  <nav class="tabs">
+    <div class="tabs-inner">
+      <div class="tab-group">
+        <button class="tab-btn active" data-tab="cards">1. A/B 方案对比卡</button>
+        <button class="tab-btn" data-tab="records">2. 访谈与第 7 天记录表</button>
+        <button class="tab-btn" data-tab="dashboard">3. 门控决策看板</button>
+      </div>
+      <div class="control-group">
+        <span class="hint">数据仅存本机浏览器 localStorage</span>
+        <button class="btn secondary sm" id="btnExportJsonTop">导出 JSON</button>
+        <button class="btn secondary sm" id="btnExportCsvTop">导出 CSV</button>
+      </div>
+    </div>
+  </nav>
+
+  <main>
+    <!-- TAB 1: CARDS -->
+    <section class="panel active" id="panel-cards">
+      <div class="controls-row">
+        <div class="control-group">
+          <label class="inline">
+            受访者编号
+            <select id="cardParticipant"></select>
+          </label>
+          <span class="badge blue internal-only" id="cardStratumBadge">S1 多 Profile 重度</span>
+          <span class="badge neutral internal-only" id="cardOrderBadge">轮换顺序：A → B</span>
+        </div>
+        <div class="control-group">
+          <label class="toggle-switch">
+            <input type="checkbox" id="presenterToggle" />
+            受访者展示模式（纯净投屏，隐藏内部代号与提纲）
+          </label>
+        </div>
+      </div>
+
+      <div class="trial-terms">
+        <h2>相同试用条件声明（展示两张方案前请先确认）</h2>
+        <ol>
+          <li><strong>不限制账号数量：</strong>试用期内均可免费接入 <strong>2 个及以上</strong>的浏览器或账号 Profile，体验完整的多来源数据。</li>
+          <li><strong>数据随时可导出、无锁死：</strong>任何时候均可免费导出标准 Netscape HTML 书签文件与 JSON 备份；原始浏览器书签默认只读、不被篡改。</li>
+          <li><strong>本次不收费、不绑卡、不代扣：</strong>本次仅为产品方向研究，无论选择哪个方向或「都不选」，都不会产生任何费用。</li>
+        </ol>
+      </div>
+
+      <div class="cards-grid" id="cardsGrid"></div>
+
+      <div class="option-card none-card">
+        <div class="option-head">
+          <div>
+            <div class="option-slot">选项三</div>
+            <h3>都不选 / 暂不考虑付费</h3>
+          </div>
+          <span class="option-code internal-only">NONE</span>
+        </div>
+        <p class="promise" style="border-left-color:#6b7280;">“这两个方向我都不会考虑付费（或仅在完全免费时才会偶尔使用），现有的免费方法已经足够。”</p>
+        <div class="option-foot">
+          <span>说明：选「都不选」与选上面任意方向同等有效，能帮我们避免投入错误的方向。</span>
+        </div>
+      </div>
+
+      <div class="moderator-box internal-only">
+        <h4>主持人防诱导提醒与追问清单（受访者展示模式下自动隐藏）</h4>
+        <div class="moderator-grid">
+          <div>
+            <strong>防诱导 6 条纪律：</strong>
+            <ul>
+              <li>先问过去 7 天真实找回/整理行为，再展示方案卡片。</li>
+              <li>禁止假设性提问（“你会不会花 XX 元支持？”），改问真实替代成本。</li>
+              <li>明确告知「都不选」完全合法且极有价值。</li>
+              <li>展示卡片后沉默 15–30 秒，请对方用自己的话复述价值。</li>
+              <li>严格区分「觉得好用」「愿意复用」「愿意为持续价值付费」。</li>
+              <li>如因权限弹窗/扩展步骤/H1 打开受限不满，记入体验阻塞（R6）。</li>
+            </ul>
+          </div>
+          <div>
+            <strong>必问追问（替代方案 &amp; AI 成本）：</strong>
+            <ul>
+              <li>没有本工具时你用什么替代？（地址栏/Raycast/切换 Profile/重搜 Google/导出丢给 AI）</li>
+              <li>你是否已为 ChatGPT / Claude / Gemini 付费？是否抗拒重复为 AI 整理付第二遍钱？</li>
+              <li>面对数千条书签调用 AI 与抓取网页简介，你更担心额度成本、耗时还是隐私？</li>
+              <li>只用免费离线规则（去重 + 域名标签 + 标题清洗）能解决你多少比例的整理需求？</li>
+              <li>这个价值是每天/每周触发，还是清理一次就很久不再打开？</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: RECORDS -->
+    <section class="panel" id="panel-records">
+      <div class="controls-row">
+        <div class="control-group">
+          <strong>样本记录表（P01–P08 最小闭环：AB=4 / BA=4；P09–P12 扩展满编：AB=6 / BA=6）</strong>
+        </div>
+        <div class="control-group">
+          <button class="btn secondary sm" id="btnImportJson">导入 JSON</button>
+          <input type="file" id="importFileInput" accept=".json,application/json" style="display:none;" />
+          <button class="btn secondary sm" id="btnResetAll">清空全部实测记录</button>
+        </div>
+      </div>
+
+      <div class="split-layout">
+        <div class="box">
+          <h3>受访者轮换总表（点击行编辑）</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>编号</th>
+                  <th>画像</th>
+                  <th>顺序</th>
+                  <th>Day-0</th>
+                  <th>口头偏好</th>
+                  <th>账号数</th>
+                  <th>Day-7</th>
+                  <th>实际复用</th>
+                  <th>后续试用报名</th>
+                  <th>拒绝原因</th>
+                </tr>
+              </thead>
+              <tbody id="recordsTbody"></tbody>
+            </table>
+          </div>
+          <p class="hint" style="margin:10px 0 0;">
+            说明：初始状态 12 个槽位全部为「待填」；请仅录入真实完成的访谈与第 7 天回访核验结果，禁止推测补全。
+          </p>
+        </div>
+
+        <div class="box">
+          <h3 id="editorTitle">编辑记录：P01</h3>
+          <form id="recordForm" class="form-grid">
+            <div class="field">
+              <label>画像分层</label>
+              <select name="stratum" id="fStratum">
+                <option value="S1">S1 多 Profile 重度</option>
+                <option value="S2">S2 多浏览器双持</option>
+                <option value="S3">S3 收藏控（≥1k）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>展示顺序（默认按轮换表锁定）</label>
+              <select name="order" id="fOrder">
+                <option value="AB">AB（先 A 后 B）</option>
+                <option value="BA">BA（先 B 后 A）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Day-0 访谈状态</label>
+              <select name="day0Done" id="fDay0Done">
+                <option value="false">待安排 / 未完成</option>
+                <option value="true">已完成真实访谈</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>B02 核心任务是否顺畅</label>
+              <select name="b02Smooth" id="fB02Smooth">
+                <option value="">待填</option>
+                <option value="yes">顺畅无阻塞</option>
+                <option value="friction">有轻摩擦（仍完成）</option>
+                <option value="blocked">严重阻塞（影响判断）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Day-0 口头偏好（强制单选）</label>
+              <select name="statedPref" id="fStatedPref">
+                <option value="">待填</option>
+                <option value="A">方案 A（多账号准确找回）</option>
+                <option value="B">方案 B（可复核/可恢复批量整理）</option>
+                <option value="NONE">都不选（NONE）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>偏好强度（1–5）</label>
+              <select name="prefStrength" id="fPrefStrength">
+                <option value="">待填</option>
+                <option value="1">1 - 勉强选</option>
+                <option value="2">2 - 偏弱</option>
+                <option value="3">3 - 一般</option>
+                <option value="4">4 - 较明确</option>
+                <option value="5">5 - 非常明确</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>试用期实际接入账号数</label>
+              <input type="number" min="0" max="20" step="1" id="fAccounts" placeholder="例如 2" />
+            </div>
+            <div class="field">
+              <label>AI 调用成本顾虑</label>
+              <select id="fAiCost">
+                <option value="">待填</option>
+                <option value="low">低（接受或无感）</option>
+                <option value="medium">中（偏好 BYOK/控量）</option>
+                <option value="high">高（强烈抗拒重复付费）</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label>现有替代方法（自由文本）</label>
+              <input type="text" id="fAlternatives" placeholder="如：Chrome 地址栏联想、Raycast、直接重搜 Google、导出丢给 ChatGPT" />
+            </div>
+            <div class="field">
+              <label>偏好付费形态（仅记录倾向，非定价）</label>
+              <select id="fModelPref">
+                <option value="">待填</option>
+                <option value="onetime">一次性买断</option>
+                <option value="subscription">按月/年订阅</option>
+                <option value="usage">按次/按量</option>
+                <option value="free_only">仅接受免费</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Day-7 回访状态</label>
+              <select id="fDay7Done">
+                <option value="false">待回访 / 未完成</option>
+                <option value="true">已完成第 7 天核验</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Day-7 实际复用（经行为核验）</label>
+              <select id="fDay7Reuse">
+                <option value="">待填</option>
+                <option value="A_REUSED">A_REUSED（找回已复用）</option>
+                <option value="B_REUSED">B_REUSED（整理已复用）</option>
+                <option value="BOTH">BOTH（两者均复用）</option>
+                <option value="NONE_REUSED">NONE_REUSED（未实际复用）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>若为 BOTH，主导价值是</label>
+              <select id="fBothPrimary">
+                <option value="">不适用 / 未区分</option>
+                <option value="A">以方案 A 为主</option>
+                <option value="B">以方案 B 为主</option>
+                <option value="EQUAL">基本持平</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Day-7 核验方式</label>
+              <select id="fVerifyMethod">
+                <option value="">待填</option>
+                <option value="screen_verified">共享屏幕核验</option>
+                <option value="example_verified">具体实例核验</option>
+                <option value="self_report_only">仅口头自报（无具体实例）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>7 天主动搜索 / 整理次数</label>
+              <div style="display:flex; gap:6px;">
+                <input type="number" min="0" id="fSearchCnt" placeholder="搜索次" style="width:50%;" />
+                <input type="number" min="0" id="fOrgCnt" placeholder="整理次" style="width:50%;" />
+              </div>
+            </div>
+            <div class="field full">
+              <label>愿参加后续付费试用（<strong>非付费转化，仅意向报名</strong>）</label>
+              <select id="fPaidTrial">
+                <option value="">待填</option>
+                <option value="YES">YES - 明确愿意进入后续付费试用候选名单</option>
+                <option value="CONDITIONAL">CONDITIONAL - 取决于买断/价格等条件（不计入 YES）</option>
+                <option value="NO">NO - 不愿意</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label>拒绝原因编码（R1–R7，可多选）</label>
+              <div class="checks-grid" id="fRejectChecks">
+                <label><input type="checkbox" value="R1" /> R1 低频/一次性需求</label>
+                <label><input type="checkbox" value="R2" /> R2 免费替代已足够</label>
+                <label><input type="checkbox" value="R3" /> R3 抗拒订阅制（偏买断）</label>
+                <label><input type="checkbox" value="R4" /> R4 AI 成本/重复付费顾虑</label>
+                <label><input type="checkbox" value="R5" /> R5 隐私与授权顾虑</label>
+                <label><input type="checkbox" value="R6" /> R6 体验阻塞（B02/H1–H6）</label>
+                <label><input type="checkbox" value="R7" /> R7 其他原因</label>
+              </div>
+            </div>
+            <div class="field full">
+              <label>关键原话（匿名摘要，严禁填入真实姓名/邮箱）</label>
+              <textarea id="fQuote" rows="3" placeholder="记录最具决策价值的 1–2 句原话..."></textarea>
+            </div>
+            <div class="field full" style="flex-direction:row; justify-content:space-between; gap:8px; margin-top:4px;">
+              <button type="submit" class="btn">保存当前记录</button>
+              <button type="button" class="btn danger sm" id="btnClearCurrent">清空该槽位</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: DASHBOARD -->
+    <section class="panel" id="panel-dashboard">
+      <div class="decision-banner" id="decisionBanner">
+        <h2 id="decisionTitle">待采集实测样本（0 / 8–12）</h2>
+        <p id="decisionDetail">当前未录入任何真实访谈记录。本工作台严格禁止伪造样本或推测商业化结论；请待 B02 (#38) 达标并完成至少 8 位真实 Day-0 + Day-7 闭环后，在此自动核算门控建议。</p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="k-label">Day-0 完访样本（目标 8–12）</div>
+          <div class="k-val" id="kpiN0">0</div>
+          <div class="k-sub" id="kpiBalance">AB 0 / BA 0</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">Day-7 核验样本</div>
+          <div class="k-val" id="kpiN7">0</div>
+          <div class="k-sub" id="kpiRecall">回收率 —</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">第 7 天实际复用（任意方向）</div>
+          <div class="k-val" id="kpiReuse">—</div>
+          <div class="k-sub" id="kpiReuseSub">需真实核验记录</div>
+        </div>
+        <div class="kpi">
+          <div class="k-label">愿参加后续付费试用（YES）</div>
+          <div class="k-val" id="kpiTrial">—</div>
+          <div class="k-sub">非付费转化，仅意向报名</div>
+        </div>
+      </div>
+
+      <div class="dash-grid">
+        <div class="box">
+          <h3>Gate 0：实验有效性前置校验</h3>
+          <ul class="gate-list" id="gateList"></ul>
+        </div>
+        <div class="box">
+          <h3>四类分离指标（禁止混为付费转化）</h3>
+          <div style="margin-bottom:10px;"><strong style="font-size:12px;">1. Day-0 口头偏好（单选）</strong></div>
+          <div id="barsStated"></div>
+          <div style="margin:12px 0 8px;"><strong style="font-size:12px;">2. Day-7 实际复用（经核验）</strong></div>
+          <div id="barsReuse"></div>
+          <div style="margin:12px 0 8px;"><strong style="font-size:12px;">3. 后续付费试用报名（非付费转化）</strong></div>
+          <div id="barsTrial"></div>
+        </div>
+      </div>
+
+      <div class="dash-grid">
+        <div class="box">
+          <h3>4. 拒绝原因分布（R1–R7，多选）</h3>
+          <div id="barsReject"></div>
+        </div>
+        <div class="box">
+          <h3>A/B 顺序偏差检验（首因/近因效应）</h3>
+          <div id="orderBiasBox" class="hint">样本不足，暂无法检验顺序偏差。</div>
+        </div>
+      </div>
+
+      <div class="box">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <h3 style="margin:0;">评审汇总 Markdown 预览（自动基于真实记录生成）</h3>
+          <div class="control-group">
+            <button class="btn sm" id="btnCopyMd">复制 Markdown</button>
+            <button class="btn secondary sm" id="btnDownloadMd">下载 .md 报告</button>
+          </div>
+        </div>
+        <pre class="md-preview" id="mdPreview"></pre>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const STORAGE_KEY = "zbin-chrom-b03-study-v1";
+
+      const SCHEDULE = [
+        { id: "P01", stratum: "S1", order: "AB" },
+        { id: "P02", stratum: "S1", order: "BA" },
+        { id: "P03", stratum: "S2", order: "AB" },
+        { id: "P04", stratum: "S2", order: "BA" },
+        { id: "P05", stratum: "S3", order: "AB" },
+        { id: "P06", stratum: "S3", order: "BA" },
+        { id: "P07", stratum: "S1", order: "AB" },
+        { id: "P08", stratum: "S3", order: "BA" },
+        { id: "P09", stratum: "S2", order: "AB" },
+        { id: "P10", stratum: "S2", order: "BA" },
+        { id: "P11", stratum: "S1", order: "BA" },
+        { id: "P12", stratum: "S3", order: "AB" },
+      ];
+
+      const STRATUM_LABELS = {
+        S1: "S1 多 Profile 重度",
+        S2: "S2 多浏览器双持",
+        S3: "S3 收藏控（≥1k）",
+      };
+
+      const REJECT_LABELS = {
+        R1: "R1 低频 / 一次性需求",
+        R2: "R2 免费替代已足够",
+        R3: "R3 抗拒订阅制（偏买断）",
+        R4: "R4 AI 成本 / 重复付费顾虑",
+        R5: "R5 隐私与授权顾虑",
+        R6: "R6 体验阻塞（B02 / H1–H6）",
+        R7: "R7 其他原因",
+      };
+
+      const CARDS = {
+        A: {
+          code: "方案 A",
+          title: "多账号准确找回",
+          promise: "把散落在多个浏览器、多个工作/个人账号里的书签汇成一处，几秒内搜到，并直接回到原账号打开。",
+          bullets: [
+            "多账号统一汇总：同时接入多个 Chromium 浏览器与多个 Profile（工作 / 个人 / 客户），增量同步更新。",
+            "跨账号秒级检索：任意界面按 ⌥Space 唤起浮动快搜，支持标题、URL、域名、文件夹、标签、拼音首字母与高级语法。",
+            "回到对应账号打开：展示链接所在账号与原目录，支持按原来源或指定账号打开（注：纯扩展注入模式下定向到具体 Profile 窗口存在已知限制）。",
+            "轻量个人标记：保留本地星标、标签与备注，不随浏览器同步被覆盖。",
+          ],
+          when: "典型高频时刻：每天切换客户或工作/个人账号、记不清链接存在哪个浏览器时。",
+          notClaim: "不包含的承诺：不承诺替你自动重建整套分类体系或由 AI 批量重写全部标题。",
+        },
+        B: {
+          code: "方案 B",
+          title: "可复核、可恢复的批量整理",
+          promise: "把积压多年的重复、杂乱标题和未分类书签按你的规则或自然语言批量整理，每一步都先看差异再确认，且支持一键撤回与备份恢复。",
+          bullets: [
+            "先预览差异，再确认执行：批量展示新增标签、重复合并建议、噪音标题清洗与失效/临时标记，确认前不改动任何数据。",
+            "规则整理 + 可选自然语言 AI：提供零成本离线规则引擎，也支持调用你本地已登录的模型账号（Codex / Claude / Gemini）或自带兼容 API。",
+            "自动安全备份 + 一键撤回：每次应用整理前自动生成本地 JSON 备份，支持一键撤回且不改写原浏览器 Bookmarks 文件。",
+            "二级标签目录管理：整理后可按一级/二级标签树统一浏览、批量重命名或合并。",
+          ],
+          when: "典型触发时刻：书签攒到上千条不敢删也不想手动翻文件夹，希望安全理顺并随时能反悔。",
+          notClaim: "不包含的承诺：不以每天高频全局快搜为核心卖点；AI 调用额度或成本由所选提供方承担或另行评估。",
+        },
+      };
+
+      function blankRecord(slot) {
+        return {
+          id: slot.id,
+          stratum: slot.stratum,
+          order: slot.order,
+          day0Done: false,
+          b02Smooth: "",
+          statedPref: "",
+          prefStrength: "",
+          accounts: "",
+          aiCost: "",
+          alternatives: "",
+          modelPref: "",
+          day7Done: false,
+          day7Reuse: "",
+          bothPrimary: "",
+          verifyMethod: "",
+          searchCnt: "",
+          orgCnt: "",
+          paidTrial: "",
+          rejectReasons: [],
+          quote: "",
+        };
+      }
+
+      function loadRecords() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return SCHEDULE.map(blankRecord);
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) return SCHEDULE.map(blankRecord);
+          const byId = new Map(parsed.filter((x) => x && typeof x.id === "string").map((x) => [x.id, x]));
+          return SCHEDULE.map((slot) => {
+            const saved = byId.get(slot.id);
+            if (!saved) return blankRecord(slot);
+            return Object.assign(blankRecord(slot), saved, {
+              id: slot.id,
+              rejectReasons: Array.isArray(saved.rejectReasons)
+                ? saved.rejectReasons.filter((r) => REJECT_LABELS[r])
+                : [],
+            });
+          });
+        } catch {
+          return SCHEDULE.map(blankRecord);
+        }
+      }
+
+      let records = loadRecords();
+      let selectedId = "P01";
+
+      function saveRecords() {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+      }
+
+      function showToast(msg) {
+        const el = document.getElementById("toast");
+        el.textContent = msg;
+        el.style.display = "block";
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => { el.style.display = "none"; }, 2200);
+      }
+
+      function pct(num, den) {
+        if (!den) return 0;
+        return Math.round((num / den) * 100);
+      }
+
+      function fmtPct(num, den) {
+        if (!den) return "—";
+        return `${num} 人 (${pct(num, den)}%)`;
+      }
+
+      function escapeHtml(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+          document.querySelectorAll(".panel").forEach((p) => p.classList.remove("active"));
+          btn.classList.add("active");
+          document.getElementById("panel-" + btn.dataset.tab).classList.add("active");
+          if (btn.dataset.tab === "dashboard") renderDashboard();
+        });
+      });
+
+      // Tab 1: Cards
+      const cardParticipantSel = document.getElementById("cardParticipant");
+      SCHEDULE.forEach((s) => {
+        const opt = document.createElement("option");
+        opt.value = s.id;
+        opt.textContent = `${s.id} · ${STRATUM_LABELS[s.stratum]} · ${s.order === "AB" ? "A→B" : "B→A"}`;
+        cardParticipantSel.appendChild(opt);
+      });
+
+      function renderCards() {
+        const rec = records.find((r) => r.id === cardParticipantSel.value) || records[0];
+        const seq = rec.order === "BA" ? ["B", "A"] : ["A", "B"];
+        document.getElementById("cardStratumBadge").textContent = STRATUM_LABELS[rec.stratum] || rec.stratum;
+        document.getElementById("cardOrderBadge").textContent = `轮换顺序：${seq[0]} → ${seq[1]}`;
+
+        const grid = document.getElementById("cardsGrid");
+        grid.innerHTML = seq.map((key, idx) => {
+          const c = CARDS[key];
+          const slotLabel = idx === 0 ? "方向一（先展示）" : "方向二（后展示）";
+          return `
+            <article class="option-card">
+              <div class="option-head">
+                <div>
+                  <div class="option-slot">${slotLabel}</div>
+                  <h3>${escapeHtml(c.title)}</h3>
+                </div>
+                <span class="option-code internal-only">${escapeHtml(c.code)}</span>
+              </div>
+              <p class="promise">“${escapeHtml(c.promise)}”</p>
+              <ul>${c.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+              <div class="option-foot">
+                <span>${escapeHtml(c.when)}</span>
+                <span>${escapeHtml(c.notClaim)}</span>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      cardParticipantSel.addEventListener("change", renderCards);
+      document.getElementById("presenterToggle").addEventListener("change", (e) => {
+        document.getElementById("panel-cards").classList.toggle("presenter-mode", e.target.checked);
+      });
+
+      // Tab 2: Records table + form
+      function renderTable() {
+        const tbody = document.getElementById("recordsTbody");
+        tbody.innerHTML = records.map((r) => {
+          const d0Badge = r.day0Done
+            ? `<span class="badge good">已完</span>`
+            : `<span class="badge neutral">待填</span>`;
+          const d7Badge = r.day7Done
+            ? `<span class="badge good">已核</span>`
+            : `<span class="badge neutral">待填</span>`;
+          const pref = r.statedPref ? `<span class="badge blue">${escapeHtml(r.statedPref)}</span>` : "—";
+          const reuse = r.day7Reuse ? `<span class="badge ${r.day7Reuse === "NONE_REUSED" ? "warn" : "good"}">${escapeHtml(r.day7Reuse)}</span>` : "—";
+          const trial = r.paidTrial ? `<span class="badge ${r.paidTrial === "YES" ? "good" : (r.paidTrial === "CONDITIONAL" ? "warn" : "neutral")}">${escapeHtml(r.paidTrial)}</span>` : "—";
+          const rej = r.rejectReasons.length ? escapeHtml(r.rejectReasons.join(",")) : "—";
+          const acc = r.accounts !== "" ? escapeHtml(r.accounts) : "—";
+          return `
+            <tr class="clickable-row ${r.id === selectedId ? "selected-row" : ""}" data-id="${r.id}">
+              <td class="mono"><strong>${r.id}</strong></td>
+              <td>${escapeHtml(r.stratum)}</td>
+              <td class="mono">${escapeHtml(r.order)}</td>
+              <td>${d0Badge}</td>
+              <td>${pref}</td>
+              <td class="mono">${acc}</td>
+              <td>${d7Badge}</td>
+              <td>${reuse}</td>
+              <td>${trial}</td>
+              <td class="mono">${rej}</td>
+            </tr>
+          `;
+        }).join("");
+
+        tbody.querySelectorAll("tr").forEach((tr) => {
+          tr.addEventListener("click", () => {
+            selectedId = tr.dataset.id;
+            renderTable();
+            fillEditor(selectedId);
+          });
+        });
+      }
+
+      function fillEditor(id) {
+        const r = records.find((x) => x.id === id) || records[0];
+        document.getElementById("editorTitle").textContent = `编辑记录：${r.id}`;
+        document.getElementById("fStratum").value = r.stratum;
+        document.getElementById("fOrder").value = r.order;
+        document.getElementById("fDay0Done").value = String(!!r.day0Done);
+        document.getElementById("fB02Smooth").value = r.b02Smooth;
+        document.getElementById("fStatedPref").value = r.statedPref;
+        document.getElementById("fPrefStrength").value = r.prefStrength;
+        document.getElementById("fAccounts").value = r.accounts;
+        document.getElementById("fAiCost").value = r.aiCost;
+        document.getElementById("fAlternatives").value = r.alternatives;
+        document.getElementById("fModelPref").value = r.modelPref;
+        document.getElementById("fDay7Done").value = String(!!r.day7Done);
+        document.getElementById("fDay7Reuse").value = r.day7Reuse;
+        document.getElementById("fBothPrimary").value = r.bothPrimary;
+        document.getElementById("fVerifyMethod").value = r.verifyMethod;
+        document.getElementById("fSearchCnt").value = r.searchCnt;
+        document.getElementById("fOrgCnt").value = r.orgCnt;
+        document.getElementById("fPaidTrial").value = r.paidTrial;
+        document.getElementById("fQuote").value = r.quote;
+        document.querySelectorAll("#fRejectChecks input[type='checkbox']").forEach((cb) => {
+          cb.checked = r.rejectReasons.includes(cb.value);
+        });
+      }
+
+      document.getElementById("recordForm").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const idx = records.findIndex((x) => x.id === selectedId);
+        if (idx === -1) return;
+        const rejectReasons = Array.from(document.querySelectorAll("#fRejectChecks input:checked")).map((cb) => cb.value);
+        records[idx] = {
+          id: selectedId,
+          stratum: document.getElementById("fStratum").value,
+          order: document.getElementById("fOrder").value,
+          day0Done: document.getElementById("fDay0Done").value === "true",
+          b02Smooth: document.getElementById("fB02Smooth").value,
+          statedPref: document.getElementById("fStatedPref").value,
+          prefStrength: document.getElementById("fPrefStrength").value,
+          accounts: document.getElementById("fAccounts").value.trim(),
+          aiCost: document.getElementById("fAiCost").value,
+          alternatives: document.getElementById("fAlternatives").value.trim(),
+          modelPref: document.getElementById("fModelPref").value,
+          day7Done: document.getElementById("fDay7Done").value === "true",
+          day7Reuse: document.getElementById("fDay7Reuse").value,
+          bothPrimary: document.getElementById("fBothPrimary").value,
+          verifyMethod: document.getElementById("fVerifyMethod").value,
+          searchCnt: document.getElementById("fSearchCnt").value.trim(),
+          orgCnt: document.getElementById("fOrgCnt").value.trim(),
+          paidTrial: document.getElementById("fPaidTrial").value,
+          rejectReasons,
+          quote: document.getElementById("fQuote").value.trim(),
+        };
+        saveRecords();
+        renderTable();
+        renderCards();
+        renderDashboard();
+        showToast(`已保存 ${selectedId} 记录`);
+      });
+
+      document.getElementById("btnClearCurrent").addEventListener("click", () => {
+        const slot = SCHEDULE.find((s) => s.id === selectedId);
+        if (!slot) return;
+        const idx = records.findIndex((x) => x.id === selectedId);
+        records[idx] = blankRecord(slot);
+        saveRecords();
+        fillEditor(selectedId);
+        renderTable();
+        renderDashboard();
+        showToast(`已清空 ${selectedId}`);
+      });
+
+      document.getElementById("btnResetAll").addEventListener("click", () => {
+        if (!confirm("确认清空全部已录入的实测记录？此操作不可撤销。")) return;
+        records = SCHEDULE.map(blankRecord);
+        saveRecords();
+        renderTable();
+        fillEditor(selectedId);
+        renderDashboard();
+        showToast("已清空全部实测记录");
+      });
+
+      // Stats & Decision Engine (mirrors docs/willingness-to-pay-study-b03.md Section 7)
+      function computeStats() {
+        const d0 = records.filter((r) => r.day0Done);
+        const d7 = records.filter((r) => r.day0Done && r.day7Done);
+        const N0 = d0.length;
+        const N7 = d7.length;
+
+        const abCount = d0.filter((r) => r.order === "AB").length;
+        const baCount = d0.filter((r) => r.order === "BA").length;
+        const balanceDiff = Math.abs(abCount - baCount);
+
+        const stated = {
+          A: d0.filter((r) => r.statedPref === "A").length,
+          B: d0.filter((r) => r.statedPref === "B").length,
+          NONE: d0.filter((r) => r.statedPref === "NONE").length,
+        };
+
+        const abPickA = d0.filter((r) => r.order === "AB" && r.statedPref === "A").length;
+        const baPickA = d0.filter((r) => r.order === "BA" && r.statedPref === "A").length;
+        const orderBiasDiff = abCount && baCount ? Math.abs(pct(abPickA, abCount) - pct(baPickA, baCount)) : null;
+
+        const accounts2Plus = d0.filter((r) => Number(r.accounts) >= 2).length;
+        const accounts2Rate = N0 ? accounts2Plus / N0 : 0;
+
+        // Verified reuse counts
+        const reuse = {
+          A_REUSED: d7.filter((r) => r.day7Reuse === "A_REUSED").length,
+          B_REUSED: d7.filter((r) => r.day7Reuse === "B_REUSED").length,
+          BOTH: d7.filter((r) => r.day7Reuse === "BOTH").length,
+          NONE_REUSED: d7.filter((r) => r.day7Reuse === "NONE_REUSED").length,
+        };
+        const aEffective = reuse.A_REUSED + d7.filter((r) => r.day7Reuse === "BOTH" && r.bothPrimary === "A").length;
+        const bEffective = reuse.B_REUSED + d7.filter((r) => r.day7Reuse === "BOTH" && r.bothPrimary === "B").length;
+        const aAny = reuse.A_REUSED + reuse.BOTH;
+        const bAny = reuse.B_REUSED + reuse.BOTH;
+        const totalReused = reuse.A_REUSED + reuse.B_REUSED + reuse.BOTH;
+
+        const verify = {
+          screen_verified: d7.filter((r) => r.verifyMethod === "screen_verified").length,
+          example_verified: d7.filter((r) => r.verifyMethod === "example_verified").length,
+          self_report_only: d7.filter((r) => r.verifyMethod === "self_report_only").length,
+        };
+
+        const trialBase = N7 ? d7 : d0;
+        const trial = {
+          YES: trialBase.filter((r) => r.paidTrial === "YES").length,
+          CONDITIONAL: trialBase.filter((r) => r.paidTrial === "CONDITIONAL").length,
+          NO: trialBase.filter((r) => r.paidTrial === "NO").length,
+        };
+        const trialYesA = trialBase.filter((r) => r.paidTrial === "YES" && (r.day7Reuse === "A_REUSED" || (r.day7Reuse === "BOTH" && r.bothPrimary === "A") || (!r.day7Reuse && r.statedPref === "A"))).length;
+        const trialYesB = trialBase.filter((r) => r.paidTrial === "YES" && (r.day7Reuse === "B_REUSED" || (r.day7Reuse === "BOTH" && r.bothPrimary === "B") || (!r.day7Reuse && r.statedPref === "B"))).length;
+
+        const rej = {};
+        Object.keys(REJECT_LABELS).forEach((k) => {
+          rej[k] = d0.filter((r) => r.rejectReasons.includes(k)).length;
+        });
+        const r1r2Count = d0.filter((r) => r.rejectReasons.includes("R1") || r.rejectReasons.includes("R2")).length;
+
+        // Gate 0
+        const minD7 = N0 ? Math.max(6, Math.ceil(0.75 * N0)) : 6;
+        const gates = {
+          sample: N0 >= 8,
+          balance: N0 > 0 && balanceDiff <= 1,
+          d7AndAccounts: N7 >= minD7 && accounts2Rate >= 0.75,
+          noBlock: N0 > 0 && (rej.R6 / N0) < 0.3,
+        };
+        const gate0Pass = gates.sample && gates.balance && gates.d7AndAccounts && gates.noBlock;
+
+        // Decision
+        let decision = { kind: "empty", level: "warn", title: "待采集实测样本（0 / 8–12）", detail: "当前未录入任何真实访谈记录。本工作台严格禁止伪造样本或推测商业化结论；请待 B02 (#38) 达标并完成至少 8 位真实 Day-0 + Day-7 闭环后，在此自动核算门控建议。" };
+
+        if (N0 > 0 && !gate0Pass) {
+          if (rej.R6 / N0 >= 0.3) {
+            decision = {
+              kind: "blocked",
+              level: "bad",
+              title: "暂缓商业化结论（R6 体验阻塞 ≥ 30%）",
+              detail: `当前 R6 体验阻塞占比达 ${pct(rej.R6, N0)}%（${rej.R6}/${N0}）。必须先修复 B02 或试用期接入/打开障碍（见核查清单 H1–H6），再重启 B03 访谈。`,
+            };
+          } else {
+            decision = {
+              kind: "incomplete",
+              level: "warn",
+              title: `Gate 0 未通过，暂不输出方向结论（Day-0 ${N0}/8，Day-7 ${N7}/${minD7}）`,
+              detail: "请补齐有效样本、保持 |AB - BA| ≤ 1、确保 ≥75% 样本真实接入 ≥2 账号并完成第 7 天行为核验后，再依据实测数据决策。",
+            };
+          }
+        } else if (N0 > 0 && gate0Pass) {
+          const noneRate = stated.NONE / N0;
+          const reuseRate = N7 ? totalReused / N7 : 0;
+          const trialYesRate = N7 ? trial.YES / N7 : 0;
+          const aRate = N7 ? aAny / N7 : 0;
+          const bRate = N7 ? bAny / N7 : 0;
+          const aEffRate = N7 ? aEffective / N7 : 0;
+          const bEffRate = N7 ? bEffective / N7 : 0;
+
+          const pauseReasons = [];
+          if (noneRate >= 0.4) pauseReasons.push(`Day-0 选「都不选」占比 ${pct(stated.NONE, N0)}% ≥ 40%`);
+          if (reuseRate < 0.25) pauseReasons.push(`Day-7 整体实际复用率 ${pct(totalReused, N7)}% < 25%`);
+          if (trial.YES <= 2 && trialYesRate < 0.2) pauseReasons.push(`愿参加后续付费试用仅 ${trial.YES} 人（${pct(trial.YES, N7)}%）`);
+          if (r1r2Count / N0 >= 0.6 && aRate < 0.4 && bRate < 0.4) pauseReasons.push(`R1+R2 合计提及 ${pct(r1r2Count, N0)}% ≥ 60% 且无单一方案复用率 ≥ 40%`);
+
+          if (pauseReasons.length) {
+            decision = {
+              kind: "pause",
+              level: "bad",
+              title: "建议：暂不收费（Pause Monetization）",
+              detail: `触发条件：${pauseReasons.join("；")}。不接入支付、不设收费墙、不对外招募，建议维持免费/开源本地工具并持续打磨自然留存。`,
+            };
+          } else {
+            const winA = aEffRate >= 0.5 && aEffective >= 4 && ((aEffRate - bEffRate) >= 0.2 || bEffRate < 0.3) && trial.YES >= 4 && trialYesRate >= 0.35 && (rej.R3 / N0) < 0.5 && (rej.R4 / N0) < 0.5;
+            const winB = bEffRate >= 0.5 && bEffective >= 4 && ((bEffRate - aEffRate) >= 0.2 || aEffRate < 0.3) && trial.YES >= 4 && trialYesRate >= 0.35 && (rej.R3 / N0) < 0.5 && (rej.R4 / N0) < 0.5;
+            if (winA || winB) {
+              const wName = winA ? "方案 A（多账号准确找回）" : "方案 B（可复核、可恢复批量整理）";
+              const wTrial = winA ? trialYesA : trialYesB;
+              decision = {
+                kind: "continue",
+                level: "good",
+                title: `建议：继续验证 — 聚焦 ${wName}`,
+                detail: `${wName} 在第 7 天实际复用与后续付费试用报名（总 YES=${trial.YES}，对应主方向约 ${wTrial} 人）显著领先且未触发 R3/R4 阻断。请提交独立定价决策，获书面批准后再设计付费试点（仍严禁未经确认直接接支付）。`,
+              };
+            } else {
+              const signals = [];
+              if (reuseRate >= 0.4 && trialYesRate < 0.35 && (rej.R3 / N0 >= 0.4 || rej.R4 / N0 >= 0.4)) signals.push("3a 高频复用但拒订阅/AI成本顾虑");
+              if ((stated.A + stated.B) / N0 >= 0.6 && ((reuseRate >= 0.25 && reuseRate < 0.5) || (((stated.A + stated.B) / N0) - reuseRate >= 0.3))) signals.push("3b 口头热、第 7 天实际复用冷");
+              if (aRate >= 0.35 && bRate >= 0.35 && Math.abs(aRate - bRate) < 0.2) signals.push("3c 双方案复用胶着/复合闭环");
+              if (trialYesRate < 0.35 && (trial.YES + trial.CONDITIONAL) / N7 >= 0.5) signals.push("3d 有条件报名集中");
+              decision = {
+                kind: "adjust",
+                level: "blue",
+                title: "建议：调整方案后复测（Adjust Proposal）",
+                detail: `未触发暂不收费，但尚未满足单一方向继续验证门槛。识别信号：${signals.length ? signals.join("；") : "信号分散，需按原话重塑价值主张或收费形态"}。请修订后用 6–8 位新样本复测，仍不接支付。`,
+              };
+            }
+          }
+        }
+
+        return {
+          d0, d7, N0, N7, abCount, baCount, balanceDiff, stated, abPickA, baPickA, orderBiasDiff,
+          accounts2Plus, accounts2Rate, reuse, aEffective, bEffective, totalReused, verify,
+          trial, trialBase, rej, r1r2Count, minD7, gates, gate0Pass, decision,
+        };
+      }
+
+      function renderBars(containerId, rows) {
+        const el = document.getElementById(containerId);
+        el.innerHTML = rows.map((row) => `
+          <div class="bar-row">
+            <span>${escapeHtml(row.label)}</span>
+            <div class="bar-track"><div class="bar-fill ${row.cls || ""}" style="width:${row.pct}%"></div></div>
+            <span class="mono" style="text-align:right;">${escapeHtml(row.text)}</span>
+          </div>
+        `).join("");
+      }
+
+      function buildMarkdownReport(st) {
+        const lines = [];
+        lines.push("# B03 商业化方向验证评审汇总报告");
+        lines.push("");
+        lines.push(`- **生成时间**：${new Date().toISOString().slice(0, 10)}`);
+        lines.push(`- **实测样本规模**：Day-0 完访 ${st.N0} 人（目标 8–12） / Day-7 核验 ${st.N7} 人（回收率 ${st.N0 ? pct(st.N7, st.N0) + "%" : "—"}）`);
+        lines.push(`- **A/B 顺序分布**：AB 组 ${st.abCount} 人 / BA 组 ${st.baCount} 人（差值 ${st.balanceDiff}，满足 ≤ 1：${st.gates.balance ? "是" : "否"}）`);
+        lines.push(`- **当前门控建议**：**${st.decision.title}**`);
+        lines.push("");
+        lines.push("## 1. Gate 0 有效性核查");
+        lines.push(`- [${st.gates.sample ? "x" : " "}] 有效样本 ≥ 8 人（当前 ${st.N0} 人）`);
+        lines.push(`- [${st.gates.balance ? "x" : " "}] A/B 顺序平衡 |AB - BA| ≤ 1（当前差值 ${st.balanceDiff}）`);
+        lines.push(`- [${st.gates.d7AndAccounts ? "x" : " "}] Day-7 核验 ≥ ${st.minD7} 人且 ≥75% 接入 ≥2 账号（当前核验 ${st.N7} 人，≥2 账号 ${st.N0 ? pct(st.accounts2Plus, st.N0) + "%" : "—"}）`);
+        lines.push(`- [${st.gates.noBlock ? "x" : " "}] R6 体验阻塞 < 30%（当前 ${st.N0 ? pct(st.rej.R6, st.N0) + "%" : "—"}）`);
+        if (st.orderBiasDiff !== null) {
+          lines.push(`- 顺序偏差检验：AB 组选 A ${pct(st.abPickA, st.abCount)}% vs BA 组选 A ${pct(st.baPickA, st.baCount)}%（差值 ${st.orderBiasDiff}pp${st.orderBiasDiff >= 35 ? "，**警告：存在显著顺序效应**" : ""}）`);
+        }
+        lines.push("");
+        lines.push("## 2. 四类核心指标分离统计（严禁将未真实付款称为付费转化）");
+        lines.push("");
+        lines.push("| 指标维度 | 方案 A | 方案 B | 双方案均用 | 都不选 / 未复用 | 口径说明 |");
+        lines.push("|---|---:|---:|---:|---:|---|");
+        lines.push(`| **Day-0 口头偏好** | ${fmtPct(st.stated.A, st.N0)} | ${fmtPct(st.stated.B, st.N0)} | N/A | ${fmtPct(st.stated.NONE, st.N0)} | 强制单选，仅口头偏好 |`);
+        lines.push(`| **Day-7 实际复用** | ${fmtPct(st.reuse.A_REUSED, st.N7)} | ${fmtPct(st.reuse.B_REUSED, st.N7)} | ${fmtPct(st.reuse.BOTH, st.N7)} | ${fmtPct(st.reuse.NONE_REUSED, st.N7)} | 屏显 ${st.verify.screen_verified} / 实例 ${st.verify.example_verified} / 仅自报 ${st.verify.self_report_only} |`);
+        lines.push(`| **愿参加后续付费试用（YES）** | — | — | — | — | 总计 ${fmtPct(st.trial.YES, st.trialBase.length)}（**非付费转化，仅意向报名**） |`);
+        lines.push(`| **有条件考虑（CONDITIONAL）** | — | — | — | — | 总计 ${fmtPct(st.trial.CONDITIONAL, st.trialBase.length)}（不计入 YES） |`);
+        lines.push("");
+        lines.push("## 3. 拒绝原因分布（多选）");
+        Object.entries(REJECT_LABELS).forEach(([k, label]) => {
+          lines.push(`- ${label}：${st.rej[k]} 人`);
+        });
+        lines.push("");
+        lines.push("## 4. 匿名逐条摘要");
+        if (st.d0.length === 0) {
+          lines.push("- `[待采集真实访谈记录]`");
+        } else {
+          st.d0.forEach((r) => {
+            lines.push(`- **${r.id}** (${r.stratum}/${r.order}) · 口头=${r.statedPref || "待填"} · 账号=${r.accounts || "待填"} · Day-7=${r.day7Reuse || "待填"} · 试用报名=${r.paidTrial || "待填"} · 拒绝=${r.rejectReasons.join("/") || "无"}${r.alternatives ? ` · 替代=${r.alternatives}` : ""}${r.quote ? ` · 原话：「${r.quote}」` : ""}`);
+          });
+        }
+        lines.push("");
+        lines.push("## 5. 红线合规确认");
+        lines.push("- [ ] 全程未接入支付、未发生代扣、未收集支付凭证");
+        lines.push("- [ ] 未发起对外公开招募，所有记录均为真实访谈所得、未伪造样本");
+        lines.push("- [ ] 试用期未限制第二账号，HTML/JSON 导出与已有数据取回无障碍");
+        lines.push("- [ ] 所有未真实付款指标均未标注为「付费转化」");
+        return lines.join("\n");
+      }
+
+      function renderDashboard() {
+        const st = computeStats();
+        document.getElementById("headerStatus").textContent =
+          `实测样本：${st.N0} / 8–12 · ${st.N0 === 0 ? "待采集" : `Day-7 核验 ${st.N7}`}`;
+        document.getElementById("headerDot").style.background =
+          st.decision.level === "good" ? "#57d195" : (st.decision.level === "bad" ? "#f28b82" : "#f2c97d");
+
+        const banner = document.getElementById("decisionBanner");
+        banner.className = "decision-banner " + (st.decision.level || "warn");
+        document.getElementById("decisionTitle").textContent = st.decision.title;
+        document.getElementById("decisionDetail").textContent = st.decision.detail;
+
+        document.getElementById("kpiN0").textContent = String(st.N0);
+        document.getElementById("kpiBalance").textContent = `AB ${st.abCount} / BA ${st.baCount}`;
+        document.getElementById("kpiN7").textContent = String(st.N7);
+        document.getElementById("kpiRecall").textContent = st.N0 ? `回收率 ${pct(st.N7, st.N0)}%` : "回收率 —";
+        document.getElementById("kpiReuse").textContent = st.N7 ? `${pct(st.totalReused, st.N7)}%` : "—";
+        document.getElementById("kpiReuseSub").textContent = st.N7 ? `${st.totalReused} / ${st.N7} 人已复用` : "需真实核验记录";
+        document.getElementById("kpiTrial").textContent = st.trialBase.length ? `${st.trial.YES} 人` : "—";
+
+        const gateEl = document.getElementById("gateList");
+        const gateRows = [
+          ["有效 Day-0 样本 ≥ 8 位", st.gates.sample, `${st.N0} / 8`],
+          ["A/B 顺序平衡 |AB - BA| ≤ 1", st.gates.balance, `差值 ${st.balanceDiff}`],
+          [`Day-7 ≥ ${st.minD7} 位且 ≥75% 接 ≥2 账号`, st.gates.d7AndAccounts, `核验 ${st.N7} · 多账号 ${st.N0 ? pct(st.accounts2Plus, st.N0) + "%" : "—"}`],
+          ["R6 体验阻塞 < 30%", st.gates.noBlock, st.N0 ? `${pct(st.rej.R6, st.N0)}%` : "待填"],
+        ];
+        gateEl.innerHTML = gateRows.map(([label, ok, val]) => `
+          <li class="gate-item">
+            <span>${escapeHtml(label)}</span>
+            <span class="badge ${ok ? "good" : "neutral"}">${ok ? "PASS" : "未达标"} · ${escapeHtml(val)}</span>
+          </li>
+        `).join("");
+
+        renderBars("barsStated", [
+          { label: "方案 A（找回）", pct: pct(st.stated.A, st.N0), text: fmtPct(st.stated.A, st.N0) },
+          { label: "方案 B（整理）", pct: pct(st.stated.B, st.N0), text: fmtPct(st.stated.B, st.N0), cls: "alt" },
+          { label: "都不选（NONE）", pct: pct(st.stated.NONE, st.N0), text: fmtPct(st.stated.NONE, st.N0), cls: "muted" },
+        ]);
+        renderBars("barsReuse", [
+          { label: "A_REUSED", pct: pct(st.reuse.A_REUSED, st.N7), text: fmtPct(st.reuse.A_REUSED, st.N7) },
+          { label: "B_REUSED", pct: pct(st.reuse.B_REUSED, st.N7), text: fmtPct(st.reuse.B_REUSED, st.N7), cls: "alt" },
+          { label: "BOTH（均复用）", pct: pct(st.reuse.BOTH, st.N7), text: fmtPct(st.reuse.BOTH, st.N7), cls: "warn" },
+          { label: "NONE_REUSED", pct: pct(st.reuse.NONE_REUSED, st.N7), text: fmtPct(st.reuse.NONE_REUSED, st.N7), cls: "muted" },
+        ]);
+        renderBars("barsTrial", [
+          { label: "YES（意向报名）", pct: pct(st.trial.YES, st.trialBase.length), text: fmtPct(st.trial.YES, st.trialBase.length), cls: "alt" },
+          { label: "CONDITIONAL", pct: pct(st.trial.CONDITIONAL, st.trialBase.length), text: fmtPct(st.trial.CONDITIONAL, st.trialBase.length), cls: "warn" },
+          { label: "NO（不愿意）", pct: pct(st.trial.NO, st.trialBase.length), text: fmtPct(st.trial.NO, st.trialBase.length), cls: "muted" },
+        ]);
+        renderBars("barsReject", Object.entries(REJECT_LABELS).map(([k, label]) => ({
+          label,
+          pct: pct(st.rej[k], st.N0),
+          text: fmtPct(st.rej[k], st.N0),
+          cls: k === "R6" ? "warn" : (k === "R1" || k === "R2" ? "muted" : ""),
+        })));
+
+        const biasEl = document.getElementById("orderBiasBox");
+        if (st.orderBiasDiff === null) {
+          biasEl.innerHTML = "样本不足（需 AB 与 BA 组各至少 1 位完访），暂无法检验顺序偏差。";
+        } else {
+          const warn = st.orderBiasDiff >= 35
+            ? `<div style="margin-top:6px;"><span class="badge warn">警告：差值 ≥ 35pp，存在显著顺序效应，请优先采信第 7 天实际复用。</span></div>`
+            : `<div style="margin-top:6px;"><span class="badge good">顺序偏差在可接受范围内（&lt; 35pp）。</span></div>`;
+          biasEl.innerHTML = `<div>AB 组（先看 A）选 A：<strong>${fmtPct(st.abPickA, st.abCount)}</strong><br/>BA 组（先看 B）选 A：<strong>${fmtPct(st.baPickA, st.baCount)}</strong><br/>两组差值：<strong>${st.orderBiasDiff} pp</strong></div>${warn}`;
+        }
+
+        document.getElementById("mdPreview").textContent = buildMarkdownReport(st);
+      }
+
+      // Downloads & Import
+      function downloadFile(name, content, mime) {
+        const blob = new Blob([content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+
+      function exportJson() {
+        downloadFile(`b03-study-records-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(records, null, 2), "application/json");
+        showToast("已导出 JSON 记录文件");
+      }
+
+      function csvCell(v) {
+        const s = String(v ?? "");
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+
+      function exportCsv() {
+        const headers = [
+          "id", "stratum", "order", "day0Done", "b02Smooth", "statedPref", "prefStrength",
+          "accounts", "aiCost", "alternatives", "modelPref", "day7Done", "day7Reuse",
+          "bothPrimary", "verifyMethod", "searchCnt", "orgCnt", "paidTrial_NOT_CONVERSION",
+          "rejectReasons", "quote",
+        ];
+        const rows = [headers.join(",")];
+        records.forEach((r) => {
+          rows.push([
+            r.id, r.stratum, r.order, r.day0Done, r.b02Smooth, r.statedPref, r.prefStrength,
+            r.accounts, r.aiCost, r.alternatives, r.modelPref, r.day7Done, r.day7Reuse,
+            r.bothPrimary, r.verifyMethod, r.searchCnt, r.orgCnt, r.paidTrial,
+            r.rejectReasons.join("|"), r.quote,
+          ].map(csvCell).join(","));
+        });
+        downloadFile(`b03-study-records-${new Date().toISOString().slice(0, 10)}.csv`, "\uFEFF" + rows.join("\r\n"), "text/csv;charset=utf-8");
+        showToast("已导出 CSV 表格");
+      }
+
+      document.getElementById("btnExportJsonTop").addEventListener("click", exportJson);
+      document.getElementById("btnExportCsvTop").addEventListener("click", exportCsv);
+
+      document.getElementById("btnImportJson").addEventListener("click", () => {
+        document.getElementById("importFileInput").click();
+      });
+      document.getElementById("importFileInput").addEventListener("change", (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const parsed = JSON.parse(String(reader.result));
+            if (!Array.isArray(parsed)) throw new Error("JSON 顶层必须是数组");
+            const byId = new Map(parsed.filter((x) => x && typeof x.id === "string").map((x) => [x.id, x]));
+            records = SCHEDULE.map((slot) => {
+              const saved = byId.get(slot.id);
+              if (!saved) return blankRecord(slot);
+              return Object.assign(blankRecord(slot), saved, {
+                id: slot.id,
+                rejectReasons: Array.isArray(saved.rejectReasons)
+                  ? saved.rejectReasons.filter((r) => REJECT_LABELS[r])
+                  : [],
+              });
+            });
+            saveRecords();
+            renderTable();
+            fillEditor(selectedId);
+            renderDashboard();
+            showToast("已成功导入 JSON 记录");
+          } catch (err) {
+            alert("导入失败：" + err.message);
+          }
+        };
+        reader.readAsText(file, "utf-8");
+        e.target.value = "";
+      });
+
+      document.getElementById("btnCopyMd").addEventListener("click", async () => {
+        const md = buildMarkdownReport(computeStats());
+        try {
+          await navigator.clipboard.writeText(md);
+          showToast("已复制 Markdown 评审报告");
+        } catch {
+          showToast("请手动选中下方预览内容复制");
+        }
+      });
+
+      document.getElementById("btnDownloadMd").addEventListener("click", () => {
+        const md = buildMarkdownReport(computeStats());
+        downloadFile(`b03-review-report-${new Date().toISOString().slice(0, 10)}.md`, md, "text/markdown;charset=utf-8");
+        showToast("已下载 Markdown 评审报告");
+      });
+
+      // Init
+      renderCards();
+      renderTable();
+      fillEditor(selectedId);
+      renderDashboard();
+    })();
+  </script>
+</body>
+</html>
