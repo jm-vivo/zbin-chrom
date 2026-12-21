@@ -20,7 +20,7 @@ import {
   saveError,
   saveState,
   setDragOver,
-  toastMessage,
+  toastNotice,
 } from "../store";
 import { Button } from "../ui/Button";
 import { OrganizePage } from "./OrganizePage";
@@ -126,17 +126,31 @@ export function LibraryPage() {
       <ImportConflictDialog />
       <ImportReportOverlay />
 
-      <If when={toastMessage()}>
-        {(msg) => (
+      <If when={toastNotice()}>
+        {(notice) => (
           <View
             testID="toast-banner"
-            style={{ pointerEvents: "none", maxWidth: "65%" }}
-            class="absolute right-4 bottom-20 flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
+            style={{
+              pointerEvents: notice().action ? "auto" : "none",
+              maxWidth: "60%",
+            }}
+            class="absolute left-20 bottom-4 flex-row items-center gap-2.5 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
           >
             <Text class="text-xs text-popover-foreground">✦</Text>
             <Text class="shrink text-xs font-medium text-popover-foreground">
-              {msg()}
+              {notice().message}
             </Text>
+            <If when={notice().action}>
+              {(action) => (
+                <Button
+                  testID={action().testID ?? "toast-action-btn"}
+                  size="sm"
+                  variant="secondary"
+                  label={action().label}
+                  onPress={() => action().onPress()}
+                />
+              )}
+            </If>
           </View>
         )}
       </If>

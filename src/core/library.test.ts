@@ -1,14 +1,18 @@
 import { describe, expect, test } from "nsh/test";
+import { exportBackupJson, parseBackupJson } from "./backup";
 import { fnv1aHex } from "./hash";
 import {
+  buildHiddenLibrary,
   buildLibrary,
   extractUrlFragment,
   findDuplicates,
+  partitionLibrary,
   resolveExportEntries,
   resolveItemOccurrence,
 } from "./library";
 import { normalizeUrl } from "./normalize";
-import type { RawBookmark, UserData } from "./types";
+import { createIndex, search } from "./search";
+import type { RawBookmark, Source, UserData } from "./types";
 
 describe("library aggregation", () => {
   const raw: RawBookmark[] = [
@@ -252,5 +256,84 @@ describe("Issue #19 (F02): original URL & occurrence resolution", () => {
       "https://docs.example.com/document#personal",
     ]);
     expect(personalEntries[0]?.folderPath).toEqual(["书签栏", "个人"]);
+  });
+
+  test("Issue #35: partitions hidden cross-source bookmarks, preserves metadata across serialization/restart, and searches hidden items by title/URL/source", () => {
+    const raw: RawBookmark[] = [
+      {
+        sourceId: "chrome:Profile 1",
+        guid: "g1",
+        title: "GitHub · longbridge/nsh",
+        url: "https://github.com/longbridge/nsh",
+        folderPath: ["开发"],
+        dateAdded: 1700000000000,
+      },
+      {
+        sourceId: "chrome:Profile 1",
+        guid: "g2",
+        title: "NSH Docs",
+        url: "https://nsh.dev/docs/project-structure/",
+        folderPath: ["开发"],
+        dateAdded: 1700000001000,
+      },
+      {
+        sourceId: "edge:Default",
+        guid: "g3",
+        title: "NSH Docs Edge",
+        url: "https://nsh.dev/docs/project-structure/",
+        folderPath: ["文档"],
+        dateAdded: 1700000002000,
+      },
+    ];
+    const nshId = fnv1aHex(normalizeUrl("https://nsh.dev/docs/project-structure/"));
+    const sources: Source[] = [
+      {
+        id: "chrome:Profile 1",
+        browser: "chrome",
+        profileDir: "Profile 1",
+        name: "工作",
+        account: "zbin@company.dev",
+        bookmarksPath: "/tmp/chrome-bookmarks",
+        enabled: true,
+      },
+      {
+        id: "edge:Default",
+        browser: "edge",
+        profileDir: "Default",
+        name: "默认",
+        account: "zbin@outlook.com",
+        bookmarksPath: "/tmp/edge-bookmarks",
+        enabled: true,
+      },
+    ];
+    const initialUserData: UserData = {
+      [nshId]: {
+        title: "自定义标题 · NSH",
+        tags: ["dev", "docs"],
+        note: "桌面框架官方文档",
+        starred: true,
+        hidden: true,
+      },
+    };
+    const reloadedUserData = JSON.parse(JSON.stringify(initialUserData)) as UserData;
+    expect(parseBackupJson(exportBackupJson({ userData: initialUserData })).userData[nshId]?.hidden).toBe(true);
+
+    const { visible, hidden } = partitionLibrary(raw, reloadedUserData);
+    expect(visible).toHaveLength(1);
+    expect(visible[0]?.host).toBe("github.com");
+    expect(hidden).toHaveLength(1);
+    expect(buildHiddenLibrary(raw, reloadedUserData)).toHaveLength(1);
+    expect(hidden[0]?.occurrences).toHaveLength(2);
+
+    const hiddenIndex = createIndex(hidden, sources);
+    expect(search(hiddenIndex, "自定义标题")).toHaveLength(1);
+    expect(search(hiddenIndex, "https://nsh.dev/docs/project-structure")).toHaveLength(1);
+    expect(search(hiddenIndex, "in:edge")).toHaveLength(1);
+    expect(search(hiddenIndex, "in:zbin@company.dev")).toHaveLength(1);
+
+    const { hidden: _removed, ...restMeta } = reloadedUserData[nshId]!;
+    const afterPartition = partitionLibrary(raw, { ...reloadedUserData, [nshId]: restMeta });
+    expect(afterPartition.hidden).toHaveLength(0);
+    expect(afterPartition.visible).toHaveLength(2);
   });
 });

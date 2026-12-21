@@ -93,11 +93,26 @@ describe("search engine", () => {
 
     const personalHits = search(index, "in:zbin.personal@gmail.com");
     expect(personalHits.length).toBeGreaterThan(0);
-    for (const h of personalHits) {
-      expect(
+    expect(
+      personalHits.every((h) =>
         h.item.occurrences.some((o) => o.sourceId === "chrome:Default"),
-      ).toBe(true);
-    }
+      ),
+    ).toBe(true);
+  });
+
+  test("matches full URLs and host/path queries directly", () => {
+    const fullUrlHits = search(
+      index,
+      "https://github.com/longbridge/nsh",
+    );
+    expect(fullUrlHits.length).toBeGreaterThanOrEqual(1);
+    expect(fullUrlHits[0]?.item.canonicalUrl).toBe(
+      "https://github.com/longbridge/nsh",
+    );
+
+    const hostPathHits = search(index, "nsh.dev/docs");
+    expect(hostPathHits.length).toBeGreaterThanOrEqual(1);
+    expect(hostPathHits[0]?.item.host).toBe("nsh.dev");
   });
 
   test("sourceMatchesTerms matches distinct profiles of the same browser by name, email, and profileDir", () => {

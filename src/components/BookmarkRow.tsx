@@ -10,6 +10,7 @@ import {
   openItem,
   queryTerms,
   resolveLibraryItem,
+  restoreItem,
   selectedItem,
   setActiveView,
   setSelectedId,
@@ -168,6 +169,21 @@ export function BookmarkRow(props: {
             </Text>
           </View>
         </View>
+        <If when={item().hidden}>
+          <View
+            testID={`restore-row-btn-${item().id}`}
+            role="button"
+            accessibilityLabel={t("actions.restore")}
+            onPress={() => {
+              restoreItem(item().id);
+            }}
+            class="shrink-0 rounded-lg border border-primary/35 bg-accent px-2.5 py-1 hover:bg-primary/15"
+          >
+            <Text class="text-xs font-semibold text-accent-foreground">
+              {t("actions.restore")}
+            </Text>
+          </View>
+        </If>
       </View>
     </View>
   );

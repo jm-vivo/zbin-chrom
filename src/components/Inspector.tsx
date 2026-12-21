@@ -1,5 +1,5 @@
 import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } from "nsh";
-import { Input, Menu, MenuItem } from "nsh/base";
+import { Dialog, Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { canOpenInDefaultBrowser, launchCapability, planLaunch } from "../core/launcher";
 import {
@@ -18,6 +18,7 @@ import {
   openItem,
   removeTag,
   resolveLibraryItem,
+  restoreItem,
   selectedItem,
   setActiveView,
   setNote,
@@ -170,6 +171,7 @@ function OpenActions(props: { item: LibraryItem }) {
 }
 
 export function Inspector() {
+  const confirmHideOpen = signal(false);
   const tagDraft = signal("");
   const currentId = computed(() => selectedItem()?.id);
   const lastSync = () => {
@@ -431,10 +433,123 @@ export function Inspector() {
                 </View>
                 <View class="flex-row flex-wrap items-center justify-between">
                   <Button size="sm" variant="ghost" label={t("actions.copyMarkdown")} onPress={() => void copyLink(item().id, "markdown")} />
-                  <Button size="sm" variant="ghost" label={t("inspector.hide")} onPress={() => hideItem(item().id)} />
+                  <If
+                    when={item().hidden}
+                    else={
+                      <Button
+                        testID="inspector-hide-btn"
+                        size="sm"
+                        variant="ghost"
+                        label={t("inspector.hide")}
+                        onPress={() => confirmHideOpen.set(true)}
+                      />
+                    }
+                  >
+                    <Button
+                      testID="inspector-restore-btn"
+                      size="sm"
+                      variant="primary"
+                      label={t("inspector.restore")}
+                      onPress={() => {
+                        restoreItem(item().id);
+                      }}
+                    />
+                  </If>
                 </View>
               </Scroll>
               <OpenActions item={item()} />
+
+              <Dialog
+                testID="hide-confirm-dialog"
+                open={confirmHideOpen() && !item().hidden}
+                role="alertdialog"
+                animation="fade"
+                accessibilityLabel={t("hideDialog.title")}
+                accessibilityDescription={t("hideDialog.safeNote")}
+                closeOnEscape
+                closeOnBackdropPress
+                onOpenChange={(e) => {
+                  if (!e.open) confirmHideOpen.set(false);
+                }}
+                backdropClass="bg-foreground/30"
+                class="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-xl"
+              >
+                <View class="gap-3.5">
+                  <View class="gap-1">
+                    <Text class="text-base font-bold text-foreground">
+                      {t("hideDialog.title")}
+                    </Text>
+                    <Text class="line-clamp-2 text-sm font-medium text-foreground">
+                      {item().title}
+                    </Text>
+                    <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                      {item().url}
+                    </Text>
+                  </View>
+
+                  <View
+                    testID="hide-confirm-scope"
+                    class="gap-2 rounded-xl border p-3"
+                    classList={{
+                      "border-warning/40 bg-warning/10": Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length >= 2,
+                      "border-border bg-mist": Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length < 2,
+                    }}
+                  >
+                    <Text
+                      class="text-xs font-semibold leading-5"
+                      classList={{
+                        "text-warning": Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length >= 2,
+                        "text-foreground": Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length < 2,
+                      }}
+                    >
+                      {Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length >= 2
+                        ? t("hideDialog.multiSourceScope", { count: Array.from(new Set(item().occurrences.map((o) => o.sourceId))).length })
+                        : t("hideDialog.singleSourceScope", {
+                            source: formatDistinctSourceLabel(Array.from(new Set(item().occurrences.map((o) => o.sourceId)))[0] ?? ""),
+                          })}
+                    </Text>
+                    <View class="flex-row flex-wrap gap-1.5">
+                      <Each of={Array.from(new Set(item().occurrences.map((o) => o.sourceId)))}>
+                        {(srcId) => (
+                          <View class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1">
+                            <If when={sourceById(srcId())}>
+                              {(s) => <SourceDot browser={s().browser} />}
+                            </If>
+                            <Text class="text-xs font-medium text-foreground">
+                              {formatDistinctSourceLabel(srcId())}
+                            </Text>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  </View>
+
+                  <Text class="text-xs leading-5 text-muted-foreground">
+                    {t("hideDialog.safeNote")}
+                  </Text>
+
+                  <View class="flex-row items-center justify-end gap-2 pt-1">
+                    <Button
+                      testID="hide-confirm-cancel"
+                      size="sm"
+                      variant="ghost"
+                      label={t("hideDialog.cancel")}
+                      onPress={() => confirmHideOpen.set(false)}
+                    />
+                    <Button
+                      testID="hide-confirm-submit"
+                      size="sm"
+                      variant="primary"
+                      label={t("hideDialog.confirm")}
+                      onPress={() => {
+                        const targetId = item().id;
+                        confirmHideOpen.set(false);
+                        hideItem(targetId);
+                      }}
+                    />
+                  </View>
+                </View>
+              </Dialog>
             </View>
           );
         }}

@@ -23,17 +23,23 @@ interface GroupBucket {
   dateLastUsed?: number;
 }
 
+export interface LibraryPartition {
+  visible: LibraryItem[];
+  hidden: LibraryItem[];
+}
+
 /**
- * Merges raw bookmarks across sources into canonical LibraryItem entries
- * and overlays locally persisted UserData (tags, notes, stars, custom titles).
+ * Merges raw bookmarks across sources into canonical LibraryItem entries,
+ * overlays locally persisted UserData (tags, notes, stars, custom titles),
+ * and partitions them into visible and hidden lists in a single pass.
  */
-export function buildLibrary(
+export function partitionLibrary(
   raw: readonly RawBookmark[],
   userData: UserData = {},
   normalizeOpts?: Partial<NormalizeOptions>,
   healthByCanonicalUrl: Record<string, HealthState> = {},
   preferredSource?: string | null,
-): LibraryItem[] {
+): LibraryPartition {
   const buckets = new Map<string, GroupBucket>();
 
   for (const bm of raw) {
@@ -79,7 +85,6 @@ export function buildLibrary(
       });
     }
 
-    // Earliest positive dateAdded across all occurrences
     if (
       bm.dateAdded > 0 &&
       (bucket.dateAdded <= 0 || bm.dateAdded < bucket.dateAdded)
@@ -87,7 +92,6 @@ export function buildLibrary(
       bucket.dateAdded = bm.dateAdded;
     }
 
-    // Latest positive dateLastUsed across all occurrences
     if (
       bm.dateLastUsed &&
       bm.dateLastUsed > 0 &&
@@ -96,7 +100,6 @@ export function buildLibrary(
       bucket.dateLastUsed = bm.dateLastUsed;
     }
 
-    // Prefer newest non-empty title; prefer cleaner/shorter URL when newer
     if (title && bm.dateAdded >= bucket.latestTitleTime) {
       bucket.title = title;
       bucket.latestTitleTime = bm.dateAdded;
@@ -104,10 +107,11 @@ export function buildLibrary(
     }
   }
 
-  const items: LibraryItem[] = [];
+  const visible: LibraryItem[] = [];
+  const hidden: LibraryItem[] = [];
   for (const bucket of buckets.values()) {
     const meta = userData[bucket.id];
-    if (meta?.hidden) continue;
+    const isHidden = Boolean(meta?.hidden);
 
     const occurrence = bucket.xPost && preferredSource
       ? bucket.occurrences.find(o => o.sourceId === preferredSource && o.xPost)
@@ -125,7 +129,7 @@ export function buildLibrary(
     const starred = Boolean(meta?.starred);
     const health = healthByCanonicalUrl[bucket.canonicalUrl];
 
-    items.push({
+    const item: LibraryItem = {
       id: bucket.id,
       xPost: post,
       translation: postHash && meta?.xTranslations?.[postHash],
@@ -137,14 +141,40 @@ export function buildLibrary(
       tags,
       note,
       starred,
+      ...(isHidden ? { hidden: true } : {}),
       dateAdded: bucket.dateAdded,
       dateLastUsed: bucket.dateLastUsed,
       health,
-    });
+    };
+    if (isHidden) hidden.push(item);
+    else visible.push(item);
   }
 
-  items.sort((a, b) => b.dateAdded - a.dateAdded || a.title.localeCompare(b.title));
-  return items;
+  const byDateDesc = (a: LibraryItem, b: LibraryItem) =>
+    b.dateAdded - a.dateAdded || a.title.localeCompare(b.title);
+  visible.sort(byDateDesc);
+  hidden.sort(byDateDesc);
+  return { visible, hidden };
+}
+
+export function buildLibrary(
+  raw: readonly RawBookmark[],
+  userData: UserData = {},
+  normalizeOpts?: Partial<NormalizeOptions>,
+  healthByCanonicalUrl: Record<string, HealthState> = {},
+  preferredSource?: string | null,
+): LibraryItem[] {
+  return partitionLibrary(raw, userData, normalizeOpts, healthByCanonicalUrl, preferredSource).visible;
+}
+
+export function buildHiddenLibrary(
+  raw: readonly RawBookmark[],
+  userData: UserData = {},
+  normalizeOpts?: Partial<NormalizeOptions>,
+  healthByCanonicalUrl: Record<string, HealthState> = {},
+  preferredSource?: string | null,
+): LibraryItem[] {
+  return partitionLibrary(raw, userData, normalizeOpts, healthByCanonicalUrl, preferredSource).hidden;
 }
 
 /**

@@ -46,7 +46,7 @@ function SourceChip(props: { source?: Source; label: string; maxWidth?: number; 
             "text-primary-foreground/90": selected(),
             "text-muted-foreground": !selected(),
           }}>
-            {viewCounts().bySource[src().id] ?? 0}
+            {(activeView() === "hidden" ? viewCounts().hiddenBySource[src().id] : viewCounts().bySource[src().id]) ?? 0}
           </Text>
         )}
       </If>

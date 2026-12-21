@@ -10,6 +10,7 @@ function RailButton(props: {
   label: string;
   hint: string;
   active: boolean;
+  badge?: number;
   onPress: () => void;
 }) {
   return (
@@ -20,14 +21,14 @@ function RailButton(props: {
       accessibilityState={{ selected: props.active }}
       tooltip={<Hint text={props.hint} />}
       onPress={props.onPress}
-      class="h-12 w-12 items-center justify-center rounded-(--radius) transition-colors focus-visible:bg-accent"
+      class="relative h-11 w-12 items-center justify-center rounded-(--radius) transition-colors focus-visible:bg-accent"
       classList={{
         "bg-primary/12": props.active,
         "hover:bg-accent/70": !props.active,
       }}
     >
       <Text
-        class="text-lg font-medium"
+        class="text-base font-medium"
         classList={{
           "text-accent-foreground": props.active || props.id === "organize-page",
           "text-muted-foreground": !props.active && props.id !== "organize-page",
@@ -44,6 +45,27 @@ function RailButton(props: {
       >
         {props.label}
       </Text>
+      <If when={(props.badge ?? 0) > 0}>
+        <View
+          testID={`nav-${props.id}-badge`}
+          class="absolute top-0.5 right-0.5 min-w-4 items-center justify-center rounded-full px-1"
+          classList={{
+            "bg-primary": props.active,
+            "bg-warning/20": !props.active,
+          }}
+        >
+          <Text
+            style={{ fontSize: 9 }}
+            class="font-mono font-semibold"
+            classList={{
+              "text-primary-foreground": props.active,
+              "text-warning": !props.active,
+            }}
+          >
+            {props.badge! > 99 ? "99+" : String(props.badge)}
+          </Text>
+        </View>
+      </If>
     </View>
   );
 }
@@ -54,7 +76,7 @@ export function Sidebar() {
   return (
     <View
       testID="navigation-rail"
-      class="shrink-0 items-center justify-between rounded-2xl border border-card bg-card/75 py-3"
+      class="shrink-0 items-center justify-between rounded-2xl border border-card bg-card/75 py-2.5"
       style={{ width: 60, boxShadow: `0 3px 12px ${token("soft-shadow")}` }}
     >
       <View
@@ -88,6 +110,10 @@ export function Sidebar() {
         <RailButton id="dup" icon="⧉" label={t("rail.duplicates")}
           hint={`${t("nav.duplicates")} · ${viewCounts().dup}`}
           active={library() && activeView() === "dup"} onPress={() => setActiveView("dup")} />
+        <RailButton id="hidden" icon="⊘" label={t("rail.hidden")}
+          hint={`${t("nav.hidden")} · ${viewCounts().hidden}`}
+          badge={viewCounts().hidden}
+          active={library() && activeView() === "hidden"} onPress={() => setActiveView("hidden")} />
         <RailButton id="tags-page" icon="#" label={library() ? t("nav.tags") : t("sidebar.allTags")}
           hint={`${t("sidebar.allTags")} · ${viewCounts().byTag.length}`}
           active={inTags()} onPress={() => setActivePage("tags")} />

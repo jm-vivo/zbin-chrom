@@ -560,6 +560,10 @@ export function search(
             const su = scoreTermInText(term, entry.urlPathsLower[j]!) * WEIGHT_URL_NOTE;
             if (su > best) best = su;
           }
+          if (best < 4 * WEIGHT_URL_NOTE) {
+            const sFullUrl = scoreTermInText(term, entry.urlLower) * WEIGHT_URL_NOTE;
+            if (sFullUrl > best) best = sFullUrl;
+          }
           if (best < 4 * WEIGHT_URL_NOTE && entry.noteLower) {
             const sn = scoreTermInText(term, entry.noteLower) * WEIGHT_URL_NOTE;
             if (sn > best) best = sn;

@@ -8,6 +8,7 @@ import {
   openItem,
   query,
   resolveLibraryItem,
+  restoreHiddenItems,
   results,
   searchFocusTick,
   selectedItem,
@@ -178,7 +179,13 @@ export function BookmarkList() {
       <SearchField
         testID="main-search-input"
         value={query()}
-        placeholder={inX() ? t("x.search", { count: viewCounts().x }) : t("rail.search", { count: viewCounts().all })}
+        placeholder={
+          inX()
+            ? t("x.search", { count: viewCounts().x })
+            : activeView() === "hidden"
+              ? t("hidden.searchPlaceholder", { count: viewCounts().hidden })
+              : t("rail.search", { count: viewCounts().all })
+        }
         shortcutHint={inAppSearchDisplay()}
         actionLabel={extraView() ? t(extraView()!.label) : t("rail.filters")}
         actionActive={filtersOpen() || !!extraView()}
@@ -222,6 +229,46 @@ export function BookmarkList() {
               );
             }}
           </Each>
+        </View>
+      </If>
+
+      <If when={activeView() === "hidden"}>
+        <View
+          testID="hidden-view-banner"
+          class="flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/35 bg-card/85 px-3 py-2"
+        >
+          <View class="min-w-0 flex-1 gap-0.5">
+            <Text class="text-xs font-semibold text-foreground">
+              {t("hidden.bannerTitle", { count: viewCounts().hidden })}
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("hidden.bannerHint")}
+            </Text>
+          </View>
+          <View class="flex-row items-center gap-1.5">
+            <If when={results().length > 0}>
+              <Button
+                testID="hidden-restore-all-btn"
+                size="sm"
+                variant="primary"
+                label={
+                  results().length < viewCounts().hidden
+                    ? t("hidden.restoreFiltered", { count: results().length })
+                    : t("hidden.restoreAll", { count: results().length })
+                }
+                onPress={() => {
+                  restoreHiddenItems(results().map((h) => h.item.id));
+                }}
+              />
+            </If>
+            <Button
+              testID="hidden-back-all-btn"
+              size="sm"
+              variant="ghost"
+              label={t("hidden.backToAll")}
+              onPress={() => setActiveView("all")}
+            />
+          </View>
         </View>
       </If>
 
@@ -273,19 +320,57 @@ export function BookmarkList() {
         empty={
           <If when={inX() && !xSources().length} else={
             <If when={sources().length > 0} else={<PermissionNotice />}>
-              <View class="flex-1 items-center justify-center gap-3 p-8">
-                <Text class="text-sm text-muted-foreground">{t("search.empty")}</Text>
-                <If when={sources().some((s) => s.enabled)} else={
-                  <Button size="sm" label={t("nav.manageSources")} onPress={() => setActivePage("sources")} />
-                }>
-                  <Button testID="clear-library-filters" size="sm" label={t("list.clear")}
-                    onPress={() => {
-                      setQuery("");
-                      setSourceFilter(null);
-                      if (!inX()) setActiveView("all");
-                    }} />
-                </If>
-              </View>
+              <If
+                when={activeView() === "hidden"}
+                else={
+                  <View class="flex-1 items-center justify-center gap-3 p-8">
+                    <Text class="text-sm text-muted-foreground">{t("search.empty")}</Text>
+                    <If when={sources().some((s) => s.enabled)} else={
+                      <Button size="sm" label={t("nav.manageSources")} onPress={() => setActivePage("sources")} />
+                    }>
+                      <Button testID="clear-library-filters" size="sm" label={t("list.clear")}
+                        onPress={() => {
+                          setQuery("");
+                          setSourceFilter(null);
+                          if (!inX()) setActiveView("all");
+                        }} />
+                    </If>
+                  </View>
+                }
+              >
+                <View testID="hidden-empty-state" class="flex-1 items-center justify-center gap-2.5 p-8">
+                  <Text class="text-sm font-medium text-foreground">
+                    {viewCounts().hidden === 0 ? t("hidden.empty") : t("hidden.noMatches")}
+                  </Text>
+                  <If when={viewCounts().hidden === 0}>
+                    <Text class="max-w-80 text-center text-xs leading-5 text-muted-foreground">
+                      {t("hidden.emptyHint")}
+                    </Text>
+                  </If>
+                  <If
+                    when={viewCounts().hidden > 0 && (query().trim().length > 0 || sourceFilter() !== null)}
+                    else={
+                      <Button
+                        testID="hidden-empty-back-btn"
+                        size="sm"
+                        variant="secondary"
+                        label={t("hidden.backToAll")}
+                        onPress={() => setActiveView("all")}
+                      />
+                    }
+                  >
+                    <Button
+                      testID="clear-library-filters"
+                      size="sm"
+                      label={t("list.clear")}
+                      onPress={() => {
+                        setQuery("");
+                        setSourceFilter(null);
+                      }}
+                    />
+                  </If>
+                </View>
+              </If>
             </If>
           }>
             <XGuide />
