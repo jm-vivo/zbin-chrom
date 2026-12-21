@@ -62,11 +62,15 @@ import {
   type AiScopeResolution,
 } from "./core/ai-scope";
 import {
+  analyzeMetadataMatch,
   BackupParseError,
   cloneUserData,
   exportBackupJson,
+  inspectBackupExport,
   mergeUserData,
+  type BackupExportPreview,
   type BackupKind,
+  type MetadataMatchReport,
 } from "./core/backup";
 import { getBrowserMeta } from "./core/browsers";
 import { parseBookmarksJson } from "./core/chrome-parser";
@@ -119,6 +123,7 @@ import {
 } from "./core/launcher";
 import {
   buildLibrary,
+  collectCanonicalBookmarkIds,
   findDuplicates,
   partitionLibrary,
   resolveItemOccurrence,
@@ -296,6 +301,22 @@ export interface ToastNotice {
   action?: ToastAction;
 }
 
+export interface MetadataImportState {
+  importedAt: number;
+  fileName: string;
+  userData: UserData;
+  backupSourceCount: number;
+  backupAccounts: string[];
+  dismissed: boolean;
+}
+
+export interface MetadataImportReport extends MetadataMatchReport {
+  importedAt: number;
+  fileName: string;
+  backupSourceCount: number;
+  backupAccounts: string[];
+}
+
 export interface OrganizeReport {
   summary: OrganizeSummary;
   appliedAt: number;
@@ -417,6 +438,7 @@ const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
+const _metadataImportState = signal<MetadataImportState | null>(null);
 const _exportDialogOpen = signal<boolean>(false);
 const _exportScopeMode = signal<ExportScopeMode>("all");
 const _exportSelectedSourceId = signal<string | null>(null);
@@ -1281,6 +1303,47 @@ export function appLocale(): "zh-CN" | "en" {
 const _enabledSourceIds = computed(
   () => new Set(_sources().filter((s) => s.enabled).map((s) => s.id)),
 );
+
+const _enabledCanonicalIds = computed<ReadonlySet<string>>(() => {
+  const enabled = _enabledSourceIds();
+  const filteredRaw = _rawBookmarks().filter((b) => enabled.has(b.sourceId));
+  return collectCanonicalBookmarkIds(filteredRaw, _normalizeOptions());
+});
+
+const _backupExportPreview = computed<BackupExportPreview>(() =>
+  inspectBackupExport({
+    sources: _sources(),
+    userData: _userData(),
+    rules: [...DEFAULT_AUTO_TAG_RULES],
+  }),
+);
+
+export function backupExportPreview(): BackupExportPreview {
+  return _backupExportPreview();
+}
+
+const _metadataImportReport = computed<MetadataImportReport | null>(() => {
+  const state = _metadataImportState();
+  if (!state || state.dismissed) return null;
+  const match = analyzeMetadataMatch(state.userData, _enabledCanonicalIds());
+  return {
+    ...match,
+    importedAt: state.importedAt,
+    fileName: state.fileName,
+    backupSourceCount: state.backupSourceCount,
+    backupAccounts: state.backupAccounts,
+  };
+});
+
+export function metadataImportReport(): MetadataImportReport | null {
+  return _metadataImportReport();
+}
+
+export function dismissMetadataImportReport(): void {
+  _metadataImportState.update((prev) =>
+    prev ? { ...prev, dismissed: true } : null,
+  );
+}
 
 const _libraryPartition = computed(() => {
   const enabled = _enabledSourceIds();
@@ -3110,6 +3173,16 @@ async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
       restoredMetaCount += count;
       userDataDirty = true;
       summaries.push(parsed.summary);
+      _metadataImportState.set({
+        importedAt: Date.now(),
+        fileName: item.fileName,
+        userData: mergeUserData(_metadataImportState()?.userData ?? {}, parsed.userData),
+        backupSourceCount: parsed.backupSources?.length ?? 0,
+        backupAccounts: (parsed.backupSources ?? [])
+          .map((s) => s.account?.trim())
+          .filter((a): a is string => Boolean(a)),
+        dismissed: false,
+      });
       reportItems.push({
         id: item.id,
         fileName: item.fileName,

@@ -1,13 +1,17 @@
 import { describe, expect, test } from "nsh/test";
 import {
+  analyzeMetadataMatch,
   BACKUP_SCHEMA_VERSION,
   BackupParseError,
   exportBackupJson,
+  hasMeaningfulUserMeta,
+  inspectBackupExport,
   mergeUserData,
   parseBackupJson,
 } from "./backup";
+import { canonicalBookmarkId, collectCanonicalBookmarkIds } from "./library";
 import { createCollection, DEFAULT_AUTO_TAG_RULES } from "./rules";
-import type { Source, UserData } from "./types";
+import type { RawBookmark, Source, UserData } from "./types";
 
 describe("backup export & parse", () => {
   const sampleSources: Source[] = [
@@ -251,5 +255,144 @@ describe("mergeUserData", () => {
     // Inputs must remain untouched
     expect(base.id1?.tags).toEqual(["dev", "docs"]);
     expect(incoming.id1?.starred).toBe(false);
+  });
+});
+
+describe("metadata backup preview & match analysis (Issue #34)", () => {
+  test("hasMeaningfulUserMeta ignores empty/default metadata entries", () => {
+    expect(hasMeaningfulUserMeta(undefined)).toBe(false);
+    expect(hasMeaningfulUserMeta({})).toBe(false);
+    expect(hasMeaningfulUserMeta({ starred: false, hidden: false })).toBe(false);
+    expect(hasMeaningfulUserMeta({ note: "   ", title: "", tags: [" ", ""] })).toBe(
+      false,
+    );
+
+    expect(hasMeaningfulUserMeta({ starred: true })).toBe(true);
+    expect(hasMeaningfulUserMeta({ hidden: true })).toBe(true);
+    expect(hasMeaningfulUserMeta({ note: "重要资料" })).toBe(true);
+    expect(hasMeaningfulUserMeta({ title: "自定义标题" })).toBe(true);
+    expect(hasMeaningfulUserMeta({ tags: ["dev"] })).toBe(true);
+  });
+
+  test("inspectBackupExport reports exact metadata counts and discloses source accounts & paths", () => {
+    const emptyPreview = inspectBackupExport({ sources: [], userData: {} });
+    expect(emptyPreview.metadataRecordCount).toBe(0);
+    expect(emptyPreview.sourceCount).toBe(0);
+    expect(emptyPreview.accounts).toEqual([]);
+    expect(emptyPreview.paths).toEqual([]);
+    expect(emptyPreview.containsSensitiveSourceInfo).toBe(false);
+
+    const preview = inspectBackupExport({
+      sources: [
+        {
+          id: "chrome:Profile 1",
+          browser: "chrome",
+          profileDir: "Profile 1",
+          name: "工作",
+          account: "alice@example.com",
+          bookmarksPath: "/Users/alice/Library/Application Support/Google/Chrome/Profile 1/Bookmarks",
+          enabled: true,
+        },
+        {
+          id: "edge:Default",
+          browser: "edge",
+          profileDir: "Default",
+          name: "个人",
+          account: "alice@example.com",
+          bookmarksPath: "/Users/alice/Library/Application Support/Microsoft Edge/Default/Bookmarks",
+          enabled: true,
+        },
+      ],
+      userData: {
+        a: { starred: true, note: "工作常用", tags: ["dev"] },
+        b: { title: "定制标题", hidden: true },
+        empty: { note: "   ", starred: false, tags: [] },
+      },
+    });
+
+    expect(preview.metadataRecordCount).toBe(2);
+    expect(preview.starredCount).toBe(1);
+    expect(preview.notedCount).toBe(1);
+    expect(preview.taggedCount).toBe(1);
+    expect(preview.customTitleCount).toBe(1);
+    expect(preview.hiddenCount).toBe(1);
+    expect(preview.sourceCount).toBe(2);
+    expect(preview.accounts).toEqual(["alice@example.com"]);
+    expect(preview.paths).toHaveLength(2);
+    expect(preview.containsSensitiveSourceInfo).toBe(true);
+  });
+
+  test("analyzeMetadataMatch reports 0 matched / N pending on empty library and tracks alignment after reconnect", () => {
+    const urlA = "https://github.com/longbridge/nsh";
+    const urlB = "https://nsh.dev/docs/project-structure/";
+    const urlC = "https://example.com/hidden-ref";
+
+    const idA = canonicalBookmarkId(urlA)!;
+    const idB = canonicalBookmarkId(urlB)!;
+    const idC = canonicalBookmarkId(urlC)!;
+
+    const userData: UserData = {
+      [idA]: { starred: true, note: "核心仓库", tags: ["dev", "rust"] },
+      [idB]: { tags: ["docs"], note: "项目结构" },
+      [idC]: { hidden: true, note: "暂存引用" },
+      empty: { note: "  ", tags: [] },
+    };
+
+    // 1. Empty library: 0 matched, 3 pending
+    const emptyReport = analyzeMetadataMatch(userData, new Set());
+    expect(emptyReport.totalCount).toBe(3);
+    expect(emptyReport.matchedCount).toBe(0);
+    expect(emptyReport.pendingCount).toBe(3);
+    expect(emptyReport.starredCount).toBe(1);
+    expect(emptyReport.notedCount).toBe(3);
+    expect(emptyReport.taggedCount).toBe(2);
+    expect(emptyReport.hiddenCount).toBe(1);
+
+    // 2. Partial reconnect (with trailing slash / utm variance normalized to same ID)
+    const partialRaw: RawBookmark[] = [
+      {
+        sourceId: "s1",
+        guid: "g1",
+        title: "NSH",
+        url: "https://www.github.com/longbridge/nsh?utm_source=test",
+        folderPath: ["工作"],
+        dateAdded: 1700000000000,
+      },
+    ];
+    const partialReport = analyzeMetadataMatch(
+      userData,
+      collectCanonicalBookmarkIds(partialRaw),
+    );
+    expect(partialReport.matchedCount).toBe(1);
+    expect(partialReport.pendingCount).toBe(2);
+    expect(partialReport.matchedIds).toEqual([idA]);
+
+    // 3. Full reconnect including hidden bookmark URL
+    const fullRaw: RawBookmark[] = [
+      ...partialRaw,
+      {
+        sourceId: "s1",
+        guid: "g2",
+        title: "NSH Docs",
+        url: urlB,
+        folderPath: ["文档"],
+        dateAdded: 1700000000000,
+      },
+      {
+        sourceId: "s1",
+        guid: "g3",
+        title: "Hidden Ref",
+        url: urlC,
+        folderPath: ["归档"],
+        dateAdded: 1700000000000,
+      },
+    ];
+    const fullReport = analyzeMetadataMatch(
+      userData,
+      collectCanonicalBookmarkIds(fullRaw),
+    );
+    expect(fullReport.matchedCount).toBe(3);
+    expect(fullReport.pendingCount).toBe(0);
+    expect(fullReport.pendingIds).toEqual([]);
   });
 });

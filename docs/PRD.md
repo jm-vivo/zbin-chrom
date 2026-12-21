@@ -49,7 +49,7 @@
 | 整理 | 重复项中心：按规范化 URL 分组，一键保留最佳标题 | P1 |
 | | 失效链接检测（HEAD 请求，限速、可配置域名白名单） | P2 |
 | | 自动规则：域名 → 标签（如 `github.com` → `dev`） | P2 |
-| 导出 / 回写 | 导出 Netscape HTML（可导入任意浏览器）、JSON 备份 | P1 |
+| 导出 / 回写 | 导出 Netscape HTML（含书签 URL，可导入任意浏览器）、JSON 整理信息备份（仅元数据，不含书签 URL，详见 [MIGRATION.md](./MIGRATION.md)） | P1 |
 | | 同步回浏览器：通过配套 Chrome 扩展（`chrome.bookmarks` API）写入指定 Profile | P2 |
 | 系统集成 | 菜单栏托盘：快速搜索、立即同步、最近使用 | P1 |
 | 设置 | 来源开关、同步间隔、URL 规范化规则、快捷键、主题（浅色/深色/跟随系统）、语言 | P0 |

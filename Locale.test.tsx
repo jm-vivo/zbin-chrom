@@ -18,7 +18,7 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   check("常规与备份", "快捷键与语言", "全部标签");
   await app.press("id:locale-en");
   check("Settings", "General & Backup", "Interface Language", "Back to Bookmarks",
-    "Shortcuts & Language", "Apply Tag Rules", "Export JSON Backup", "All Tags", "Add Account",
+    "Shortcuts & Language", "Apply Tag Rules", "Export Metadata Backup (JSON)", "All Tags", "Add Account",
     "Quick Search", "Add / Import", "Auto Organize");
   expect(app.texts().filter((s) => /[\u3400-\u9fff]/.test(s) && s !== "简体中文")).toEqual([]);
   await app.press("id:settings-tab-sync");
@@ -45,7 +45,7 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   check("Copy URL", "Copy Markdown", "Hide from Library");
   await general();
   await app.press("id:locale-zh");
-  check("设置", "常规与备份", "界面语言", "返回书签", "快捷键与语言", "导出 JSON 备份",
+  check("设置", "常规与备份", "界面语言", "返回书签", "快捷键与语言", "导出整理信息备份（JSON）",
     "全部标签", "接入账号", "快速搜索", "接入/导入", "上次同步");
   expect(app.texts().join(" ")).not.toContain("General & Backup");
   await app.press("id:nav-organize-page");
@@ -55,7 +55,7 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   check("最近访问", "标题", "复制链接", "复制 Markdown", "从库中隐藏");
   await general();
   await app.press("id:locale-en");
-  check("General & Backup", "Export JSON Backup");
+  check("General & Backup", "Export Metadata Backup (JSON)");
 });
 
 test("Issue #12: language selection and quick search follow an English start at minimum width", async () => {

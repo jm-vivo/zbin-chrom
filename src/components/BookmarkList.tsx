@@ -32,6 +32,7 @@ import {
   ROW_HEIGHT,
   VARIANT_ROW_HEIGHT,
 } from "./BookmarkRow";
+import { MetadataImportBanner } from "./MetadataImportBanner";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
 import { XFilters, XGuide, XToolbar } from "./XBookmarks";
@@ -231,6 +232,8 @@ export function BookmarkList() {
           </Each>
         </View>
       </If>
+
+      <MetadataImportBanner />
 
       <If when={activeView() === "hidden"}>
         <View

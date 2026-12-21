@@ -28,6 +28,28 @@ export interface LibraryPartition {
   hidden: LibraryItem[];
 }
 
+export function canonicalBookmarkId(
+  url: string,
+  normalizeOpts?: Partial<NormalizeOptions>,
+): string | null {
+  const trimmedUrl = url.trim();
+  if (!trimmedUrl) return null;
+  const canonical = normalizeUrl(trimmedUrl, normalizeOpts) || trimmedUrl;
+  return fnv1aHex(canonical);
+}
+
+export function collectCanonicalBookmarkIds(
+  raw: readonly RawBookmark[],
+  normalizeOpts?: Partial<NormalizeOptions>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const bm of raw) {
+    const id = canonicalBookmarkId(bm.url, normalizeOpts);
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
 /**
  * Merges raw bookmarks across sources into canonical LibraryItem entries,
  * overlays locally persisted UserData (tags, notes, stars, custom titles),

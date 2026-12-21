@@ -2,6 +2,7 @@ import { computed, effect, platform, Scroll, signal, Text, untracked, View } fro
 import { Input, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatDateTime, formatRelativeTime } from "../components/format";
+import { MetadataImportBanner } from "../components/MetadataImportBanner";
 import {
   DEFAULT_QUICK_SHORTCUT,
   formatShortcut,
@@ -33,6 +34,7 @@ import {
   appLocale,
   applyNormalizeRuleChange,
   autoTagError,
+  backupExportPreview,
   backupRecords,
   backupRecordsLoading,
   batchApplying,
@@ -57,6 +59,7 @@ import {
   openExportDialog,
   pendingLegacyMigrationProviders,
   pendingNormalizePreview,
+  pickAndImportFiles,
   proposeNormalizeOptions,
   providerCredentialState,
   quickShortcut,
@@ -1855,10 +1858,173 @@ export function SettingsPage() {
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
-                <Text class="text-xs text-muted-foreground">
+                <Text class="text-xs leading-5 text-muted-foreground">
                   {t("settings.backupHint")}
                 </Text>
+
+                <View class="flex-row flex-wrap gap-3">
+                  <View
+                    testID="backup-json-disclosure"
+                    class="min-w-60 flex-1 gap-2 rounded-(--radius) border border-primary/35 bg-background p-3"
+                  >
+                    <View class="flex-row flex-wrap items-center justify-between gap-2">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.jsonTitle")}
+                      </Text>
+                      <Badge label={t("migration.jsonBadge")} variant="warning" />
+                    </View>
+                    <View class="gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.jsonIncludesLabel")}
+                      </Text>
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {t("migration.jsonIncludes")}
+                      </Text>
+                    </View>
+                    <View class="gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.jsonExcludesLabel")}
+                      </Text>
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {t("migration.jsonExcludes")}
+                      </Text>
+                    </View>
+                    <View
+                      testID="backup-export-preview"
+                      class="gap-1 border-t border-border pt-2"
+                    >
+                      <Text class="text-xs font-semibold text-primary">
+                        {t("migration.previewTitle")}
+                      </Text>
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {t("migration.previewStats", {
+                          records: backupExportPreview().metadataRecordCount,
+                          starred: backupExportPreview().starredCount,
+                          noted: backupExportPreview().notedCount,
+                          tagged: backupExportPreview().taggedCount,
+                          sources: backupExportPreview().sourceCount,
+                        })}
+                      </Text>
+                      <If
+                        when={backupExportPreview().containsSensitiveSourceInfo}
+                        else={
+                          <Text class="text-xs text-muted-foreground">
+                            {t("migration.previewNoSensitive")}
+                          </Text>
+                        }
+                      >
+                        <View class="gap-1">
+                          <If when={backupExportPreview().accounts.length > 0}>
+                            <Text class="text-xs leading-5 text-foreground">
+                              {t("migration.previewAccounts", {
+                                accounts: backupExportPreview().accounts.join(", "),
+                              })}
+                            </Text>
+                          </If>
+                          <If when={backupExportPreview().paths.length > 0}>
+                            <View class="gap-0.5">
+                              <Text class="text-xs text-foreground">
+                                {t("migration.previewPaths", {
+                                  count: backupExportPreview().paths.length,
+                                })}
+                              </Text>
+                              <Each of={backupExportPreview().paths.slice(0, 3)}>
+                                {(p) => (
+                                  <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                                    {p()}
+                                  </Text>
+                                )}
+                              </Each>
+                              <If when={backupExportPreview().paths.length > 3}>
+                                <Text class="text-xs text-muted-foreground">
+                                  {t("migration.previewPathsMore", {
+                                    count: backupExportPreview().paths.length - 3,
+                                  })}
+                                </Text>
+                              </If>
+                            </View>
+                          </If>
+                          <Text class="text-xs text-muted-foreground">
+                            {t("migration.previewPrivacyTip")}
+                          </Text>
+                        </View>
+                      </If>
+                    </View>
+                  </View>
+
+                  <View
+                    testID="backup-html-disclosure"
+                    class="min-w-60 flex-1 gap-2 rounded-(--radius) border border-border bg-background p-3"
+                  >
+                    <View class="flex-row flex-wrap items-center justify-between gap-2">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.htmlTitle")}
+                      </Text>
+                      <Badge label={t("migration.htmlBadge")} variant="accent" />
+                    </View>
+                    <View class="gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.htmlIncludesLabel")}
+                      </Text>
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {t("migration.htmlIncludes")}
+                      </Text>
+                    </View>
+                    <View class="gap-1">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("migration.htmlExcludesLabel")}
+                      </Text>
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {t("migration.htmlExcludes")}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <View class="gap-2 rounded-(--radius) border border-border bg-secondary/40 p-3">
+                  <Text class="text-xs font-semibold text-foreground">
+                    {t("migration.guideTitle")}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-2.5">
+                    <View class="min-w-44 flex-1 gap-0.5">
+                      <Text class="font-mono text-xs font-semibold text-primary">
+                        {t("migration.step1Title")}
+                      </Text>
+                      <Text class="text-xs leading-4 text-muted-foreground">
+                        {t("migration.step1Desc")}
+                      </Text>
+                    </View>
+                    <View class="min-w-44 flex-1 gap-0.5">
+                      <Text class="font-mono text-xs font-semibold text-primary">
+                        {t("migration.step2Title")}
+                      </Text>
+                      <Text class="text-xs leading-4 text-muted-foreground">
+                        {t("migration.step2Desc")}
+                      </Text>
+                    </View>
+                    <View class="min-w-44 flex-1 gap-0.5">
+                      <Text class="font-mono text-xs font-semibold text-primary">
+                        {t("migration.step3Title")}
+                      </Text>
+                      <Text class="text-xs leading-4 text-muted-foreground">
+                        {t("migration.step3Desc")}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <MetadataImportBanner />
+
                 <View class="flex-row flex-wrap gap-2 pt-1">
+                  <Button
+                    testID="settings-import-btn"
+                    size="sm"
+                    variant="secondary"
+                    label={t("migration.importBtn")}
+                    onPress={() => {
+                      void pickAndImportFiles();
+                    }}
+                  />
                   <Button
                     testID="settings-apply-tags-btn"
                     size="sm"

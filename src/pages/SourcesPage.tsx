@@ -7,6 +7,7 @@ import {
   type LegacyMatchReason,
 } from "../core/account-bridge";
 import { ImportReportSection } from "../components/ImportConflictModal";
+import { MetadataImportBanner } from "../components/MetadataImportBanner";
 import { getBrowserMeta } from "../core/browsers";
 import type { Source, SourceOrigin } from "../core/types";
 import { launchCapability } from "../core/launcher";
@@ -137,6 +138,8 @@ export function SourcesPage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        <MetadataImportBanner />
+
         {/* Hero Card: Zero-jargon 3-step multi-Google-account live injection */}
         <View
           testID="account-connect-wizard"

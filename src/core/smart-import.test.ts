@@ -42,14 +42,31 @@ describe("detectAndImportFile", () => {
     expect(res.tagsByCanonicalUrl["https://nsh.dev"]).toEqual(["dev", "docs"]);
   });
 
-  test("auto-detects 书签中枢 JSON backup", () => {
+  test("auto-detects 书签中枢 JSON metadata backup and exposes source descriptors", () => {
     const backup = exportBackupJson({
-      sources: [],
-      userData: { abcd1234: { tags: ["ai"], starred: true } },
+      sources: [
+        {
+          id: "chrome:Default",
+          browser: "chrome",
+          profileDir: "Default",
+          name: "工作",
+          account: "work@example.com",
+          bookmarksPath: "/Users/me/Chrome/Default/Bookmarks",
+          enabled: true,
+        },
+      ],
+      userData: {
+        abcd1234: { tags: ["ai"], starred: true },
+        emptyMeta: { note: "   ", starred: false },
+      },
     });
     const res = detectAndImportFile("backup.json", backup);
     expect(res.kind).toBe("json-backup");
+    expect(res.bookmarks).toEqual([]);
     expect(res.userData?.abcd1234?.starred).toBe(true);
+    expect(res.backupSources).toHaveLength(1);
+    expect(res.backupSources?.[0]?.account).toBe("work@example.com");
+    expect(res.summary).toContain("1");
   });
 
   test("T7: assigns distinct full-content sourceIds for same-name HTML files sharing an identical >128-char header", () => {
