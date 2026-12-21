@@ -5,7 +5,7 @@ import {
 } from "./extension-bundle";
 
 describe("extension-bundle", () => {
-  test("embeds a complete valid Manifest V3 extension package", () => {
+  test("embeds a complete valid Manifest V3 extension package with disconnect support", () => {
     const fileNames = Object.keys(EXTENSION_TEXT_FILES);
     expect(fileNames).toContain("manifest.json");
     expect(fileNames).toContain("background.js");
@@ -25,6 +25,20 @@ describe("extension-bundle", () => {
     expect(manifest.permissions).toContain("identity.email");
     expect(manifest.host_permissions).toContain("http://127.0.0.1:49271/*");
     expect(manifest.background.service_worker).toBe("background.js");
+
+    // Disconnection & manual reconnect protocol is bundled
+    const bg = EXTENSION_TEXT_FILES["background.js"]!;
+    expect(bg).toContain("disconnectedSources");
+    expect(bg).toContain("manualReconnect");
+    expect(bg).toContain("resp.status === 409");
+    expect(bg).toContain("source_disconnected");
+
+    const popup = EXTENSION_TEXT_FILES["popup.js"]!;
+    expect(popup).toContain("accountDisconnected");
+    expect(popup).toContain("manualReconnect: true");
+    expect(popup).toContain("重新连接并同步书签");
+
+    expect(EXTENSION_TEXT_FILES["popup.html"]).toContain(".status-msg.warn");
 
     // Embedded icon128.png starts with PNG magic header in base64 ("iVBORw")
     expect(EXTENSION_ICON_PNG_BASE64.startsWith("iVBORw")).toBe(true);

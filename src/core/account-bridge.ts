@@ -37,6 +37,22 @@ export interface AccountInjectPayload {
   bookmarks: ChromeExtBookmarkNode[];
 }
 
+export interface DisconnectedSourceRecord {
+  sourceId: string;
+  browser?: BrowserKind;
+  accountEmail?: string;
+  accountId?: string;
+  profileName?: string;
+  disconnectedAt: number;
+}
+
+interface DisconnectedSourcesFile {
+  schemaVersion: 1;
+  sources: DisconnectedSourceRecord[];
+}
+
+const DISCONNECTED_FILE_NAME = "disconnected-sources.json";
+
 const ROOT_FOLDER_ALIASES: Record<string, string> = {
   "bookmarks bar": "书签栏",
   "favorites bar": "书签栏",
@@ -242,6 +258,156 @@ function resolveImportedDir(dataDirOverride?: string | null): string | null {
   return join(base, "imported");
 }
 
+function resolveDisconnectedFile(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, DISCONNECTED_FILE_NAME);
+}
+
+/**
+ * Checks whether an extension source payload or sourceId matches any persisted disconnected record.
+ */
+export function isPayloadDisconnected(
+  sourceId: string,
+  browser: BrowserKind | string | undefined,
+  accountEmail: string | undefined,
+  accountId: string | undefined,
+  disconnected: readonly DisconnectedSourceRecord[],
+): boolean {
+  const normBrowser = (browser ?? "").trim().toLowerCase();
+  const normEmail = (accountEmail ?? "").trim().toLowerCase();
+  const normAccId = (accountId ?? "").trim();
+
+  for (const entry of disconnected) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.sourceId === sourceId) return true;
+    const entryBrowser = (entry.browser ?? "").trim().toLowerCase();
+    if (!normBrowser || !entryBrowser || entryBrowser !== normBrowser) continue;
+    const entryEmail = (entry.accountEmail ?? "").trim().toLowerCase();
+    if (normEmail && entryEmail && entryEmail === normEmail) return true;
+    const entryAccId = (entry.accountId ?? "").trim();
+    if (normAccId && entryAccId && entryAccId === normAccId) return true;
+  }
+  return false;
+}
+
+/**
+ * Loads persisted disconnected extension sources from `${dataDir}/disconnected-sources.json`.
+ */
+export async function loadDisconnectedSources(
+  dataDirOverride?: string | null,
+): Promise<DisconnectedSourceRecord[]> {
+  const filePath = resolveDisconnectedFile(dataDirOverride);
+  if (!filePath) return [];
+  try {
+    if (!(await fs.exists(filePath))) return [];
+    const text = await fs.readFile(filePath, "utf8");
+    const raw = JSON.parse(text) as unknown;
+    const list =
+      raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      Array.isArray((raw as DisconnectedSourcesFile).sources)
+        ? (raw as DisconnectedSourcesFile).sources
+        : Array.isArray(raw)
+          ? raw
+          : [];
+    return list.filter(
+      (item): item is DisconnectedSourceRecord =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as DisconnectedSourceRecord).sourceId === "string" &&
+        (item as DisconnectedSourceRecord).sourceId.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persists disconnected extension sources to `${dataDir}/disconnected-sources.json`.
+ */
+export async function saveDisconnectedSources(
+  records: readonly DisconnectedSourceRecord[],
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveDisconnectedFile(dataDirOverride);
+  if (!filePath) return false;
+  try {
+    const parent = filePath.replace(/[\\/][^\\/]+$/, "");
+    if (parent) {
+      await fs.mkdir(parent, { recursive: true });
+    }
+    const payload: DisconnectedSourcesFile = {
+      schemaVersion: 1,
+      sources: [...records],
+    };
+    await fs.writeFile(filePath, JSON.stringify(payload, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Adds or updates a disconnected extension source record on disk.
+ */
+export async function addDisconnectedSource(
+  record: DisconnectedSourceRecord,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const current = await loadDisconnectedSources(dataDirOverride);
+  const next = [
+    ...current.filter((r) => r.sourceId !== record.sourceId),
+    record,
+  ];
+  return await saveDisconnectedSources(next, dataDirOverride);
+}
+
+/**
+ * Removes a disconnected source record so the account can explicitly reconnect.
+ */
+export async function removeDisconnectedSource(
+  sourceId: string,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveDisconnectedFile(dataDirOverride);
+  if (!filePath) return false;
+  const current = await loadDisconnectedSources(dataDirOverride);
+  const next = current.filter((r) => r.sourceId !== sourceId);
+  if (next.length === current.length) return true;
+  return await saveDisconnectedSources(next, dataDirOverride);
+}
+
+/**
+ * Atomically records an extension source as disconnected and deletes its local injected copy.
+ * Rolls back the disconnected entry if deleting the local copy fails.
+ */
+export async function disconnectInjectedAccount(
+  source: Pick<Source, "id" | "browser" | "account" | "name"> & { accountId?: string },
+  dataDirOverride?: string | null,
+): Promise<{ ok: boolean; reason?: "persist_failed" | "remove_failed" }> {
+  const prev = await loadDisconnectedSources(dataDirOverride);
+  const record: DisconnectedSourceRecord = {
+    sourceId: source.id,
+    browser: source.browser,
+    accountEmail: source.account,
+    accountId: source.accountId,
+    profileName: source.name,
+    disconnectedAt: Date.now(),
+  };
+  const next = [...prev.filter((r) => r.sourceId !== source.id), record];
+  const saved = await saveDisconnectedSources(next, dataDirOverride);
+  if (!saved) return { ok: false, reason: "persist_failed" };
+
+  const removed = await removeInjectedAccount(source.id, dataDirOverride);
+  if (!removed) {
+    await saveDisconnectedSources(prev, dataDirOverride);
+    return { ok: false, reason: "remove_failed" };
+  }
+  return { ok: true };
+}
+
 /**
  * Computes a cheap stat-only signature of `${dataDir}/injected/` so background polling
  * avoids re-parsing JSON when no Chrome extension sync has happened.
@@ -386,28 +552,55 @@ export async function removeImportedSource(
 
 /**
  * Persists an injected account payload to `${dataDir}/injected/<key>.json`.
+ * Refuses to write if the account is disconnected unless `options.manualReconnect` is true.
  */
 export async function saveInjectedAccount(
   payload: AccountInjectPayload,
   dataDirOverride?: string | null,
+  options?: { manualReconnect?: boolean },
 ): Promise<string | null> {
   const dir = resolveInjectedDir(dataDirOverride);
   if (!dir) return null;
 
-  await fs.mkdir(dir, { recursive: true });
   const key = sanitizeAccountKey(
     payload.browser,
     payload.accountEmail,
     payload.accountId,
     payload.profileName,
   );
+  const sourceId = `ext:${key}`;
+  const disconnected = await loadDisconnectedSources(dataDirOverride);
+  const blocked = isPayloadDisconnected(
+    sourceId,
+    payload.browser,
+    payload.accountEmail,
+    payload.accountId,
+    disconnected,
+  );
+  if (blocked) {
+    if (!options?.manualReconnect) return null;
+    const remaining = disconnected.filter(
+      (entry) =>
+        !isPayloadDisconnected(
+          sourceId,
+          payload.browser,
+          payload.accountEmail,
+          payload.accountId,
+          [entry],
+        ),
+    );
+    await saveDisconnectedSources(remaining, dataDirOverride);
+  }
+
+  await fs.mkdir(dir, { recursive: true });
   const filePath = join(dir, `${key}.json`);
   await fs.writeFile(filePath, JSON.stringify(payload));
   return filePath;
 }
 
 /**
- * Reads all persisted injected account payloads from `${dataDir}/injected/`.
+ * Reads all persisted injected account payloads from `${dataDir}/injected/`,
+ * skipping any account listed in `disconnected-sources.json`.
  */
 export async function loadInjectedAccounts(
   dataDirOverride?: string | null,
@@ -420,6 +613,8 @@ export async function loadInjectedAccounts(
   if (!dir) {
     return { sources: [], rawBookmarks: [], signature: "" };
   }
+
+  const disconnected = await loadDisconnectedSources(dataDirOverride);
 
   let files: string[];
   try {
@@ -445,6 +640,17 @@ export async function loadInjectedAccounts(
       const text = await fs.readFile(fullPath, "utf8");
       const payload = parseInjectedPayload(text);
       const built = buildInjectedSource(payload);
+      if (
+        isPayloadDisconnected(
+          built.source.id,
+          payload.browser,
+          payload.accountEmail,
+          payload.accountId,
+          disconnected,
+        )
+      ) {
+        continue;
+      }
       sources.push(built.source);
       rawBookmarks.push(...built.bookmarks);
     } catch {
@@ -469,6 +675,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
+DISCONNECTED_FILE = sys.argv[3] if len(sys.argv) > 3 else os.path.join(os.path.dirname(INJECTED_DIR), "disconnected-sources.json")
 MAX_BYTES = 32 * 1024 * 1024
 os.makedirs(INJECTED_DIR, exist_ok=True)
 
@@ -493,8 +700,54 @@ def count_urls(nodes):
             stack.extend(children)
     return total
 
+def load_disconnected():
+    try:
+        if not os.path.exists(DISCONNECTED_FILE):
+            return []
+        with open(DISCONNECTED_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict) and isinstance(raw.get("sources"), list):
+            return [r for r in raw["sources"] if isinstance(r, dict) and isinstance(r.get("sourceId"), str)]
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict) and isinstance(r.get("sourceId"), str)]
+    except Exception:
+        pass
+    return []
+
+def save_disconnected(records):
+    parent = os.path.dirname(DISCONNECTED_FILE)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    payload = {"schemaVersion": 1, "sources": records}
+    fd, tmp = tempfile.mkstemp(dir=parent or ".", prefix=".tmp_disc_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, DISCONNECTED_FILE)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+
+def matches_disconnected(entry, source_id, browser, email, acc_id):
+    if entry.get("sourceId") == source_id:
+        return True
+    e_browser = str(entry.get("browser") or "").strip().lower()
+    if not e_browser or e_browser != browser:
+        return False
+    e_email = str(entry.get("accountEmail") or "").strip().lower()
+    if email and e_email and e_email == email.lower():
+        return True
+    e_acc_id = str(entry.get("accountId") or "").strip()
+    if acc_id and e_acc_id and e_acc_id == acc_id:
+        return True
+    return False
+
 def list_accounts():
     items = []
+    disc = load_disconnected()
     try:
         for fn in sorted(os.listdir(INJECTED_DIR)):
             if not fn.endswith(".json"):
@@ -503,10 +756,19 @@ def list_accounts():
             try:
                 with open(p, "r", encoding="utf-8") as f:
                     d = json.load(f)
+                browser = str(d.get("browser") or "chrome").lower()
+                email = str(d.get("accountEmail") or "").strip()
+                acc_id = str(d.get("accountId") or "").strip()
+                profile = str(d.get("profileName") or "").strip()
+                key = fn[:-5]
+                sid = f"ext:{key}"
+                if any(matches_disconnected(r, sid, browser, email, acc_id) for r in disc):
+                    continue
                 items.append({
-                    "browser": d.get("browser", "chrome"),
-                    "profileName": d.get("profileName", ""),
-                    "accountEmail": d.get("accountEmail", ""),
+                    "sourceId": sid,
+                    "browser": browser,
+                    "profileName": profile,
+                    "accountEmail": email,
                     "syncedAt": d.get("syncedAt", 0),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
@@ -543,16 +805,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/health" or self.path == "/api/health":
             accs = list_accounts()
+            disc = load_disconnected()
             self._send_json(200, {
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
                 "accountsCount": len(accs),
                 "accounts": accs,
+                "disconnectedSources": disc,
             })
             return
         if self.path == "/api/accounts":
-            self._send_json(200, {"ok": True, "accounts": list_accounts()})
+            self._send_json(200, {
+                "ok": True,
+                "accounts": list_accounts(),
+                "disconnectedSources": load_disconnected(),
+            })
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -583,6 +851,23 @@ class Handler(BaseHTTPRequestHandler):
         profile = str(data.get("profileName") or "").strip() or (email.split("@")[0] if email else "默认账号")
         identity = (email.lower() or acc_id or profile)
         key = f"{browser}_{fnv1a(identity)}"
+        source_id = f"ext:{key}"
+        manual_reconnect = data.get("manualReconnect") is True
+
+        disc_records = load_disconnected()
+        was_disconnected = any(matches_disconnected(r, source_id, browser, email, acc_id) for r in disc_records)
+        if was_disconnected:
+            if not manual_reconnect:
+                self._send_json(409, {
+                    "ok": False,
+                    "disconnected": True,
+                    "error": "source_disconnected",
+                    "sourceId": source_id,
+                })
+                return
+            remaining = [r for r in disc_records if not matches_disconnected(r, source_id, browser, email, acc_id)]
+            save_disconnected(remaining)
+
         payload = {
             "schemaVersion": 1,
             "browser": browser,
@@ -608,10 +893,11 @@ class Handler(BaseHTTPRequestHandler):
         cnt = count_urls(payload["bookmarks"])
         self._send_json(200, {
             "ok": True,
-            "sourceId": f"ext:{key}",
+            "sourceId": source_id,
             "accountLabel": email or profile,
             "bookmarkCount": cnt,
             "accountsCount": len(list_accounts()),
+            "reconnected": bool(was_disconnected and manual_reconnect),
         })
 
 class ReusableServer(ThreadingHTTPServer):
@@ -649,13 +935,14 @@ export async function startLocalBridge(
   }
 
   const injectedDir = resolveInjectedDir(dataDirOverride);
-  if (!injectedDir) return false;
+  const disconnectedFile = resolveDisconnectedFile(dataDirOverride);
+  if (!injectedDir || !disconnectedFile) return false;
 
   try {
     await fs.mkdir(injectedDir, { recursive: true });
     const child = process.spawn(
       "python3",
-      ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(BRIDGE_PORT)],
+      ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(BRIDGE_PORT), disconnectedFile],
       { cwd: injectedDir, lines: true },
     );
     _bridgeChild = child;

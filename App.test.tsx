@@ -411,4 +411,77 @@ describe("方案 16 · 书签库", () => {
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
   });
+
+  test("Issue #32: source removal shows consequence dialog, cancel keeps data, hide differs from remove copy", async () => {
+    const app = await openLibrary(860, 520, "zh-CN");
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+    expect(app.shows(`id:source-remove-${CHROME_WORK_ID}`)).toBe(true);
+
+    // Open confirmation dialog for imported file source
+    await app.press(`id:source-remove-${CHROME_WORK_ID}`);
+    await app.waitUntil(() => app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    const dialogText = app.texts().join("\n");
+    expect(dialogText).toContain("移除本机导入副本");
+    expect(dialogText).toContain("影响书签：");
+    expect(dialogText).toContain("保留内容：");
+    expect(dialogText).toContain("重新接入：");
+    expect(dialogText).toContain("不会改动原浏览器书签或原始导入文件");
+    expect(app.shows("id:source-dialog-hide")).toBe(true);
+    expect(app.shows("id:source-dialog-remove-copy")).toBe(true);
+    expect(app.shows("id:source-dialog-cancel")).toBe(true);
+
+    // Dialog action buttons stay within 860px viewport bounds
+    for (const id of [
+      "source-dialog-cancel",
+      "source-dialog-hide",
+      "source-dialog-remove-copy",
+    ]) {
+      const b = app.layout("id:" + id);
+      expect(b).not.toBeNull();
+      expect([id, b!.clipped, b!.x + b!.width <= 860]).toEqual([id, false, true]);
+    }
+
+    // Cancel leaves source and data unchanged
+    await app.press("id:source-dialog-cancel");
+    await app.waitUntil(() => !app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    expect(app.shows(`id:source-remove-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.texts()).toContain("显示中");
+
+    // Temporarily hide keeps the source card and marks it hidden
+    await app.press(`id:source-remove-${CHROME_WORK_ID}`);
+    await app.waitUntil(() => app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    await app.press("id:source-dialog-hide");
+    await app.waitUntil(() => !app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    expect(app.shows(`id:source-remove-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.texts()).toContain("已隐藏");
+
+    // Re-enable source and confirm remove failure (no dataDir in headless test) keeps source and prompts retry
+    await app.press(`id:source-enabled-${CHROME_WORK_ID}`);
+    await app.press(`id:source-remove-${CHROME_WORK_ID}`);
+    await app.waitUntil(() => app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    await app.press("id:source-dialog-remove-copy");
+    await app.waitUntil(() => app.shows("id:source-dialog-error"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("已保留原记录，请重试"))).toBe(true);
+    expect(app.shows(`id:source-remove-${CHROME_WORK_ID}`)).toBe(true);
+
+    // Cancel after failed removal keeps source and bookmarks intact
+    await app.press("id:source-dialog-cancel");
+    await app.waitUntil(() => !app.shows("id:source-action-dialog"), {
+      timeout: 5000,
+    });
+    expect(app.shows(`id:source-remove-${CHROME_WORK_ID}`)).toBe(true);
+  });
 });

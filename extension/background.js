@@ -62,22 +62,72 @@ function countTreeBookmarks(nodes) {
   return count;
 }
 
+function fnv1aHex(input) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function sanitizeAccountKey(browser, accountEmail, accountId, profileName) {
+  const identity = (
+    (accountEmail || "").trim().toLowerCase() ||
+    (accountId || "").trim() ||
+    (profileName || "").trim() ||
+    "default"
+  ).replace(/[^a-z0-9@._\u4e00-\u9fff-]+/gi, "_");
+  return `${browser}_${fnv1aHex(identity)}`;
+}
+
+function computeSourceId(browser, account, label) {
+  return `ext:${sanitizeAccountKey(browser, account.email, account.id, label)}`;
+}
+
+function matchesDisconnectedEntry(entry, sourceId, browser, account) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.sourceId === sourceId) return true;
+  const entryBrowser = String(entry.browser || "").trim().toLowerCase();
+  if (!entryBrowser || entryBrowser !== browser) return false;
+  const entryEmail = String(entry.accountEmail || "").trim().toLowerCase();
+  if (account.email && entryEmail && entryEmail === account.email.toLowerCase()) {
+    return true;
+  }
+  const entryAccId = String(entry.accountId || "").trim();
+  if (account.id && entryAccId && entryAccId === account.id) {
+    return true;
+  }
+  return false;
+}
+
 async function getStoredPrefs() {
   const data = await chrome.storage.local.get([
     "customLabel",
     "autoSync",
     "lastSyncAt",
     "lastCount",
+    "disconnected",
+    "disconnectedSourceId",
+    "disconnectedAt",
   ]);
   return {
     customLabel: typeof data.customLabel === "string" ? data.customLabel : "",
     autoSync: data.autoSync !== false,
     lastSyncAt: typeof data.lastSyncAt === "number" ? data.lastSyncAt : 0,
     lastCount: typeof data.lastCount === "number" ? data.lastCount : 0,
+    disconnected: data.disconnected === true,
+    disconnectedSourceId:
+      typeof data.disconnectedSourceId === "string"
+        ? data.disconnectedSourceId
+        : "",
+    disconnectedAt:
+      typeof data.disconnectedAt === "number" ? data.disconnectedAt : 0,
   };
 }
 
-async function syncCurrentAccount(overrideLabel) {
+async function syncCurrentAccount(overrideLabel, options) {
+  const manualReconnect = Boolean(options && options.manualReconnect);
   const [account, tree, prefs] = await Promise.all([
     getProfileAccountInfo(),
     getBookmarkTree(),
@@ -89,6 +139,20 @@ async function syncCurrentAccount(overrideLabel) {
     (overrideLabel !== undefined ? overrideLabel : prefs.customLabel).trim() ||
     (account.email ? account.email.split("@")[0] : "") ||
     "默认账号";
+  const sourceId = computeSourceId(browser, account, label);
+
+  if (
+    !manualReconnect &&
+    prefs.disconnected &&
+    (!prefs.disconnectedSourceId || prefs.disconnectedSourceId === sourceId)
+  ) {
+    return {
+      ok: false,
+      disconnected: true,
+      skipped: true,
+      sourceId,
+    };
+  }
 
   const payload = {
     schemaVersion: 1,
@@ -97,6 +161,7 @@ async function syncCurrentAccount(overrideLabel) {
     accountEmail: account.email || undefined,
     accountId: account.id || undefined,
     syncedAt: Date.now(),
+    manualReconnect,
     bookmarks: tree,
   };
 
@@ -105,6 +170,28 @@ async function syncCurrentAccount(overrideLabel) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+
+  if (resp.status === 409) {
+    let errBody = null;
+    try {
+      errBody = await resp.json();
+    } catch {
+      errBody = null;
+    }
+    if (errBody && errBody.disconnected) {
+      await chrome.storage.local.set({
+        disconnected: true,
+        disconnectedSourceId: errBody.sourceId || sourceId,
+        disconnectedAt: Date.now(),
+      });
+      return {
+        ok: false,
+        disconnected: true,
+        error: "source_disconnected",
+        sourceId: errBody.sourceId || sourceId,
+      };
+    }
+  }
 
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
@@ -117,6 +204,9 @@ async function syncCurrentAccount(overrideLabel) {
     customLabel: label,
     lastSyncAt: payload.syncedAt,
     lastCount: bookmarkCount,
+    disconnected: false,
+    disconnectedSourceId: "",
+    disconnectedAt: 0,
   });
 
   try {
@@ -136,7 +226,18 @@ async function syncCurrentAccount(overrideLabel) {
     profileName: label,
     bookmarkCount,
     accountsCount: result.accountsCount ?? 1,
+    reconnected: Boolean(result.reconnected),
   };
+}
+
+async function runAutoSyncIfAllowed(trigger) {
+  const prefs = await getStoredPrefs();
+  if (!prefs.autoSync || !prefs.lastSyncAt || prefs.disconnected) return;
+  try {
+    await syncCurrentAccount(undefined, { trigger, manualReconnect: false });
+  } catch {
+    // Desktop app may be closed; retry on next event or alarm
+  }
 }
 
 let debounceTimer = null;
@@ -144,13 +245,7 @@ function scheduleAutoSync() {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(async () => {
     debounceTimer = null;
-    const prefs = await getStoredPrefs();
-    if (!prefs.autoSync || !prefs.lastSyncAt) return;
-    try {
-      await syncCurrentAccount();
-    } catch {
-      // Desktop app may be closed; retry on next event or alarm
-    }
+    await runAutoSyncIfAllowed("change");
   }, 2500);
 }
 
@@ -165,24 +260,12 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(async () => {
   chrome.alarms.create(ALARM_NAME, { periodInMinutes: 15 });
-  const prefs = await getStoredPrefs();
-  if (!prefs.autoSync || !prefs.lastSyncAt) return;
-  try {
-    await syncCurrentAccount();
-  } catch {
-    // Ignore if desktop app is not open yet
-  }
+  await runAutoSyncIfAllowed("startup");
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== ALARM_NAME) return;
-  const prefs = await getStoredPrefs();
-  if (!prefs.autoSync || !prefs.lastSyncAt) return;
-  try {
-    await syncCurrentAccount();
-  } catch {
-    // Ignore when desktop app is not running
-  }
+  await runAutoSyncIfAllowed("alarm");
 });
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -195,27 +278,60 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         getBookmarkTree(),
         getStoredPrefs(),
       ]);
+      const browser = detectBrowserKind();
+      const label =
+        prefs.customLabel.trim() ||
+        (account.email ? account.email.split("@")[0] : "") ||
+        "默认账号";
+      const sourceId = computeSourceId(browser, account, label);
       let bridge = null;
+      let serverDisconnected = false;
       try {
         const resp = await fetch(`${BRIDGE_BASE}/health`);
-        if (resp.ok) bridge = await resp.json();
+        if (resp.ok) {
+          bridge = await resp.json();
+          const discList = Array.isArray(bridge && bridge.disconnectedSources)
+            ? bridge.disconnectedSources
+            : [];
+          serverDisconnected = discList.some((entry) =>
+            matchesDisconnectedEntry(entry, sourceId, browser, account),
+          );
+          if (serverDisconnected && !prefs.disconnected) {
+            await chrome.storage.local.set({
+              disconnected: true,
+              disconnectedSourceId: sourceId,
+              disconnectedAt: Date.now(),
+            });
+            prefs.disconnected = true;
+            prefs.disconnectedSourceId = sourceId;
+          }
+        }
       } catch {
         bridge = null;
       }
+      const localDisconnected =
+        prefs.disconnected &&
+        (!prefs.disconnectedSourceId || prefs.disconnectedSourceId === sourceId);
       sendResponse({
         ok: true,
-        browser: detectBrowserKind(),
+        browser,
         accountEmail: account.email,
+        sourceId,
         bookmarkCount: countTreeBookmarks(tree),
         prefs,
         bridge,
+        serverDisconnected,
+        accountDisconnected: Boolean(serverDisconnected || localDisconnected),
       });
     })();
     return true;
   }
 
   if (msg.type === "SYNC_NOW") {
-    syncCurrentAccount(msg.customLabel)
+    syncCurrentAccount(msg.customLabel, {
+      trigger: "manual",
+      manualReconnect: msg.manualReconnect !== false,
+    })
       .then((res) => sendResponse(res))
       .catch((err) =>
         sendResponse({

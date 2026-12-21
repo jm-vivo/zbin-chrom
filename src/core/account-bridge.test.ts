@@ -1,9 +1,12 @@
 import { describe, expect, test } from "nsh/test";
 import {
+  BRIDGE_PYTHON_SCRIPT,
   buildInjectedSource,
   flattenExtensionTree,
+  isPayloadDisconnected,
   parseInjectedPayload,
   sanitizeAccountKey,
+  type DisconnectedSourceRecord,
 } from "./account-bridge";
 
 describe("account-bridge", () => {
@@ -90,5 +93,44 @@ describe("account-bridge", () => {
     const k1 = sanitizeAccountKey("chrome", "Alice@Company.dev", undefined, "A");
     const k2 = sanitizeAccountKey("chrome", "alice@company.dev", undefined, "B");
     expect(k1).toBe(k2);
+  });
+
+  test("Issue #32: isPayloadDisconnected matches sourceId, browser+email, and browser+accountId without cross-browser collision", () => {
+    const disc: DisconnectedSourceRecord[] = [
+      {
+        sourceId: "ext:chrome_12345678",
+        browser: "chrome",
+        accountEmail: "alice@company.dev",
+        accountId: "gaia-001",
+        profileName: "工作账号",
+        disconnectedAt: 1797673200000,
+      },
+    ];
+
+    expect(
+      isPayloadDisconnected("ext:chrome_12345678", "chrome", undefined, undefined, disc),
+    ).toBe(true);
+    expect(
+      isPayloadDisconnected("ext:chrome_other", "chrome", "ALICE@company.dev", undefined, disc),
+    ).toBe(true);
+    expect(
+      isPayloadDisconnected("ext:chrome_other", "chrome", undefined, "gaia-001", disc),
+    ).toBe(true);
+    // Same email on a different browser stays isolated
+    expect(
+      isPayloadDisconnected("ext:edge_99999999", "edge", "alice@company.dev", "gaia-001", disc),
+    ).toBe(false);
+    // Different account on same browser is not blocked
+    expect(
+      isPayloadDisconnected("ext:chrome_88888888", "chrome", "bob@company.dev", "gaia-002", disc),
+    ).toBe(false);
+  });
+
+  test("Issue #32: BRIDGE_PYTHON_SCRIPT enforces disconnected-sources.json and manualReconnect", () => {
+    expect(BRIDGE_PYTHON_SCRIPT).toContain("DISCONNECTED_FILE");
+    expect(BRIDGE_PYTHON_SCRIPT).toContain("disconnectedSources");
+    expect(BRIDGE_PYTHON_SCRIPT).toContain("source_disconnected");
+    expect(BRIDGE_PYTHON_SCRIPT).toContain("manual_reconnect");
+    expect(BRIDGE_PYTHON_SCRIPT).toContain("409");
   });
 });
