@@ -1,7 +1,13 @@
-import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { computed, effect, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatDateTime, formatRelativeTime } from "../components/format";
+import {
+  DEFAULT_QUICK_SHORTCUT,
+  formatShortcut,
+  QUICK_SHORTCUT_PRESETS,
+  shortcutFromKeyEvent,
+} from "../core/shortcut";
 import {
   AI_PROVIDER_KIND_META,
   AI_PROVIDER_KINDS,
@@ -34,15 +40,23 @@ import {
   deleteProviderApiKey,
   exportBackup,
   formatBackupKindLabel,
+  inAppSearchDisplay,
   loginGoogleProvider,
   normalizeOptions,
   openExportDialog,
   pendingLegacyMigrationProviders,
   providerCredentialState,
+  quickShortcut,
+  quickShortcutDisplay,
+  quickShortcutError,
+  quickShortcutRegistered,
+  quickShortcutStatus,
+  rebindQuickShortcut,
   refreshAiProviders,
   refreshBackupRecords,
   removeAiProviderInstance,
   resetAiProviderInstance,
+  resetQuickShortcut,
   restoreBackupRecord,
   restoreError,
   retryAutoTagRules,
@@ -114,6 +128,18 @@ export function SettingsPage() {
   const apiKeyDraft = signal("");
   const editingApiKey = signal(false);
   const revealApiKeyDraft = signal(false);
+  const shortcutEditing = signal(false);
+  const shortcutDraft = signal("");
+  const shortcutCaptureError = signal<string | null>(null);
+
+  const applyCustomShortcut = async (raw: string) => {
+    shortcutCaptureError.set(null);
+    const ok = await rebindQuickShortcut(raw);
+    if (ok) {
+      shortcutDraft.set("");
+      shortcutEditing.set(false);
+    }
+  };
 
   effect(() => {
     untracked(() => {
@@ -1251,17 +1277,180 @@ export function SettingsPage() {
                   </Text>
                   <View class="h-px w-5 bg-primary/45" />
                 </View>
-                <View class="flex-row items-center justify-between">
-                  <Text class="text-xs text-muted-foreground">
-                    {t("settings.quick")}
-                  </Text>
-                  <Kbd>⌥Space</Kbd>
+                <View class="gap-2.5">
+                  <View class="flex-row flex-wrap items-center justify-between gap-2">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-xs text-muted-foreground">
+                        {t("settings.quick")}
+                      </Text>
+                      <If when={quickShortcutStatus() === "registered"}>
+                        <Badge
+                          variant="accent"
+                          label={t("shortcut.statusActive")}
+                        />
+                      </If>
+                      <If
+                        when={
+                          quickShortcutStatus() === "conflict" ||
+                          quickShortcutStatus() === "error"
+                        }
+                      >
+                        <Badge
+                          variant="warning"
+                          label={t("shortcut.statusConflict")}
+                        />
+                      </If>
+                    </View>
+                    <View class="flex-row items-center gap-2">
+                      <Kbd testID="settings-quick-shortcut-kbd">
+                        {quickShortcutDisplay()}
+                      </Kbd>
+                      <Button
+                        testID="rebind-shortcut-btn"
+                        size="sm"
+                        variant={shortcutEditing() ? "primary" : "secondary"}
+                        label={
+                          shortcutEditing()
+                            ? t("shortcut.cancel")
+                            : t("shortcut.rebind")
+                        }
+                        onPress={() => {
+                          shortcutCaptureError.set(null);
+                          shortcutEditing.update((open) => {
+                            const next = !open;
+                            if (next) shortcutDraft.set(quickShortcut());
+                            return next;
+                          });
+                        }}
+                      />
+                      <If when={quickShortcut() !== DEFAULT_QUICK_SHORTCUT}>
+                        <Button
+                          testID="reset-shortcut-btn"
+                          size="sm"
+                          variant="ghost"
+                          label={t("shortcut.reset")}
+                          onPress={() => {
+                            shortcutCaptureError.set(null);
+                            void resetQuickShortcut();
+                          }}
+                        />
+                      </If>
+                    </View>
+                  </View>
+
+                  <If when={quickShortcutError()}>
+                    {(msg) => (
+                      <View
+                        testID="shortcut-error-banner"
+                        class="gap-1 rounded-(--radius) border border-warning/40 bg-warning/10 px-3 py-2"
+                      >
+                        <Text class="text-xs leading-4 text-warning">
+                          {msg()}
+                        </Text>
+                      </View>
+                    )}
+                  </If>
+
+                  <If when={shortcutEditing()}>
+                    <View
+                      testID="shortcut-rebind-panel"
+                      class="gap-3 rounded-(--radius) border border-border bg-secondary/70 p-3"
+                    >
+                      <View class="gap-1.5">
+                        <Text class="text-xs font-medium text-foreground">
+                          {t("shortcut.presetsLabel")}
+                        </Text>
+                        <View class="flex-row flex-wrap gap-1.5">
+                          <Each of={QUICK_SHORTCUT_PRESETS}>
+                            {(preset) => {
+                              const isCurrent = () =>
+                                quickShortcutRegistered() === preset();
+                              return (
+                                <Button
+                                  testID={`shortcut-preset-${preset()}`}
+                                  size="sm"
+                                  variant={isCurrent() ? "primary" : "secondary"}
+                                  label={formatShortcut(preset(), platform.os)}
+                                  onPress={() => {
+                                    void applyCustomShortcut(preset());
+                                  }}
+                                />
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </View>
+
+                      <View class="gap-1.5 border-t border-border pt-2.5">
+                        <Text class="text-xs font-medium text-foreground">
+                          {t("shortcut.customLabel")}
+                        </Text>
+                        <View
+                          testID="shortcut-capture-box"
+                          focusable
+                          role="button"
+                          onKeyDown={(e) => {
+                            const parsed = shortcutFromKeyEvent(e, platform.os);
+                            if (!parsed) return;
+                            if (!parsed.ok) {
+                              shortcutCaptureError.set(
+                                parsed.reason === "noModifier"
+                                  ? t("shortcut.errorNoModifier")
+                                  : parsed.reason === "reserved"
+                                    ? t("shortcut.errorReserved", {
+                                        focus: inAppSearchDisplay(),
+                                      })
+                                    : t("shortcut.errorInvalid"),
+                              );
+                              return;
+                            }
+                            shortcutDraft.set(parsed.value);
+                            void applyCustomShortcut(parsed.value);
+                          }}
+                          class="rounded-(--radius) border border-dashed border-primary/45 bg-card px-3 py-2"
+                        >
+                          <Text class="text-xs text-muted-foreground">
+                            {t("shortcut.captureHint")}
+                          </Text>
+                        </View>
+                        <If when={shortcutCaptureError()}>
+                          {(msg) => (
+                            <Text class="text-xs text-warning">{msg()}</Text>
+                          )}
+                        </If>
+                        <View class="flex-row items-center gap-2">
+                          <Input
+                            testID="shortcut-custom-input"
+                            value={shortcutDraft()}
+                            placeholder={t("shortcut.customPlaceholder")}
+                            onChange={(e) => {
+                              shortcutCaptureError.set(null);
+                              shortcutDraft.set(e.value);
+                            }}
+                            onSubmit={() => {
+                              void applyCustomShortcut(shortcutDraft());
+                            }}
+                            class="min-w-0 flex-1 rounded-(--radius) border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+                          />
+                          <Button
+                            testID="shortcut-apply-btn"
+                            size="sm"
+                            variant="primary"
+                            label={t("shortcut.apply")}
+                            onPress={() => {
+                              void applyCustomShortcut(shortcutDraft());
+                            }}
+                          />
+                        </View>
+                      </View>
+                    </View>
+                  </If>
                 </View>
                 <View class="flex-row items-center justify-between">
                   <Text class="text-xs text-muted-foreground">
                     {t("settings.focus")}
                   </Text>
-                  <Kbd>⌘K</Kbd>
+                  <Kbd>{inAppSearchDisplay()}</Kbd>
                 </View>
                 <View class="flex-row flex-wrap items-center justify-between border-t border-border pt-3">
                   <Text class="text-xs text-muted-foreground">{t("settings.language")}</Text>

@@ -2,7 +2,8 @@ import { Text, View } from "nsh";
 import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  activePage, bridgeStatus, lastSyncedAt, openExportDialog, results,
+  activePage, bridgeStatus, lastSyncedAt, openExportDialog, quickShortcutBoundDisplay,
+  quickShortcutError, quickShortcutStatus, results,
   setActivePage, setQuickOpen, syncAll, syncStatus,
 } from "../store";
 import { Hint } from "../ui/Hint";
@@ -43,10 +44,30 @@ export function StatusBar() {
       </If>
       <View
         testID="open-quick-search-btn" role="button" onPress={() => setQuickOpen(true)}
+        tooltip={
+          quickShortcutError()
+            ? <Hint text={quickShortcutError()!} />
+            : undefined
+        }
         class="flex-row items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-card/80"
       >
         <Text class="text-xs text-secondary-foreground">{t("actions.quickSearch")}</Text>
-        <Text class="font-mono text-xs text-muted-foreground">⌥Space</Text>
+        <If
+          when={quickShortcutBoundDisplay()}
+          else={
+            <If when={quickShortcutStatus() === "conflict" || quickShortcutStatus() === "error"}>
+              <Text testID="statusbar-shortcut-status" class="font-mono text-xs text-warning">
+                {t("shortcut.unboundShort")}
+              </Text>
+            </If>
+          }
+        >
+          {(label) => (
+            <Text testID="statusbar-shortcut-kbd" class="font-mono text-xs text-muted-foreground">
+              {label()}
+            </Text>
+          )}
+        </If>
       </View>
       <Button size="sm" variant="ghost" label={t("status.import")} onPress={() => setActivePage("sources")} />
       <Button testID="statusbar-export-html-btn" size="sm" variant="ghost" label={t("actions.exportHtml")} onPress={() => openExportDialog()} />

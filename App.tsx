@@ -1,6 +1,6 @@
 import { t } from "nsh/i18n";
 import { cleanup, effect, keymap, mount, untracked } from "nsh";
-import { Application, GlobalShortcut, Tray, Window } from "nsh/desktop";
+import { Application, Tray, Window } from "nsh/desktop";
 import { refreshInstalledExtension } from "./src/core/extension-bundle";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
@@ -9,14 +9,18 @@ import {
   cancelAiOrganize,
   dismissLaunchDialog,
   ensureBridgeStarted,
+  initQuickShortcut,
   launchDialog,
   exportDialogOpen,
   mainOpen,
   moveSelection,
   openItem,
+  openShortcutSettings,
   pollInjectedChanges,
   pollSourceChanges,
   quickOpen,
+  quickShortcutRegistered,
+  quickShortcutStatus,
   requestSearchFocus,
   selectedItem,
   setMainOpen,
@@ -25,6 +29,7 @@ import {
   shutdownBridge,
   syncAll,
   syncIntervalSec,
+  teardownQuickShortcut,
   toggleQuickOpen,
   toggleStar,
   xAssistant,
@@ -47,13 +52,8 @@ function AppRoot() {
       showMainWindow();
     });
 
-    // Global shortcut for Quick Search floating panel
-    let shortcutRegistered = false;
-    void GlobalShortcut.register("alt+space", () => {
-      toggleQuickOpen();
-    }).then((ok) => {
-      shortcutRegistered = ok;
-    });
+    // Global shortcut for Quick Search floating panel (persisted + conflict-aware)
+    void initQuickShortcut();
 
     // In-app keyboard bindings
     const unbindSearch = keymap.bind("mod+k", () => {
@@ -94,14 +94,16 @@ function AppRoot() {
       shutdownBridge();
       unbindSearch();
       unbindNav();
-      if (shortcutRegistered) {
-        GlobalShortcut.unregister("alt+space");
-      }
+      teardownQuickShortcut();
     });
   });
 
-  // Only the tray depends on language. Keep shortcuts and sync subscriptions mounted.
+  // Tray tracks language and live global shortcut binding so menus never show a dead key.
   effect(() => {
+    const activeShortcut = quickShortcutRegistered();
+    const shortcutStatus = quickShortcutStatus();
+    const shortcutFailed =
+      shortcutStatus === "conflict" || shortcutStatus === "error";
     Tray.set({
       tooltip: t("app.name"),
       onClick: () => toggleQuickOpen(),
@@ -112,9 +114,17 @@ function AppRoot() {
         },
         {
           label: t("actions.quickSearch"),
-          shortcut: "alt+space",
+          shortcut: activeShortcut ?? undefined,
           onSelect: () => setQuickOpen(true),
         },
+        ...(shortcutFailed
+          ? [
+              {
+                label: t("tray.rebindShortcut"),
+                onSelect: () => openShortcutSettings(),
+              },
+            ]
+          : []),
         { type: "separator" },
         {
           label: t("tray.organize"),

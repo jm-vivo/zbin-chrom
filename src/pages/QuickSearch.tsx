@@ -11,9 +11,13 @@ import {
   copyLink,
   formatSourceLabel, formatDistinctSourceLabel, formatLaunchTarget, itemSourceIds, launchDialog, recentOpenedIds,
   openItem,
+  openShortcutSettings,
   quickOpen,
   quickQuery,
   quickResults,
+  quickShortcutBoundDisplay,
+  quickShortcutError,
+  quickShortcutStatus,
   resolveQuickItem,
   setQuickOpen,
   setQuickQuery,
@@ -244,7 +248,25 @@ export function QuickSearch() {
         searchPrefix={
           <Text class="text-sm font-semibold text-popover-foreground">✦</Text>
         }
-        searchSuffix={<Kbd tone="popover">⌥Space</Kbd>}
+        searchSuffix={
+          <If
+            when={quickShortcutBoundDisplay()}
+            else={
+              <View
+                testID="quick-shortcut-unbound-btn"
+                role="button"
+                onPress={() => openShortcutSettings()}
+                class="rounded-(--radius) border border-warning/40 bg-warning/10 px-1.5 py-0.5 hover:bg-warning/20"
+              >
+                <Text class="font-mono text-xs text-warning">
+                  {t("shortcut.rebindShort")}
+                </Text>
+              </View>
+            }
+          >
+            {(label) => <Kbd testID="quick-search-shortcut-kbd" tone="popover">{label()}</Kbd>}
+          </If>
+        }
         empty={
           <View class="items-center justify-center gap-1.5 py-10">
             <Text class="text-base text-popover-foreground/60">✦</Text>
@@ -470,6 +492,26 @@ export function QuickSearch() {
                   </View>
                 );
               }}
+            </If>
+            <If when={quickShortcutStatus() === "conflict" || quickShortcutStatus() === "error"}>
+              <View
+                testID="quick-shortcut-conflict-banner"
+                class="flex-row items-center justify-between gap-2 border-t border-warning/30 bg-warning/10 px-4 py-1.5"
+              >
+                <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-warning">
+                  {quickShortcutError() ?? t("shortcut.unboundHint")}
+                </Text>
+                <View
+                  testID="quick-rebind-shortcut-btn"
+                  role="button"
+                  onPress={() => openShortcutSettings()}
+                  class="shrink-0 rounded-(--radius) px-2 py-0.5 hover:bg-warning/15"
+                >
+                  <Text class="text-xs font-medium text-warning">
+                    {t("shortcut.goToSettings")}
+                  </Text>
+                </View>
+              </View>
             </If>
             <View class="flex-row items-center justify-between px-4 py-2">
               <View class="flex-row items-center gap-2">

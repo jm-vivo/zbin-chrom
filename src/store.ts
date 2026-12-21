@@ -1,7 +1,7 @@
 import fs from "fs/promises";
 import { basename } from "path";
-import { batch, Clipboard, computed, openUrl, Picker, signal, untracked } from "nsh";
-import { openPath, revealPath, Window } from "nsh/desktop";
+import { batch, Clipboard, computed, openUrl, Picker, platform, signal, Storage, untracked } from "nsh";
+import { GlobalShortcut, openPath, revealPath, Window } from "nsh/desktop";
 import { setLocale, t } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
@@ -151,6 +151,14 @@ import {
 import { parseQuery } from "./core/query";
 import { applyRulesToLibrary, DEFAULT_AUTO_TAG_RULES } from "./core/rules";
 import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
+import {
+  DEFAULT_QUICK_SHORTCUT,
+  formatShortcut,
+  IN_APP_SEARCH_SHORTCUT,
+  normalizeShortcut,
+  SHORTCUT_STORAGE_KEY,
+  validateShortcut,
+} from "./core/shortcut";
 import { createXAssistant, xDestination } from "./core/x-assistant";
 import type { TagTone } from "./core/tag-tone";
 import {
@@ -179,6 +187,22 @@ import type {
 export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SettingsSection = "providers" | "sync" | "general";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
+export type QuickShortcutStatus =
+  | "idle"
+  | "registering"
+  | "registered"
+  | "conflict"
+  | "error";
+
+type QuickShortcutError =
+  | { kind: "startupConflict"; target: string }
+  | { kind: "rebindConflict"; target: string; fallback: string }
+  | { kind: "conflict"; target: string }
+  | { kind: "invalid" }
+  | { kind: "noModifier" }
+  | { kind: "reserved" }
+  | { kind: "storage" }
+  | { kind: "error"; target: string; message?: string };
 export type LaunchSurface = "main" | "quick";
 
 export interface LaunchDialogState {
@@ -301,6 +325,10 @@ const _selectedOccurrence = signal<{
 } | null>(null);
 const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
+const _quickShortcut = signal<string>(DEFAULT_QUICK_SHORTCUT);
+const _quickShortcutRegistered = signal<string | null>(null);
+const _quickShortcutStatus = signal<QuickShortcutStatus>("idle");
+const _quickShortcutError = signal<QuickShortcutError | null>(null);
 const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
 const _discoveryErrors = signal<DiscoveryError[]>([]);
@@ -387,6 +415,7 @@ let _launchSeq = 0;
 let _lastInjectedSignature = "";
 let _waitingForPermission = false;
 let _activeAiHandle: AiRunHandle | null = null;
+let _shortcutAttemptId = 0;
 let _userDataRevision = 0;
 let _lastSavedRevision = 0;
 let _persistDebounceMs = 300;
@@ -834,6 +863,283 @@ export function mainOpen(): boolean {
 
 export function quickOpen(): boolean {
   return _quickOpen();
+}
+
+export function quickShortcut(): string {
+  return _quickShortcut();
+}
+
+export function quickShortcutRegistered(): string | null {
+  return _quickShortcutRegistered();
+}
+
+export function quickShortcutStatus(): QuickShortcutStatus {
+  return _quickShortcutStatus();
+}
+
+export function quickShortcutDisplay(): string {
+  return formatShortcut(_quickShortcut(), platform.os);
+}
+
+export function quickShortcutBoundDisplay(): string | null {
+  const active = _quickShortcutRegistered();
+  return active ? formatShortcut(active, platform.os) : null;
+}
+
+export function inAppSearchDisplay(): string {
+  return formatShortcut(IN_APP_SEARCH_SHORTCUT, platform.os);
+}
+
+export function quickShortcutError(): string | null {
+  const err = _quickShortcutError();
+  if (!err) return null;
+  const focus = inAppSearchDisplay();
+  switch (err.kind) {
+    case "startupConflict":
+      return t("shortcut.errorStartupConflict", {
+        shortcut: formatShortcut(err.target, platform.os),
+        focus,
+      });
+    case "rebindConflict":
+      return t("shortcut.errorRebindConflict", {
+        next: formatShortcut(err.target, platform.os),
+        fallback: formatShortcut(err.fallback, platform.os),
+      });
+    case "conflict":
+      return t("shortcut.errorConflict", {
+        shortcut: formatShortcut(err.target, platform.os),
+        focus,
+      });
+    case "invalid":
+      return t("shortcut.errorInvalid");
+    case "noModifier":
+      return t("shortcut.errorNoModifier");
+    case "reserved":
+      return t("shortcut.errorReserved", { focus });
+    case "storage":
+      return t("shortcut.errorStorage");
+    case "error":
+      return t("shortcut.errorRegister", {
+        shortcut: formatShortcut(err.target, platform.os),
+        focus,
+      });
+  }
+}
+
+export function clearQuickShortcutError(): void {
+  _quickShortcutError.set(null);
+}
+
+export function openShortcutSettings(): void {
+  batch(() => {
+    _quickOpen.set(false);
+    _settingsSection.set("general");
+    _activePage.set("settings");
+  });
+  showMainWindow("settings");
+}
+
+async function registerShortcutSafe(
+  shortcut: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const ok = await GlobalShortcut.register(shortcut, () => {
+      toggleQuickOpen();
+    });
+    return { ok: Boolean(ok) };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function unregisterShortcutSafe(shortcut: string | null): void {
+  if (!shortcut) return;
+  try {
+    GlobalShortcut.unregister(shortcut);
+  } catch {
+    // Ignore errors when releasing an already-unregistered shortcut
+  }
+}
+
+export async function initQuickShortcut(): Promise<boolean> {
+  const attempt = ++_shortcutAttemptId;
+  _quickShortcutStatus.set("registering");
+
+  let target = DEFAULT_QUICK_SHORTCUT;
+  try {
+    const saved = await Storage.getItem(SHORTCUT_STORAGE_KEY);
+    if (saved) {
+      const normalized = normalizeShortcut(saved);
+      if (normalized) target = normalized;
+    }
+  } catch {
+    // Fall back to default shortcut when Storage cannot be read
+  }
+
+  if (attempt !== _shortcutAttemptId) return false;
+
+  const previous = untracked(() => _quickShortcutRegistered());
+  if (previous && previous !== target) {
+    unregisterShortcutSafe(previous);
+    _quickShortcutRegistered.set(null);
+  }
+
+  _quickShortcut.set(target);
+  const res = await registerShortcutSafe(target);
+
+  if (attempt !== _shortcutAttemptId) {
+    if (res.ok) unregisterShortcutSafe(target);
+    return false;
+  }
+
+  if (res.ok) {
+    batch(() => {
+      _quickShortcutRegistered.set(target);
+      _quickShortcutStatus.set("registered");
+      _quickShortcutError.set(null);
+    });
+    return true;
+  }
+
+  batch(() => {
+    _quickShortcutRegistered.set(null);
+    _quickShortcutStatus.set(res.error ? "error" : "conflict");
+    _quickShortcutError.set(
+      res.error
+        ? { kind: "error", target, message: res.error }
+        : { kind: "startupConflict", target },
+    );
+  });
+  showToast(
+    t("toast.shortcutConflict", {
+      shortcut: formatShortcut(target, platform.os),
+      focus: inAppSearchDisplay(),
+    }),
+  );
+  return false;
+}
+
+export async function rebindQuickShortcut(raw: string): Promise<boolean> {
+  const validation = validateShortcut(raw);
+  if (!validation.ok) {
+    _quickShortcutError.set({ kind: validation.reason });
+    const msg = quickShortcutError();
+    if (msg) showToast(msg);
+    return false;
+  }
+
+  const next = validation.value;
+  const previous = untracked(() => _quickShortcutRegistered());
+  const status = untracked(() => _quickShortcutStatus());
+
+  if (previous === next && status === "registered") {
+    _quickShortcutError.set(null);
+    try {
+      await Storage.setItem(SHORTCUT_STORAGE_KEY, next);
+    } catch {
+      _quickShortcutError.set({ kind: "storage" });
+    }
+    return true;
+  }
+
+  const attempt = ++_shortcutAttemptId;
+  _quickShortcutStatus.set("registering");
+  if (previous) {
+    unregisterShortcutSafe(previous);
+    _quickShortcutRegistered.set(null);
+  }
+
+  const res = await registerShortcutSafe(next);
+  if (attempt !== _shortcutAttemptId) {
+    if (res.ok) unregisterShortcutSafe(next);
+    return false;
+  }
+
+  if (res.ok) {
+    let storageFailed = false;
+    try {
+      await Storage.setItem(SHORTCUT_STORAGE_KEY, next);
+    } catch {
+      storageFailed = true;
+    }
+
+    batch(() => {
+      _quickShortcut.set(next);
+      _quickShortcutRegistered.set(next);
+      _quickShortcutStatus.set("registered");
+      _quickShortcutError.set(storageFailed ? { kind: "storage" } : null);
+    });
+    showToast(
+      storageFailed
+        ? t("shortcut.errorStorage")
+        : t("toast.shortcutUpdated", {
+            shortcut: formatShortcut(next, platform.os),
+          }),
+    );
+    return true;
+  }
+
+  if (previous && previous !== next) {
+    const rollback = await registerShortcutSafe(previous);
+    if (attempt !== _shortcutAttemptId) {
+      if (rollback.ok) unregisterShortcutSafe(previous);
+      return false;
+    }
+    if (rollback.ok) {
+      batch(() => {
+        _quickShortcut.set(previous);
+        _quickShortcutRegistered.set(previous);
+        _quickShortcutStatus.set("registered");
+        _quickShortcutError.set({
+          kind: "rebindConflict",
+          target: next,
+          fallback: previous,
+        });
+      });
+      showToast(
+        t("toast.shortcutRollback", {
+          next: formatShortcut(next, platform.os),
+          fallback: formatShortcut(previous, platform.os),
+        }),
+      );
+      return false;
+    }
+  }
+
+  batch(() => {
+    _quickShortcut.set(next);
+    _quickShortcutRegistered.set(null);
+    _quickShortcutStatus.set(res.error ? "error" : "conflict");
+    _quickShortcutError.set(
+      res.error
+        ? { kind: "error", target: next, message: res.error }
+        : { kind: "conflict", target: next },
+    );
+  });
+  showToast(
+    t("toast.shortcutConflict", {
+      shortcut: formatShortcut(next, platform.os),
+      focus: inAppSearchDisplay(),
+    }),
+  );
+  return false;
+}
+
+export function resetQuickShortcut(): Promise<boolean> {
+  return rebindQuickShortcut(DEFAULT_QUICK_SHORTCUT);
+}
+
+export function teardownQuickShortcut(): void {
+  _shortcutAttemptId += 1;
+  const active = untracked(() => _quickShortcutRegistered());
+  if (active) {
+    unregisterShortcutSafe(active);
+    _quickShortcutRegistered.set(null);
+  }
+  _quickShortcutStatus.set("idle");
 }
 
 export function syncStatus(): SyncStatus {
