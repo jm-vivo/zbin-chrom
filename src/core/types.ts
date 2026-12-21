@@ -55,6 +55,7 @@ export interface LibraryItem {
   tags: string[];
   note?: string;
   starred: boolean;
+  hidden?: boolean;
   dateAdded: number;
   dateLastUsed?: number;
   health?: HealthState;
@@ -119,7 +120,8 @@ export type SmartView =
   | "recent"
   | "inbox"
   | "dup"
-  | "dead";
+  | "dead"
+  | "hidden";
 
 export type ActiveView =
   | SmartView

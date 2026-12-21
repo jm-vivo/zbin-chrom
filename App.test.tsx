@@ -332,7 +332,7 @@ describe("方案 16 · 书签库", () => {
         expect(app.viewStyle("id:selection-stripe")?.backgroundColor).toBe("#2f66f6ff");
         expect(box("inspector-copy-btn").y).toBe(box("inspector-open-btn").y);
         expect(sheet.y + sheet.height - box("inspector-open-btn").y < 65).toBe(true);
-        for (const id of ["sidebar-brand-logo", "sidebar-brand-logo-image", "nav-all", "nav-settings-page", "source-chip-all",
+        for (const id of ["sidebar-brand-logo", "sidebar-brand-logo-image", "nav-all", "nav-hidden", "nav-settings-page", "source-chip-all",
           `source-chip-${CHROME_WORK_ID}`, "source-menu", "sort-bar", "inspector-open-btn", "inspector-copy-btn"]) {
           const b = box(id);
           expect([id, b.clipped, b.x + b.width <= width, b.y + b.height <= height]).toEqual([id, false, true, true]);
@@ -410,5 +410,278 @@ describe("方案 16 · 书签库", () => {
     expect(app.shows("id:inspector-open-btn")).toBe(true);
     await app.press("id:nav-recent");
     expect(app.shows("id:bookmark-list")).toBe(true);
+  });
+
+  test("Issue #35: warns cross-source scope before hiding, supports immediate undo, and recovers from Hidden view by title/URL/source", async () => {
+    const app = await openLibrary(1200, 760, "zh-CN");
+
+    // Select a cross-source duplicate bookmark with star, tags, and note
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(
+      () => app.texts().includes("https://github.com/longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.value("id:inspector-note")).toBe("Native Shell 源码仓库与 release 页面");
+    expect(app.texts()).toContain("#opensource");
+
+    // 1. Click Hide -> must show confirmation dialog with multi-source impact scope & browser safety note
+    await app.press("id:inspector-hide-btn");
+    await app.waitUntil(() => app.shows("id:hide-confirm-dialog"), { timeout: 5000 });
+    const dialogText = app.texts().join("\n");
+    expect(dialogText).toContain("3 个来源");
+    expect(dialogText).toContain("Chrome·工作");
+    expect(dialogText).toContain("Chrome·个人");
+    expect(dialogText).toContain("Brave·测试");
+    expect(dialogText).toContain("绝不改动原浏览器书签");
+
+    // Cancel keeps the bookmark visible
+    await app.press("id:hide-confirm-cancel");
+    await app.waitUntil(() => !app.shows("id:hide-confirm-dialog"), { timeout: 5000 });
+    expect(app.texts()).toContain("GitHub · longbridge/nsh");
+
+    // Confirm hide -> removes from unified list and shows immediate Undo action in toast
+    await app.press("id:inspector-hide-btn");
+    await app.waitUntil(() => app.shows("id:hide-confirm-submit"), { timeout: 5000 });
+    await app.press("id:hide-confirm-submit");
+    await app.waitUntil(() => app.shows("id:toast-undo-hide-btn"), { timeout: 5000 });
+    expect(app.texts()).not.toContain("GitHub · longbridge/nsh");
+    expect(app.shows("id:nav-hidden-badge")).toBe(true);
+
+    // 2. Immediate Undo restores the bookmark right away with star, tags, and note intact
+    await app.press("id:toast-undo-hide-btn");
+    await app.waitUntil(
+      () => app.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.value("id:inspector-note")).toBe("Native Shell 源码仓库与 release 页面");
+    expect(app.texts()).toContain("#opensource");
+    expect(app.shows("id:nav-hidden-badge")).toBe(false);
+
+    // 3. Hide two bookmarks (GitHub [Chrome/Brave] & Figma [Edge/Arc]) and recover via Hidden view
+    await app.press("id:inspector-hide-btn");
+    await app.waitUntil(() => app.shows("id:hide-confirm-submit"), { timeout: 5000 });
+    await app.press("id:hide-confirm-submit");
+    await app.waitUntil(() => app.shows("id:nav-hidden-badge"), { timeout: 5000 });
+
+    await app.type("id:main-search-input", "Figma");
+    await app.waitUntil(
+      () => app.texts().some((text) => text.includes("Figma")),
+      { timeout: 5000 },
+    );
+    await app.press("id:inspector-hide-btn");
+    await app.waitUntil(() => app.shows("id:hide-confirm-submit"), { timeout: 5000 });
+    await app.press("id:hide-confirm-submit");
+    await app.clear("id:main-search-input");
+
+    // Open persistent Hidden view from Sidebar
+    await app.press("id:nav-hidden");
+    await app.waitUntil(() => app.shows("id:hidden-view-banner"), { timeout: 5000 });
+    expect(app.texts().some((text) => text.includes("已隐藏书签 · 2 条"))).toBe(true);
+
+    // Filter hidden list by title
+    await app.type("id:main-search-input", "Figma");
+    await app.waitUntil(
+      () => !app.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((text) => text.includes("Figma"))).toBe(true);
+
+    // Filter hidden list by full URL
+    await app.clear("id:main-search-input");
+    await app.type("id:main-search-input", "https://github.com/longbridge/nsh");
+    await app.waitUntil(
+      () => app.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.texts()).not.toContain("Figma Recents");
+    expect(app.texts()).toContain("1 条");
+
+    // Filter hidden list by source chip (Arc only has Figma)
+    await app.clear("id:main-search-input");
+    await app.press(`id:source-chip-${ARC_DESIGN_ID}`);
+    await app.waitUntil(
+      () => !app.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((text) => text.includes("Figma"))).toBe(true);
+
+    // Restore Figma individually via Inspector restore button
+    await app.press("id:inspector-restore-btn");
+    await app.press("id:source-chip-all");
+    await app.waitUntil(
+      () => app.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((text) => text.includes("已隐藏书签 · 1 条"))).toBe(true);
+
+    // Restore remaining hidden bookmark via batch restore button
+    await app.press("id:hidden-restore-all-btn");
+    await app.waitUntil(() => app.shows("id:hidden-empty-state"), { timeout: 5000 });
+    expect(app.texts()).toContain("暂无已隐藏的书签");
+
+    // Return to All Bookmarks and confirm GitHub metadata (note, tags, star) is intact
+    await app.press("id:hidden-empty-back-btn");
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(
+      () => app.value("id:inspector-note") === "Native Shell 源码仓库与 release 页面",
+      { timeout: 5000 },
+    );
+    expect(app.texts()).toContain("#dev");
+    expect(app.texts()).toContain("#opensource");
+    expect(app.accessibility("id:inspector-star")?.selected).toBe(true);
+  });
+
+  test("Issue #35: English locale renders hide confirmation and Hidden view cleanly at minimum width", async () => {
+    const app = await openLibrary(860, 520, "en-US");
+    await app.press("GitHub · longbridge/nsh");
+    await app.press("id:inspector-hide-btn");
+    await app.waitUntil(() => app.shows("id:hide-confirm-dialog"), { timeout: 5000 });
+    const dialogText = app.texts().join("\n");
+    expect(dialogText).toContain("Hide this bookmark?");
+    expect(dialogText).toContain("merges 3 sources");
+    expect(dialogText).toContain("original browser bookmarks are never modified");
+    await app.press("id:hide-confirm-submit");
+    await app.waitUntil(() => app.shows("id:toast-undo-hide-btn"), { timeout: 5000 });
+    expect(app.texts()).toContain("Undo");
+    await app.press("id:nav-hidden");
+    await app.waitUntil(() => app.shows("id:hidden-view-banner"), { timeout: 5000 });
+    expect(app.texts().some((text) => text.includes("Hidden Bookmarks · 1"))).toBe(true);
+    expect(app.shows("id:inspector-restore-btn")).toBe(true);
+    expect(app.texts().some((text) => /^((zh-CN|en)\.|.*%\{)/.test(text))).toBe(false);
+  });
+
+  test("Issue #35: persists hidden bookmark across full app restart and restores original tags, note, and star without touching browser files", async () => {
+    const virtualDataDir = "/virtual-data";
+    const files = new Map<string, string>();
+    const writtenPaths: string[] = [];
+
+    const fsStub = {
+      mkdir: async () => {},
+      writeFile: async (p: string, data: string | Uint8Array) => {
+        writtenPaths.push(p);
+        const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+        files.set(p, text);
+      },
+      readFile: async (p: string) => {
+        const val = files.get(p);
+        if (val === undefined) {
+          const err = new Error(`ENOENT: ${p}`) as Error & { code?: string };
+          err.code = "ENOENT";
+          throw err;
+        }
+        return val;
+      },
+      readdir: async (dir: string) => {
+        const prefix = dir.endsWith("/") ? dir : `${dir}/`;
+        const names = new Set<string>();
+        for (const key of files.keys()) {
+          if (key.startsWith(prefix)) {
+            const rest = key.slice(prefix.length);
+            const first = rest.split("/")[0];
+            if (first) names.add(first);
+          }
+        }
+        return Array.from(names).sort();
+      },
+      stat: async (p: string) => {
+        if (!files.has(p)) {
+          const err = new Error(`ENOENT: ${p}`) as Error & { code?: string };
+          err.code = "ENOENT";
+          throw err;
+        }
+        return { mtimeMs: 1797673200000, size: files.get(p)!.length };
+      },
+      unlink: async (p: string) => {
+        files.delete(p);
+      },
+      exists: async (p: string) => {
+        if (files.has(p)) return true;
+        const prefix = p.endsWith("/") ? p : `${p}/`;
+        for (const key of files.keys()) {
+          if (key.startsWith(prefix)) return true;
+        }
+        return false;
+      },
+    };
+
+    const sharedModules = {
+      "fs/promises": {
+        "default.mkdir": fsStub.mkdir,
+        "default.writeFile": fsStub.writeFile,
+        "default.readFile": fsStub.readFile,
+        "default.readdir": fsStub.readdir,
+        "default.stat": fsStub.stat,
+        "default.unlink": fsStub.unlink,
+        "default.exists": fsStub.exists,
+      },
+      process: {
+        "default.dataDir": virtualDataDir,
+      },
+    };
+
+    // Session 1: import fixtures, hide a starred+tagged+noted cross-source bookmark
+    const app1 = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules: sharedModules,
+    });
+    await app1.waitUntil(() => app1.shows("id:pick-import-btn"), { timeout: 5000 });
+    app1.onPick(() => buildSampleImportFiles());
+    await app1.press("id:pick-import-btn");
+    await app1.waitUntil(() => app1.shows("id:inspector-open-btn"), { timeout: 5000 });
+
+    await app1.press("GitHub · longbridge/nsh");
+    await app1.press("id:inspector-hide-btn");
+    await app1.waitUntil(() => app1.shows("id:hide-confirm-submit"), { timeout: 5000 });
+    await app1.press("id:hide-confirm-submit");
+    await app1.waitUntil(
+      () => files.has(`${virtualDataDir}/library.json`),
+      { timeout: 5000 },
+    );
+
+    // Every write stayed inside virtualDataDir — never touching any browser profile file
+    expect(writtenPaths.every((p) => p.startsWith(virtualDataDir))).toBe(true);
+
+    // Session 2: cold restart with the same persisted virtualDataDir
+    const app2 = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      modules: sharedModules,
+    });
+    await app2.waitUntil(() => app2.shows("id:inspector-open-btn"), { timeout: 5000 });
+
+    // Hidden bookmark stays hidden after restart and badge shows 1
+    expect(app2.texts()).not.toContain("GitHub · longbridge/nsh");
+    expect(app2.shows("id:nav-hidden-badge")).toBe(true);
+
+    // Navigate to Hidden view, verify metadata is intact, and restore
+    await app2.press("id:nav-hidden");
+    await app2.waitUntil(
+      () => app2.texts().includes("GitHub · longbridge/nsh"),
+      { timeout: 5000 },
+    );
+    expect(app2.value("id:inspector-note")).toBe("Native Shell 源码仓库与 release 页面");
+    expect(app2.texts()).toContain("#dev");
+    expect(app2.texts()).toContain("#opensource");
+    expect(app2.accessibility("id:inspector-star")?.selected).toBe(true);
+
+    await app2.press("id:inspector-restore-btn");
+    await app2.waitUntil(() => app2.shows("id:hidden-empty-state"), { timeout: 5000 });
+
+    // Switch back to All Bookmarks and confirm restored item + full metadata
+    await app2.press("id:nav-all");
+    await app2.press("GitHub · longbridge/nsh");
+    await app2.waitUntil(
+      () => app2.value("id:inspector-note") === "Native Shell 源码仓库与 release 页面",
+      { timeout: 5000 },
+    );
+    expect(app2.texts()).toContain("#dev");
+    expect(app2.texts()).toContain("#opensource");
+    expect(app2.accessibility("id:inspector-star")?.selected).toBe(true);
+    expect(writtenPaths.every((p) => p.startsWith(virtualDataDir))).toBe(true);
   });
 });

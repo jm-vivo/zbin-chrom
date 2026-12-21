@@ -10,7 +10,7 @@ import {
   importDroppedFiles,
   isDragOver,
   setDragOver,
-  toastMessage,
+  toastNotice,
 } from "../store";
 import { OrganizePage } from "./OrganizePage";
 import { SettingsPage } from "./SettingsPage";
@@ -78,17 +78,34 @@ export function LibraryPage() {
         </View>
       </If>
 
-      <If when={toastMessage()}>
-        {(msg) => (
+      <If when={toastNotice()}>
+        {(notice) => (
           <View
             testID="toast-banner"
-            style={{ pointerEvents: "none", maxWidth: "65%" }}
-            class="absolute right-4 bottom-20 flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
+            style={{
+              pointerEvents: notice().action ? "auto" : "none",
+              maxWidth: "60%",
+            }}
+            class="absolute left-20 bottom-4 flex-row items-center gap-2.5 rounded-(--radius) border border-border bg-popover px-3.5 py-2 shadow-lg"
           >
             <Text class="text-xs text-popover-foreground">✦</Text>
             <Text class="shrink text-xs font-medium text-popover-foreground">
-              {msg()}
+              {notice().message}
             </Text>
+            <If when={notice().action}>
+              {(action) => (
+                <View
+                  testID={action().testID ?? "toast-action-btn"}
+                  role="button"
+                  onPress={() => action().onPress()}
+                  class="shrink-0 rounded-lg bg-primary px-2.5 py-1 hover:bg-primary/90"
+                >
+                  <Text class="text-xs font-semibold text-primary-foreground">
+                    {action().label}
+                  </Text>
+                </View>
+              )}
+            </If>
           </View>
         )}
       </If>

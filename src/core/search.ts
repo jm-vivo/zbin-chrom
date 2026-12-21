@@ -360,6 +360,7 @@ export function search(
         const sUrlNote =
           Math.max(
             scoreTermInText(term, entry.urlPathLower),
+            scoreTermInText(term, entry.urlLower),
             scoreTermInText(term, entry.noteLower),
           ) * WEIGHT_URL_NOTE;
 

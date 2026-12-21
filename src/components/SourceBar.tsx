@@ -2,7 +2,7 @@ import { computed, effect, Scroll, signal, Text, View, type ScrollRef, type View
 import { Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import type { Source } from "../core/types";
-import { formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts } from "../store";
+import { activeView, formatSourceLabel, setSourceFilter, sourceFilter, sources, viewCounts } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
 
@@ -45,7 +45,7 @@ function SourceChip(props: { source?: Source; label: string; maxWidth?: number; 
             "text-primary-foreground/90": selected(),
             "text-muted-foreground": !selected(),
           }}>
-            {viewCounts().bySource[src().id] ?? 0}
+            {(activeView() === "hidden" ? viewCounts().hiddenBySource[src().id] : viewCounts().bySource[src().id]) ?? 0}
           </Text>
         )}
       </If>

@@ -57,7 +57,7 @@ import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
-import { buildLibrary, findDuplicates } from "./core/library";
+import { findDuplicates, partitionLibrary } from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
@@ -108,6 +108,17 @@ export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SettingsSection = "providers" | "sync" | "general";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
 
+export interface ToastAction {
+  label: string;
+  testID?: string;
+  onPress: () => void;
+}
+
+export interface ToastNotice {
+  message: string;
+  action?: ToastAction;
+}
+
 export interface OrganizeReport {
   summary: OrganizeSummary;
   appliedAt: number;
@@ -136,7 +147,8 @@ const _quickOpen = signal<boolean>(false);
 const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
 const _discoveryErrors = signal<DiscoveryError[]>([]);
-const _toast = signal<string | null>(null);
+const _toast = signal<ToastNotice | null>(null);
+const _lastHidden = signal<{ id: string; title: string; sourceCount: number } | null>(null);
 const _recentOpenedIds = signal<string[]>([]);
 const _syncIntervalSec = signal<number>(60);
 const _normalizeOptions = signal<NormalizeOptions>({
@@ -369,7 +381,15 @@ export function discoveryErrors(): DiscoveryError[] {
 }
 
 export function toastMessage(): string | null {
+  return _toast()?.message ?? null;
+}
+
+export function toastNotice(): ToastNotice | null {
   return _toast();
+}
+
+export function canUndoHide(): boolean {
+  return _lastHidden() !== null;
 }
 
 export function syncIntervalSec(): number {
@@ -393,10 +413,10 @@ const _enabledSourceIds = computed(
   () => new Set(_sources().filter((s) => s.enabled).map((s) => s.id)),
 );
 
-const _items = computed<LibraryItem[]>(() => {
+const _libraryPartition = computed(() => {
   const enabled = _enabledSourceIds();
   const filteredRaw = _rawBookmarks().filter((b) => enabled.has(b.sourceId));
-  return buildLibrary(
+  return partitionLibrary(
     filteredRaw,
     _userData(),
     _normalizeOptions(),
@@ -404,8 +424,22 @@ const _items = computed<LibraryItem[]>(() => {
   );
 });
 
+const _items = computed<LibraryItem[]>(() => _libraryPartition().visible);
+const _hiddenItems = computed<LibraryItem[]>(() => _libraryPartition().hidden);
+
 export function items(): LibraryItem[] {
   return _items();
+}
+
+export function hiddenItems(): LibraryItem[] {
+  return _hiddenItems();
+}
+
+function findAnyItem(id: string): LibraryItem | undefined {
+  return (
+    _items().find((i) => i.id === id) ??
+    _hiddenItems().find((i) => i.id === id)
+  );
 }
 
 const _duplicateGroups = computed<DuplicateGroup[]>(() =>
@@ -442,6 +476,7 @@ export function aiTargetCount(): number {
 }
 
 const _searchIndex = computed(() => createIndex(_items(), _sources()));
+const _hiddenSearchIndex = computed(() => createIndex(_hiddenItems(), _sources()));
 
 export interface ViewCounts {
   all: number;
@@ -450,12 +485,15 @@ export interface ViewCounts {
   inbox: number;
   dup: number;
   dead: number;
+  hidden: number;
   bySource: Record<string, number>;
+  hiddenBySource: Record<string, number>;
   byTag: { tag: string; count: number }[];
 }
 
 const _viewCounts = computed<ViewCounts>(() => {
   const allItems = _items();
+  const hiddenList = _hiddenItems();
   const now = _lastSyncedAt() ?? Date.now();
   const cutoff = now - RECENT_DAYS_MS;
 
@@ -464,6 +502,7 @@ const _viewCounts = computed<ViewCounts>(() => {
   let inbox = 0;
   let dead = 0;
   const bySource: Record<string, number> = {};
+  const hiddenBySource: Record<string, number> = {};
   const tagMap = new Map<string, number>();
 
   for (const item of allItems) {
@@ -485,6 +524,16 @@ const _viewCounts = computed<ViewCounts>(() => {
     }
   }
 
+  for (const item of hiddenList) {
+    const seenSources = new Set<string>();
+    for (const occ of item.occurrences) {
+      if (!seenSources.has(occ.sourceId)) {
+        seenSources.add(occ.sourceId);
+        hiddenBySource[occ.sourceId] = (hiddenBySource[occ.sourceId] ?? 0) + 1;
+      }
+    }
+  }
+
   const dup = findDuplicates(allItems).length;
   const byTag = Array.from(tagMap.entries())
     .map(([tag, count]) => ({ tag, count }))
@@ -497,7 +546,9 @@ const _viewCounts = computed<ViewCounts>(() => {
     inbox,
     dup,
     dead,
+    hidden: hiddenList.length,
     bySource,
+    hiddenBySource,
     byTag,
   };
 });
@@ -544,16 +595,17 @@ function matchesActiveView(
 const _results = computed<SearchHit[]>(() => {
   const qText = _query();
   const parsed = parseQuery(qText);
-  const rawHits = search(_searchIndex(), parsed, {
+  const view = _activeView();
+  const index = view === "hidden" ? _hiddenSearchIndex() : _searchIndex();
+  const rawHits = search(index, parsed, {
     now: _lastSyncedAt() ?? Date.now(),
   });
-  const view = _activeView();
   const cutoff = (_lastSyncedAt() ?? Date.now()) - RECENT_DAYS_MS;
   const explicitPrimaryKeys = _tagTree().explicitPrimaryKeys;
   const sourceId = sourceFilter();
   const filtered = rawHits.filter((h) =>
     (!sourceId || h.item.occurrences.some((o) => o.sourceId === sourceId)) &&
-    matchesActiveView(h.item, view, cutoff, explicitPrimaryKeys),
+    (view === "hidden" || matchesActiveView(h.item, view, cutoff, explicitPrimaryKeys)),
   );
 
   if (parsed.terms.length === 0) {
@@ -659,15 +711,47 @@ export function formatSourceLabel(sourceId: string): string {
   return `${meta.shortLabel}·${src.name}`;
 }
 
-export function showToast(message: string): void {
-  _toast.set(message);
+export function showToast(
+  message: string,
+  options?: { action?: ToastAction; durationMs?: number },
+): void {
+  _toast.set({ message, action: options?.action });
   if (_toastTimer !== undefined) {
     clearTimeout(_toastTimer);
   }
+  const duration = options?.durationMs ?? (options?.action ? 8000 : 2600);
   _toastTimer = setTimeout(() => {
     _toast.set(null);
     _toastTimer = undefined;
-  }, 2600);
+  }, duration);
+}
+
+function persistUserDataNow(): void {
+  if (_persistTimer !== undefined) {
+    clearTimeout(_persistTimer);
+    _persistTimer = undefined;
+  }
+  void saveUserData(untracked(() => _userData()));
+}
+
+function clearHiddenFlag(
+  prev: UserData,
+  ids: readonly string[],
+): { next: UserData; restoredCount: number } {
+  const next: UserData = { ...prev };
+  let restoredCount = 0;
+  for (const id of ids) {
+    const entry = next[id];
+    if (!entry?.hidden) continue;
+    const { hidden: _removed, ...rest } = entry;
+    if (Object.keys(rest).length === 0) {
+      delete next[id];
+    } else {
+      next[id] = rest;
+    }
+    restoredCount += 1;
+  }
+  return { next, restoredCount };
 }
 
 function schedulePersist(): void {
@@ -792,7 +876,7 @@ export function toggleSource(sourceId: string): void {
 }
 
 export function toggleStar(id: string): void {
-  const item = _items().find((i) => i.id === id);
+  const item = findAnyItem(id);
   const next = !(item?.starred ?? false);
   updateItemMeta(id, (prev) => ({ ...prev, starred: next }));
   showToast(next ? t("toast.starred") : t("toast.unstarred"));
@@ -808,13 +892,13 @@ export function setTags(id: string, tags: string[]): void {
 export function addTag(id: string, rawTag: string): void {
   const tag = rawTag.trim().replace(/^#/, "");
   if (!tag) return;
-  const current = _items().find((i) => i.id === id)?.tags ?? [];
+  const current = findAnyItem(id)?.tags ?? [];
   if (current.includes(tag)) return;
   setTags(id, [...current, tag]);
 }
 
 export function removeTag(id: string, tag: string): void {
-  const current = _items().find((i) => i.id === id)?.tags ?? [];
+  const current = findAnyItem(id)?.tags ?? [];
   setTags(
     id,
     current.filter((t) => t !== tag),
@@ -926,11 +1010,114 @@ export function setCustomTitle(id: string, title: string): void {
 }
 
 export function hideItem(id: string): void {
-  updateItemMeta(id, (prev) => ({ ...prev, hidden: true }));
-  if (_selectedId() === id) {
-    _selectedId.set(null);
+  const target = untracked(() => _items().find((i) => i.id === id));
+  const title = target?.title ?? "";
+  const sourceCount = target
+    ? new Set(target.occurrences.map((o) => o.sourceId)).size
+    : 0;
+
+  batch(() => {
+    _userData.update((prev) => ({
+      ...prev,
+      [id]: { ...(prev[id] ?? {}), hidden: true },
+    }));
+    if (_selectedId() === id) {
+      _selectedId.set(null);
+    }
+    _lastHidden.set({ id, title, sourceCount });
+  });
+  persistUserDataNow();
+
+  const message =
+    sourceCount >= 2
+      ? t("toast.hiddenMulti", { title, count: sourceCount })
+      : title
+        ? t("toast.hiddenItem", { title })
+        : t("toast.hidden");
+
+  showToast(message, {
+    durationMs: 8000,
+    action: {
+      label: t("actions.undo"),
+      testID: "toast-undo-hide-btn",
+      onPress: () => {
+        undoLastHide();
+      },
+    },
+  });
+}
+
+export function undoLastHide(): boolean {
+  const last = untracked(() => _lastHidden());
+  if (!last) return false;
+  const { next, restoredCount } = clearHiddenFlag(
+    untracked(() => _userData()),
+    [last.id],
+  );
+  if (restoredCount === 0) {
+    _lastHidden.set(null);
+    return false;
   }
-  showToast(t("toast.hidden"));
+  batch(() => {
+    _userData.set(next);
+    _lastHidden.set(null);
+    _selectedId.set(last.id);
+  });
+  persistUserDataNow();
+  showToast(t("toast.restoredItem", { title: last.title || last.id }));
+  return true;
+}
+
+export function restoreItem(id: string): boolean {
+  const target = untracked(() => _hiddenItems().find((i) => i.id === id));
+  const { next, restoredCount } = clearHiddenFlag(
+    untracked(() => _userData()),
+    [id],
+  );
+  if (restoredCount === 0) return false;
+
+  batch(() => {
+    _userData.set(next);
+    if (untracked(() => _lastHidden())?.id === id) {
+      _lastHidden.set(null);
+    }
+    if (untracked(() => _selectedId()) === id) {
+      _selectedId.set(null);
+    }
+  });
+  persistUserDataNow();
+  showToast(t("toast.restoredItem", { title: target?.title ?? id }));
+  return true;
+}
+
+export function restoreHiddenItems(ids?: readonly string[]): number {
+  const targetIds =
+    ids && ids.length > 0
+      ? ids
+      : untracked(() => _hiddenItems().map((i) => i.id));
+  if (targetIds.length === 0) return 0;
+
+  const { next, restoredCount } = clearHiddenFlag(
+    untracked(() => _userData()),
+    targetIds,
+  );
+  if (restoredCount === 0) return 0;
+
+  const restoredSet = new Set(targetIds);
+  batch(() => {
+    _userData.set(next);
+    const last = untracked(() => _lastHidden());
+    if (last && restoredSet.has(last.id)) {
+      _lastHidden.set(null);
+    }
+    const sel = untracked(() => _selectedId());
+    if (sel && restoredSet.has(sel)) {
+      _selectedId.set(null);
+    }
+  });
+  persistUserDataNow();
+  showToast(t("toast.restoredBatch", { count: restoredCount }));
+  return restoredCount;
 }
 
 export function setSyncIntervalSec(sec: number): void {
@@ -1355,13 +1542,15 @@ export function preferredSourceId(item: LibraryItem, filter = sourceFilter()): s
 }
 
 export async function openItem(id: string, sourceId?: string): Promise<void> {
-  const item = _items().find((i) => i.id === id);
+  const item = findAnyItem(id);
   if (!item) return;
 
   const targetSourceId = sourceId ?? preferredSourceId(item);
 
   const src = targetSourceId ? sourceById(targetSourceId) : undefined;
-  _recentOpenedIds.update((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 12));
+  if (!item.hidden) {
+    _recentOpenedIds.update((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 12));
+  }
 
   const res = await openInSource(src, item.url);
   if (res.method === "profile" && src) {
@@ -1375,7 +1564,7 @@ export async function copyLink(
   id: string,
   format: "url" | "markdown" = "url",
 ): Promise<void> {
-  const item = _items().find((i) => i.id === id);
+  const item = findAnyItem(id);
   if (!item) return;
 
   const payload =

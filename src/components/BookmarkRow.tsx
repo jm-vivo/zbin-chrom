@@ -2,7 +2,7 @@ import { computed, Text, token, View } from "nsh";
 import { t } from "nsh/i18n";
 import type { HighlightRange, SearchHit } from "../core/types";
 import {
-  formatSourceLabel, openItem, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
+  formatSourceLabel, openItem, restoreItem, selectedItem, setActiveView, setSelectedId, sourceById, toggleStar,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { SourceDot } from "../ui/SourceDot";
@@ -93,6 +93,21 @@ export function BookmarkRow(props: { hit: () => SearchHit }) {
             "text-muted-foreground": !isSelected(),
           }}>{sourceSummary()}</Text>
         </View>
+        <If when={item().hidden}>
+          <View
+            testID={`restore-row-btn-${item().id}`}
+            role="button"
+            accessibilityLabel={t("actions.restore")}
+            onPress={() => {
+              restoreItem(item().id);
+            }}
+            class="shrink-0 rounded-lg border border-primary/35 bg-accent px-2.5 py-1 hover:bg-primary/15"
+          >
+            <Text class="text-xs font-semibold text-accent-foreground">
+              {t("actions.restore")}
+            </Text>
+          </View>
+        </If>
       </View>
     </View>
   );
