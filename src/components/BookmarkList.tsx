@@ -22,6 +22,7 @@ import { Button } from "../ui/Button";
 import { SearchField } from "../ui/SearchField";
 import { TagPill } from "../ui/TagPill";
 import { BookmarkRow, ROW_HEIGHT } from "./BookmarkRow";
+import { FirstSyncBanner } from "./FirstSyncBanner";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
 
@@ -118,6 +119,7 @@ export function BookmarkList() {
         }}
       />
       <SourceBar />
+      <FirstSyncBanner />
       <If when={filtersOpen()}>
         <View testID="filter-options" class="flex-row flex-wrap items-center gap-1.5 rounded-xl bg-card/75 p-2">
           <Each of={EXTRA_VIEWS}>
