@@ -32,6 +32,7 @@ import {
   ROW_HEIGHT,
   VARIANT_ROW_HEIGHT,
 } from "./BookmarkRow";
+import { FirstSyncBanner } from "./FirstSyncBanner";
 import { MetadataImportBanner } from "./MetadataImportBanner";
 import { PermissionNotice } from "./PermissionNotice";
 import { SourceBar } from "./SourceBar";
@@ -199,6 +200,7 @@ export function BookmarkList() {
         }}
       />
       <If when={!inX() || xSources().length > 0}><SourceBar /></If>
+      <If when={!inX()}><FirstSyncBanner /></If>
       <If when={inX() && xSources().length > 0}><XToolbar /></If>
       <If when={filtersOpen() && inX()}><XFilters /></If>
       <If when={filtersOpen() && !inX()}>

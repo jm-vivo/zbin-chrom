@@ -139,9 +139,17 @@ describe("书签中枢 App E2E", () => {
 
     await app.press("id:nav-sources-page");
     await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
-    expect(app.shows("id:account-connect-wizard")).toBe(true);
+    expect(app.shows("id:account-connect-wizard")).toBe(false);
+    expect(app.shows("id:sources-list-section")).toBe(true);
     expect(app.texts()).not.toContain("使用演示数据");
     expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+
+    // Open the add-source wizard from the single visible add entry
+    const openAddId = app.shows("id:first-sync-add-btn")
+      ? "id:first-sync-add-btn"
+      : "id:sources-add-source-btn";
+    await app.press(openAddId);
+    await app.waitUntil(() => app.shows("id:account-connect-wizard"), { timeout: 5000 });
 
     // Test 1-click file picker import on SourcesPage
     const sampleHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>
@@ -1977,5 +1985,137 @@ describe("Issue #22 (D04) · 备份版本化与写入失败保护 E2E", () => {
     );
     expect(restartedApp.value("id:inspector-note")).toBe("重启后应保留的备注");
     expect(restartedApp.accessibility("id:inspector-star")?.selected).toBe(expectedStarred);
+  });
+});
+
+describe("Issue #25 · S01 来源管理首屏与去重入口", () => {
+  test("zero sources shows a single extension connect path without duplicate toolbar actions", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
+
+    // Wizard is shown automatically with file import as secondary option
+    expect(app.shows("id:account-connect-wizard")).toBe(true);
+    expect(app.shows("id:sources-install-ext-btn")).toBe(true);
+    expect(app.shows("id:sources-pick-file-btn")).toBe(true);
+    expect(app.shows("id:sources-list-section")).toBe(false);
+
+    // Strictly one add entry (wizard primary CTA) and one refresh entry (header sync button)
+    expect(app.shows("id:sidebar-connect-accounts-btn")).toBe(false);
+    expect(app.shows("id:statusbar-sync-btn")).toBe(false);
+    expect(app.shows("id:sources-add-source-btn")).toBe(false);
+    expect(app.shows("id:sources-sync-btn")).toBe(true);
+    expect(app.texts().some((t) => t.includes("接入/导入"))).toBe(false);
+  });
+
+  test("first data arrival shows added count with Search Bookmarks and Add Another Account", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+
+    await app.waitUntil(() => app.shows("id:pick-import-btn"), { timeout: 5000 });
+    const [firstAccount] = buildSampleImportFiles();
+    app.onPick(() => [firstAccount!]);
+    await app.press("id:pick-import-btn");
+
+    await app.waitUntil(() => app.shows("id:first-sync-banner"), { timeout: 5000 });
+    expect(app.texts().some((t) => /首次收到数据 · 新增 \d+ 条书签/.test(t))).toBe(true);
+    expect(app.shows("id:first-sync-search-btn")).toBe(true);
+    expect(app.shows("id:first-sync-add-btn")).toBe(true);
+    // While the banner's Add Another Account button is visible, StatusBar hides its duplicate
+    expect(app.shows("id:sidebar-connect-accounts-btn")).toBe(false);
+    expect(app.shows("id:statusbar-sync-btn")).toBe(true);
+
+    // Navigate to SourcesPage with 1 source while banner is still active
+    await app.press("id:nav-sources-page");
+    await app.waitUntil(() => app.shows("id:sources-list-section"), { timeout: 5000 });
+    expect(app.shows("id:account-connect-wizard")).toBe(false);
+    expect(app.shows(`id:source-card-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.shows(`id:source-status-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.shows("id:sources-next-step")).toBe(true);
+    expect(app.texts().some((t) => t.includes("已接入 1 个账号"))).toBe(true);
+    // Single add entry in view (banner's Add Another Account) and single refresh entry (header)
+    expect(app.shows("id:sources-add-source-btn")).toBe(false);
+    expect(app.shows("id:first-sync-add-btn")).toBe(true);
+    expect(app.shows("id:sources-sync-btn")).toBe(true);
+
+    // Clicking Add Another Account dismisses banner and opens the wizard
+    await app.press("id:first-sync-add-btn");
+    await app.waitUntil(() => app.shows("id:account-connect-wizard"), { timeout: 5000 });
+    expect(app.shows("id:first-sync-banner")).toBe(false);
+    expect(app.shows("id:sources-close-add-btn")).toBe(true);
+    expect(app.shows("id:sources-add-source-btn")).toBe(false);
+  });
+
+  test("with two sources, both accounts and statuses fit above the fold at 860x520 and 1200x760", async () => {
+    for (const locale of ["zh-CN", "en-US"]) {
+      const app = await open("./App.tsx", {
+        width: 860,
+        height: 520,
+        platform: "macos",
+        locale,
+      });
+
+      await app.waitUntil(() => app.shows("id:pick-import-btn"), { timeout: 5000 });
+      const files = buildSampleImportFiles();
+      app.onPick(() => [files[0]!, files[1]!]);
+      await app.press("id:pick-import-btn");
+      await app.waitUntil(() => app.shows("id:first-sync-banner"), { timeout: 5000 });
+
+      // Search Bookmarks dismisses banner and lands on library
+      await app.press("id:first-sync-search-btn");
+      await app.waitUntil(() => !app.shows("id:first-sync-banner"), { timeout: 5000 });
+
+      // StatusBar connect button navigates directly into SourcesPage with the wizard open
+      await app.press("id:sidebar-connect-accounts-btn");
+      await app.waitUntil(() => app.shows("id:account-connect-wizard"), { timeout: 5000 });
+      await app.press("id:sources-close-add-btn");
+      await app.waitUntil(() => !app.shows("id:account-connect-wizard"), { timeout: 5000 });
+
+      // Leaving and returning via sidebar nav shows accounts first (wizard collapsed)
+      await app.press("id:nav-all");
+      await app.press("id:nav-sources-page");
+      await app.waitUntil(() => app.shows("id:sources-list-section"), { timeout: 5000 });
+      expect(app.shows("id:account-connect-wizard")).toBe(false);
+
+      // Strictly one add entry and one refresh entry
+      expect(app.shows("id:sidebar-connect-accounts-btn")).toBe(false);
+      expect(app.shows("id:statusbar-sync-btn")).toBe(false);
+      expect(app.shows("id:sources-add-source-btn")).toBe(true);
+      expect(app.shows("id:sources-sync-btn")).toBe(true);
+
+      for (const [width, height] of [[860, 520], [1200, 760]] as const) {
+        await app.setViewport(width, height);
+        const scroll = app.layout("id:sources-scroll")!;
+        for (const id of [CHROME_WORK_ID, CHROME_PERSONAL_ID]) {
+          const card = app.layout(`id:source-card-${id}`)!;
+          const status = app.layout(`id:source-status-${id}`)!;
+          expect([locale, width, id, card.clipped, card.y >= scroll.y, card.y + card.height <= scroll.y + scroll.height]).toEqual(
+            [locale, width, id, false, true, true],
+          );
+          expect([locale, width, `status-${id}`, status.clipped, status.y + status.height <= scroll.y + scroll.height]).toEqual(
+            [locale, width, `status-${id}`, false, true],
+          );
+        }
+        const nextStep = app.layout("id:sources-next-step")!;
+        expect([locale, width, "next-step", nextStep.clipped, nextStep.y + nextStep.height <= scroll.y + scroll.height]).toEqual(
+          [locale, width, "next-step", false, true],
+        );
+      }
+
+      // Disabling a source reflects status immediately on the card
+      await app.press(`id:source-enabled-${CHROME_WORK_ID}`);
+      const disabledLabel = locale === "zh-CN" ? "已停用" : "Disabled";
+      expect(app.texts()).toContain(disabledLabel);
+    }
   });
 });

@@ -301,6 +301,11 @@ export interface ToastNotice {
   action?: ToastAction;
 }
 
+export interface FirstSyncNotice {
+  sourceCount: number;
+  addedCount: number;
+}
+
 export interface MetadataImportState {
   importedAt: number;
   fileName: string;
@@ -439,6 +444,8 @@ const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 const _metadataImportState = signal<MetadataImportState | null>(null);
+const _firstSyncNotice = signal<FirstSyncNotice | null>(null);
+const _addSourceOpen = signal<boolean>(false);
 const _exportDialogOpen = signal<boolean>(false);
 const _exportScopeMode = signal<ExportScopeMode>("all");
 const _exportSelectedSourceId = signal<string | null>(null);
@@ -471,6 +478,7 @@ const _credentialSaveError = signal<string | null>(null);
 let _credentialManager: CredentialManager = defaultCredentialManager;
 let _initializedUserData = false;
 let _initializedProviders = false;
+let _hasCompletedInitialSync = false;
 let _initializedSettings = false;
 let _initializedDedupeRollback = false;
 let _settingsDirtyBeforeInit = false;
@@ -2114,8 +2122,44 @@ export function filterByTag(tag: string): void {
   }
 }
 
+export function firstSyncNotice(): FirstSyncNotice | null {
+  return _firstSyncNotice();
+}
+
+export function dismissFirstSyncNotice(): void {
+  _firstSyncNotice.set(null);
+}
+
+export function addSourceOpen(): boolean {
+  return _addSourceOpen();
+}
+
+export function setAddSourceOpen(open: boolean): void {
+  _addSourceOpen.set(open);
+}
+
+export function openAddSourceFlow(): void {
+  batch(() => {
+    _firstSyncNotice.set(null);
+    _addSourceOpen.set(true);
+    _activePage.set("sources");
+  });
+}
+
+export function startSearchingFromNotice(): void {
+  batch(() => {
+    _firstSyncNotice.set(null);
+    _activePage.set("library");
+    _activeView.set("all");
+  });
+  requestSearchFocus();
+}
+
 export function setActivePage(page: AppPage): void {
   batch(() => {
+    if (page !== "sources") {
+      _addSourceOpen.set(false);
+    }
     if (page === "organize") {
       // Entering Organize from a filtered library defaults to current results;
       // opening the full library always requires explicit selection.
@@ -2864,6 +2908,8 @@ export async function syncAll(options?: {
       _waitingForPermission = false;
     }
 
+    const prevSourceCount = untracked(() => _sources().length);
+    const prevItemCount = untracked(() => _items().length);
     batch(() => {
       _sources.set(mergedSources);
       if (!sourceFilter()) setSourceFilter(null);
@@ -2876,13 +2922,27 @@ export async function syncAll(options?: {
     });
     void xAssistant.refresh();
 
+    const nextItemCount = untracked(() => _items()).length;
+    if (
+      _hasCompletedInitialSync &&
+      prevSourceCount === 0 &&
+      mergedSources.length > 0 &&
+      nextItemCount > prevItemCount
+    ) {
+      _firstSyncNotice.set({
+        sourceCount: mergedSources.length,
+        addedCount: nextItemCount - prevItemCount,
+      });
+    }
+    _hasCompletedInitialSync = true;
+
     if (!options?.silent && mergedSources.length > 0) {
       const extPart =
         injectedSources.length > 0
           ? t("toast.accounts", { count: injectedSources.length })
           : "";
       showToast(
-        t("toast.synced", { sources: mergedSources.length, accounts: extPart, count: untracked(() => _items()).length }),
+        t("toast.synced", { sources: mergedSources.length, accounts: extPart, count: nextItemCount }),
       );
     }
   } catch {
@@ -3378,6 +3438,8 @@ async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
     report.failedCount > 0 ||
     report.recoveryPointIds.length > 0;
 
+  const prevSourceCountForNotice = untracked(() => _sources().length);
+  const prevItemCountForNotice = untracked(() => _items().length);
   batch(() => {
     if (userDataDirty) {
       _userData.set(workingUserData);
@@ -3404,6 +3466,15 @@ async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
     _lastImportReport.set(report);
     _importReportOpen.set(shouldOpenOverlay);
   });
+  if (touchedSources && plan.mode === "import") {
+    const nextItemCount = untracked(() => _items()).length;
+    if (prevSourceCountForNotice === 0 && nextItemCount > prevItemCountForNotice) {
+      _firstSyncNotice.set({
+        sourceCount: workingSources.length,
+        addedCount: nextItemCount - prevItemCountForNotice,
+      });
+    }
+  }
 
   if (userDataDirty) {
     schedulePersist({ immediate: true });
@@ -3746,6 +3817,10 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
         .filter((r) => r.candidates.length > 0),
     );
     if (_sourceFilter() === sourceId) setSourceFilter(null);
+    if (_sources().length === 0) {
+      _addSourceOpen.set(false);
+      _firstSyncNotice.set(null);
+    }
   });
   showToast(t("toast.removed", { source: src.account ?? src.name }));
 }

@@ -2,7 +2,8 @@ import { Text, View } from "nsh";
 import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  activePage, bridgeStatus, lastSyncedAt, openExportDialog, quickShortcutBoundDisplay,
+  activePage, bridgeStatus, firstSyncNotice, lastSyncedAt, openAddSourceFlow,
+  openExportDialog, quickShortcutBoundDisplay,
   quickShortcutError, quickShortcutStatus, results,
   setActivePage, setQuickOpen, syncAll, syncStatus,
 } from "../store";
@@ -18,6 +19,8 @@ export function syncLabel() {
 
 export function StatusBar() {
   const library = () => activePage() === "library";
+  const sourcesPage = () => activePage() === "sources";
+  const showConnectBtn = () => !sourcesPage() && !(library() && firstSyncNotice());
   return (
     <View
       testID="window-toolbar"
@@ -33,12 +36,14 @@ export function StatusBar() {
           {library() ? t("status.total", { count: results().length }) : syncLabel()}
         </Text>
       </View>
-      <If when={!library()}>
+      <If when={showConnectBtn()}>
         <View testID="sidebar-connect-accounts-btn" role="button"
           tooltip={<Hint text={bridgeStatus() === "running" ? t("status.ready") : t("status.connect")} />}
-          onPress={() => setActivePage("sources")} class="rounded-lg px-2 py-1 hover:bg-card/80">
+          onPress={openAddSourceFlow} class="rounded-lg px-2 py-1 hover:bg-card/80">
           <Text class="text-xs text-primary">{t("sidebar.connect")}</Text>
         </View>
+      </If>
+      <If when={!library()}>
         <Button testID="statusbar-organize-btn" size="sm" variant="ghost"
           label={t("nav.organize")} onPress={() => setActivePage("organize")} />
       </If>
@@ -69,11 +74,12 @@ export function StatusBar() {
           )}
         </If>
       </View>
-      <Button size="sm" variant="ghost" label={t("status.import")} onPress={() => setActivePage("sources")} />
       <Button testID="statusbar-export-html-btn" size="sm" variant="ghost" label={t("actions.exportHtml")} onPress={() => openExportDialog()} />
-      <Button size="sm" variant="ghost"
-        label={syncStatus() === "syncing" ? t("actions.syncing") : t("status.sync")}
-        disabled={syncStatus() === "syncing"} onPress={() => void syncAll()} />
+      <If when={!sourcesPage()}>
+        <Button testID="statusbar-sync-btn" size="sm" variant="ghost"
+          label={syncStatus() === "syncing" ? t("actions.syncing") : t("status.sync")}
+          disabled={syncStatus() === "syncing"} onPress={() => void syncAll()} />
+      </If>
     </View>
   );
 }

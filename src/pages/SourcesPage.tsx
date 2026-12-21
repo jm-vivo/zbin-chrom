@@ -1,6 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
+import { FirstSyncBanner } from "../components/FirstSyncBanner";
 import { formatRelativeTime } from "../components/format";
 import {
   formatShortProfileId,
@@ -12,11 +13,13 @@ import { getBrowserMeta } from "../core/browsers";
 import type { Source, SourceOrigin } from "../core/types";
 import { launchCapability } from "../core/launcher";
 import {
+  addSourceOpen,
   bridgePort,
   bridgeStatus,
   copyExtensionsUrl,
   discoveryErrors,
   extensionDir,
+  firstSyncNotice,
   openSystemPrivacySettings,
   openX,
   pendingMigrations,
@@ -27,8 +30,10 @@ import {
   resolveLegacyMigration,
   setActivePage,
   setActiveView,
+  setAddSourceOpen,
   setSourceFilter,
   sources,
+  startSearchingFromNotice,
   syncAll,
   syncStatus,
   toggleSource,
@@ -92,36 +97,54 @@ function launchCapabilityBadgeLabel(
 }
 
 export function SourcesPage() {
+  const hasSources = () => sources().length > 0;
+  const showWizard = () => !hasSources() || addSourceOpen();
+  const enabledCount = () => sources().filter((s) => s.enabled).length;
+
   return (
     <View testID="sources-page" class="flex-1 bg-mist">
-      {/* Header */}
-      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
-        <View class="gap-1">
-          <View class="flex-row items-center gap-2.5">
-            <Text class="text-lg font-semibold text-foreground">
-              {t("sources.heading", { section: t("nav.manageSources") })}
-            </Text>
-            <Badge
-              label={
-                bridgeStatus() === "running"
-                  ? t("sources.ready", { port: bridgePort() })
-                  : t("sources.waiting")
-              }
-              variant={bridgeStatus() === "running" ? "accent" : "default"}
-            />
-          </View>
-          <Text class="text-xs text-muted-foreground">
-            {t("sources.description")}
+      {/* Compact Header: single add entry (when collapsed & no banner) + single refresh entry */}
+      <View class="flex-row items-center justify-between gap-3 border-b border-border bg-card px-5 py-3">
+        <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+          <Text class="text-base font-semibold text-foreground">
+            {t("nav.manageSources")}
           </Text>
+          <Badge
+            label={
+              bridgeStatus() === "running"
+                ? t("sources.readyShort", { port: bridgePort() })
+                : t("sources.waitingShort")
+            }
+            variant={bridgeStatus() === "running" ? "accent" : "default"}
+          />
         </View>
-        <View class="flex-row items-center gap-2">
+        <View class="shrink-0 flex-row items-center gap-2">
+          <If when={hasSources() && addSourceOpen()}>
+            <Button
+              testID="sources-close-add-btn"
+              size="sm"
+              variant="ghost"
+              label={t("sources.closeAdd")}
+              onPress={() => setAddSourceOpen(false)}
+            />
+          </If>
+          <If when={hasSources() && !addSourceOpen() && !firstSyncNotice()}>
+            <Button
+              testID="sources-add-source-btn"
+              size="sm"
+              variant="primary"
+              label={t("sources.addSource")}
+              onPress={() => setAddSourceOpen(true)}
+            />
+          </If>
           <Button
+            testID="sources-sync-btn"
             size="sm"
-            variant="primary"
+            variant="secondary"
             label={
               syncStatus() === "syncing"
                 ? t("actions.syncing")
-                : `${t("actions.syncNow")} →`
+                : t("actions.syncNow")
             }
             disabled={syncStatus() === "syncing"}
             onPress={() => {
@@ -137,111 +160,120 @@ export function SourcesPage() {
         </View>
       </View>
 
-      <Scroll class="flex-1" contentClass="gap-4 p-5">
+      <Scroll
+        testID="sources-scroll"
+        class="flex-1"
+        contentClass="gap-3 p-4"
+      >
+        <FirstSyncBanner />
         <MetadataImportBanner />
 
-        {/* Hero Card: Zero-jargon 3-step multi-Google-account live injection */}
-        <View
-          testID="account-connect-wizard"
-          class="gap-3.5 rounded-(--radius) border border-primary/40 bg-card p-4"
-        >
-          <View class="flex-row items-start justify-between gap-3">
-            <View class="flex-1 gap-1">
-              <Text class="text-xs font-semibold text-primary">
-                {t("sources.guide")}
-              </Text>
-              <View class="h-px w-6 bg-primary/55" />
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {t("sources.guideHint")}
-              </Text>
-            </View>
-          </View>
-
-          <View class="flex-row flex-wrap gap-2.5">
-            <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="font-mono text-xs font-semibold text-primary">
-                {t("sources.folderStep")}
-              </Text>
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {t("sources.folderHint")}
-              </Text>
-            </View>
-
-            <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="font-mono text-xs font-semibold text-primary">
-                {t("sources.installStep")}
-              </Text>
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {t("sources.installHint")}
-              </Text>
-            </View>
-
-            <View class="min-w-52 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="font-mono text-xs font-semibold text-primary">
-                {t("sources.syncStep")}
-              </Text>
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {t("sources.syncHint")}
-              </Text>
-            </View>
-          </View>
-
-          <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
-            <Button
-              testID="sources-install-ext-btn"
-              size="sm"
-              variant="primary"
-              label={t("sources.openFolder")}
-              onPress={() => {
-                void prepareExtensionInstall();
-              }}
-            />
-            <Button
-              testID="sources-copy-ext-url-btn"
-              size="sm"
-              variant="secondary"
-              label={t("sources.copyUrl")}
-              onPress={() => {
-                void copyExtensionsUrl();
-              }}
-            />
-            <Button
-              testID="sources-pick-file-btn"
-              size="sm"
-              variant="secondary"
-              label={t("sources.import")}
-              onPress={() => {
-                void pickAndImportFiles();
-              }}
-            />
-            <Button
-              testID="sources-open-privacy-btn"
-              size="sm"
-              variant="ghost"
-              label={t("sources.diskAccess")}
-              onPress={() => {
-                void openSystemPrivacySettings();
-              }}
-            />
-          </View>
-
-          <If when={extensionDir()}>
-            {(dir) => (
-              <View
-                selectable
-                class="rounded-(--radius) border border-border bg-background px-3 py-2"
-              >
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t("sources.path", { path: dir() })}
+        {/* Add-source wizard: shown automatically when 0 sources, otherwise tucked behind Add Source */}
+        <If when={showWizard()}>
+          <View
+            testID="account-connect-wizard"
+            class="gap-3 rounded-(--radius) border border-primary/35 bg-card p-4"
+          >
+            <View class="flex-row items-start justify-between gap-3">
+              <View class="flex-1 gap-1">
+                <Text class="text-sm font-semibold text-foreground">
+                  {t("sources.guide")}
+                </Text>
+                <Text class="text-xs leading-5 text-muted-foreground">
+                  {t("sources.guideHint")}
                 </Text>
               </View>
-            )}
-          </If>
+            </View>
 
-          <Text class="text-xs text-muted-foreground">
-            {t("sources.drop")}
-          </Text>
-        </View>
+            <View class="flex-row flex-wrap gap-2">
+              <View class="min-w-44 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-2.5">
+                <Text class="font-mono text-xs font-semibold text-primary">
+                  {t("sources.folderStep")}
+                </Text>
+                <Text class="text-xs leading-5 text-muted-foreground">
+                  {t("sources.folderHint")}
+                </Text>
+              </View>
+
+              <View class="min-w-44 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-2.5">
+                <Text class="font-mono text-xs font-semibold text-primary">
+                  {t("sources.installStep")}
+                </Text>
+                <Text class="text-xs leading-5 text-muted-foreground">
+                  {t("sources.installHint")}
+                </Text>
+              </View>
+
+              <View class="min-w-44 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-2.5">
+                <Text class="font-mono text-xs font-semibold text-primary">
+                  {t("sources.syncStep")}
+                </Text>
+                <Text class="text-xs leading-5 text-muted-foreground">
+                  {t("sources.syncHint")}
+                </Text>
+              </View>
+            </View>
+
+            <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
+              <Button
+                testID="sources-install-ext-btn"
+                size="sm"
+                variant="primary"
+                label={t("sources.openFolder")}
+                onPress={() => {
+                  void prepareExtensionInstall();
+                }}
+              />
+              <Button
+                testID="sources-copy-ext-url-btn"
+                size="sm"
+                variant="secondary"
+                label={t("sources.copyUrl")}
+                onPress={() => {
+                  void copyExtensionsUrl();
+                }}
+              />
+              <Text class="text-xs text-muted-foreground">
+                {t("sources.orAlternative")}
+              </Text>
+              <Button
+                testID="sources-pick-file-btn"
+                size="sm"
+                variant="secondary"
+                label={t("sources.import")}
+                onPress={() => {
+                  void pickAndImportFiles();
+                }}
+              />
+              <Button
+                testID="sources-open-privacy-btn"
+                size="sm"
+                variant="ghost"
+                label={t("sources.diskAccess")}
+                onPress={() => {
+                  void openSystemPrivacySettings();
+                }}
+              />
+            </View>
+
+            <If when={extensionDir()}>
+              {(dir) => (
+                <View
+                  selectable
+                  class="rounded-(--radius) border border-border bg-background px-3 py-2"
+                >
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t("sources.path", { path: dir() })}
+                  </Text>
+                </View>
+              )}
+            </If>
+
+            <Text class="text-xs text-muted-foreground">
+              {t("sources.drop")}
+            </Text>
+          </View>
+        </If>
 
         <View testID="sources-x-guide" class="gap-2 rounded-(--radius) border border-border bg-card p-4">
           <View class="flex-row flex-wrap items-center gap-2">
@@ -391,6 +423,11 @@ export function SourcesPage() {
               </Text>
               <View class="h-px w-5 bg-primary/45" />
             </View>
+            <If when={hasSources()}>
+              <Text class="text-xs text-muted-foreground">
+                {t("sources.enabledSummary", { enabled: enabledCount() })}
+              </Text>
+            </If>
           </View>
 
           <If
@@ -442,6 +479,12 @@ export function SourcesPage() {
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
                                 />
+                                <If when={!src().enabled}>
+                                  <Badge
+                                    label={t("sources.disabled")}
+                                    variant="warning"
+                                  />
+                                </If>
                                 <If when={src().origin === "extension" && !src().profileId}>
                                   <Badge
                                     label={t("sources.legacySnapshot")}
@@ -515,6 +558,25 @@ export function SourcesPage() {
                   );
                 }}
               </Each>
+            </View>
+            <View
+              testID="sources-next-step"
+              class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-card/70 px-3.5 py-2"
+            >
+              <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
+                {sources().length === 1
+                  ? t("sources.nextSingle")
+                  : t("sources.nextMulti", { count: sources().length })}
+              </Text>
+              <If when={!firstSyncNotice()}>
+                <Button
+                  testID="sources-search-btn"
+                  size="sm"
+                  variant="ghost"
+                  label={t("sources.searchBookmarks")}
+                  onPress={startSearchingFromNotice}
+                />
+              </If>
             </View>
           </If>
         </View>
