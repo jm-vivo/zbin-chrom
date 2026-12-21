@@ -25,7 +25,11 @@ export const DEFAULT_NORMALIZE_OPTIONS: NormalizeOptions = {
   trackingParams: DEFAULT_TRACKING_PARAMS,
 };
 
-function isTrackingParam(key: string, trackingSet: Set<string>): boolean {
+const DEFAULT_TRACKING_SET: ReadonlySet<string> = new Set(
+  DEFAULT_TRACKING_PARAMS.map((p) => p.toLowerCase()),
+);
+
+function isTrackingParam(key: string, trackingSet: ReadonlySet<string>): boolean {
   const lower = key.toLowerCase();
   if (lower.startsWith("utm_")) return true;
   return trackingSet.has(lower);
@@ -78,29 +82,33 @@ export function normalizeUrl(
     pathname = pathname.replace(/\/+$/, "");
   }
 
-  const trackingSet = new Set(opts.trackingParams.map((p) => p.toLowerCase()));
-  const entries: [string, string][] = [];
-  parsed.searchParams.forEach((value, key) => {
-    if (opts.stripTrackingParams && isTrackingParam(key, trackingSet)) {
-      return;
-    }
-    entries.push([key, value]);
-  });
-
-  if (opts.sortQueryParams) {
-    entries.sort((a, b) => {
-      if (a[0] < b[0]) return -1;
-      if (a[0] > b[0]) return 1;
-      if (a[1] < b[1]) return -1;
-      if (a[1] > b[1]) return 1;
-      return 0;
+  let search = "";
+  if (parsed.search.length > 1) {
+    const trackingSet =
+      opts.trackingParams === DEFAULT_TRACKING_PARAMS
+        ? DEFAULT_TRACKING_SET
+        : new Set(opts.trackingParams.map((p) => p.toLowerCase()));
+    const entries: [string, string][] = [];
+    parsed.searchParams.forEach((value, key) => {
+      if (opts.stripTrackingParams && isTrackingParam(key, trackingSet)) {
+        return;
+      }
+      entries.push([key, value]);
     });
-  }
 
-  const search =
-    entries.length > 0
-      ? `?${new URLSearchParams(entries).toString()}`
-      : "";
+    if (entries.length > 0) {
+      if (opts.sortQueryParams && entries.length > 1) {
+        entries.sort((a, b) => {
+          if (a[0] < b[0]) return -1;
+          if (a[0] > b[0]) return 1;
+          if (a[1] < b[1]) return -1;
+          if (a[1] > b[1]) return 1;
+          return 0;
+        });
+      }
+      search = `?${new URLSearchParams(entries).toString()}`;
+    }
+  }
 
   const hash = opts.stripFragment ? "" : parsed.hash;
   const auth = parsed.username
@@ -117,6 +125,36 @@ export function normalizeUrl(
 export function hostOf(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return "";
+
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd > 0) {
+    const scheme = trimmed.slice(0, schemeEnd).toLowerCase();
+    if (scheme === "http" || scheme === "https") {
+      const restStart = schemeEnd + 3;
+      let authorityEnd = trimmed.length;
+      for (let i = restStart; i < trimmed.length; i += 1) {
+        const ch = trimmed.charCodeAt(i);
+        if (ch === 47 || ch === 63 || ch === 35) {
+          // '/', '?', '#'
+          authorityEnd = i;
+          break;
+        }
+      }
+      let authority = trimmed.slice(restStart, authorityEnd);
+      const atIdx = authority.lastIndexOf("@");
+      if (atIdx !== -1) authority = authority.slice(atIdx + 1);
+      if (authority && !authority.startsWith("[")) {
+        const colonIdx = authority.indexOf(":");
+        if (colonIdx !== -1) authority = authority.slice(0, colonIdx);
+        let host = authority.toLowerCase();
+        if (host.startsWith("www.") && host.length > 4) {
+          host = host.slice(4);
+        }
+        return host;
+      }
+    }
+  }
+
   try {
     const parsed = new URL(trimmed);
     let host = parsed.hostname.toLowerCase();
