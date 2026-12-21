@@ -3,7 +3,7 @@ import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
   activePage, bridgeStatus, exportHtml, lastSyncedAt, results,
-  setActivePage, setQuickOpen, syncAll, syncStatus,
+  setActivePage, setQuickOpen, syncAll, syncStatus, syncSummary,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Button } from "../ui/Button";
@@ -11,6 +11,16 @@ import { formatRelativeTime } from "./format";
 
 export function syncLabel() {
   if (syncStatus() === "syncing") return t("actions.syncing");
+  const summary = syncSummary();
+  if (syncStatus() === "partial" && summary) {
+    return t("status.partialSync", {
+      succeeded: summary.succeededCount,
+      failed: summary.failedCount,
+    });
+  }
+  if (syncStatus() === "error" && summary && summary.failedCount > 0) {
+    return t("status.syncFailed", { count: summary.failedCount });
+  }
   const ts = lastSyncedAt();
   return ts ? t("status.synced", { time: formatRelativeTime(ts) }) : t("status.neverSynced");
 }
@@ -34,7 +44,7 @@ export function StatusBar() {
       </View>
       <If when={!library()}>
         <View testID="sidebar-connect-accounts-btn" role="button"
-          tooltip={<Hint text={bridgeStatus() === "running" ? t("status.ready") : t("status.connect")} />}
+          tooltip={<Hint text={bridgeStatus() === "ready" ? t("status.ready") : t("status.connect")} />}
           onPress={() => setActivePage("sources")} class="rounded-lg px-2 py-1 hover:bg-card/80">
           <Text class="text-xs text-primary">{t("sidebar.connect")}</Text>
         </View>

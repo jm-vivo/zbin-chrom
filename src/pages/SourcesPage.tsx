@@ -1,23 +1,27 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
 import { getBrowserMeta } from "../core/browsers";
+import { describeSourceStatus, type DescribedSourceStatus } from "../core/source-sync";
 import type { SourceOrigin } from "../core/types";
 import {
-  bridgePort,
+  bridgeDiagnostics,
   bridgeStatus,
   copyExtensionsUrl,
   discoveryErrors,
   extensionDir,
+  isRetryingSource,
   openSystemPrivacySettings,
   pickAndImportFiles,
   prepareExtensionInstall,
   removeSavedSource,
+  retrySource,
   setActivePage,
   sources,
   syncAll,
   syncStatus,
+  syncSummary,
   toggleSource,
   viewCounts,
 } from "../store";
@@ -26,9 +30,9 @@ import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
 
 function originBadgeLabel(origin?: SourceOrigin): string {
-  if (origin === "extension") return t("sources.live");
-  if (origin === "imported") return t("sources.file");
-  return t("sources.local");
+  if (origin === "extension") return t("sources.originExtension");
+  if (origin === "imported") return t("sources.originImported");
+  return t("sources.originLocal");
 }
 
 function originBadgeVariant(
@@ -39,23 +43,64 @@ function originBadgeVariant(
   return "default";
 }
 
+function bridgeBadgeLabel(status: ReturnType<typeof bridgeStatus>): string {
+  if (status === "ready") return t("sources.ready");
+  if (status === "starting") return t("sources.starting");
+  if (status === "unavailable") return t("sources.unavailable");
+  return t("sources.waiting");
+}
+
+function bridgeBadgeVariant(
+  status: ReturnType<typeof bridgeStatus>,
+): "accent" | "default" | "warning" {
+  if (status === "ready") return "accent";
+  if (status === "unavailable") return "warning";
+  return "default";
+}
+
+function bridgeReasonLabel(reason?: string): string {
+  if (!reason) return t("sources.diagNoError");
+  if (reason === "port_occupied") return t("sources.diagPortOccupied");
+  if (reason === "unexpected_service") return t("sources.diagPortOccupied");
+  if (reason === "startup_timeout" || reason === "health_timeout") {
+    return t("sources.diagTimeout");
+  }
+  if (reason === "missing_data_dir") return t("sources.diagNoDataDir");
+  return reason;
+}
+
+function sourceTimeLabel(info: DescribedSourceStatus): string {
+  if (!info.lastSuccessAt) {
+    return info.origin === "extension"
+      ? t("sources.neverReceived")
+      : t("status.neverSynced");
+  }
+  const time = formatRelativeTime(info.lastSuccessAt);
+  if (info.retainingSnapshot) {
+    if (info.origin === "extension") return t("sources.retainedReceived", { time });
+    if (info.origin === "imported") return t("sources.retainedImported", { time });
+    return t("sources.retainedRead", { time });
+  }
+  if (info.origin === "extension") return t("sources.lastReceived", { time });
+  if (info.origin === "imported") return t("sources.importedAt", { time });
+  return t("sources.lastRead", { time });
+}
+
 export function SourcesPage() {
+  const showDiagnostics = signal(false);
+
   return (
     <View testID="sources-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
-        <View class="gap-1">
-          <View class="flex-row items-center gap-2.5">
+      <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-5 py-4">
+        <View class="min-w-0 flex-1 gap-1">
+          <View class="flex-row flex-wrap items-center gap-2">
             <Text class="text-lg font-semibold text-foreground">
               {t("sources.heading", { section: t("nav.manageSources") })}
             </Text>
             <Badge
-              label={
-                bridgeStatus() === "running"
-                  ? t("sources.ready", { port: bridgePort() })
-                  : t("sources.waiting")
-              }
-              variant={bridgeStatus() === "running" ? "accent" : "default"}
+              label={bridgeBadgeLabel(bridgeStatus())}
+              variant={bridgeBadgeVariant(bridgeStatus())}
             />
           </View>
           <Text class="text-xs text-muted-foreground">
@@ -63,6 +108,17 @@ export function SourcesPage() {
           </Text>
         </View>
         <View class="flex-row items-center gap-2">
+          <Button
+            testID="bridge-diagnostics-toggle"
+            size="sm"
+            variant="ghost"
+            label={
+              showDiagnostics()
+                ? t("sources.hideDiagnostics")
+                : t("sources.showDiagnostics")
+            }
+            onPress={() => showDiagnostics.update((v) => !v)}
+          />
           <Button
             size="sm"
             variant="primary"
@@ -86,6 +142,42 @@ export function SourcesPage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        {/* Collapsible diagnostics panel (port & health check details live only here) */}
+        <If when={showDiagnostics()}>
+          <View
+            testID="bridge-diagnostics-panel"
+            class="gap-1.5 rounded-(--radius) border border-border bg-card px-4 py-3"
+          >
+            <Text class="text-xs font-semibold text-foreground">
+              {t("sources.diagTitle")}
+            </Text>
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("sources.diagStatus", { status: bridgeBadgeLabel(bridgeStatus()) })}
+            </Text>
+            <Text class="font-mono text-xs text-muted-foreground">
+              {t("sources.diagEndpoint", {
+                endpoint: bridgeDiagnostics().endpoint,
+                port: bridgeDiagnostics().port,
+              })}
+            </Text>
+            <If when={bridgeDiagnostics().checkedAt}>
+              {(ts) => (
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.diagCheckedAt", {
+                    time: formatRelativeTime(ts()),
+                  })}
+                </Text>
+              )}
+            </If>
+            <If when={bridgeDiagnostics().reason}>
+              {(reason) => (
+                <Text class="text-xs text-warning">
+                  {t("sources.diagReason", { reason: bridgeReasonLabel(reason()) })}
+                </Text>
+              )}
+            </If>
+          </View>
+        </If>
         {/* Hero Card: Zero-jargon 3-step multi-Google-account live injection */}
         <View
           testID="account-connect-wizard"
@@ -206,6 +298,29 @@ export function SourcesPage() {
           </View>
         </If>
 
+        {/* Per-source sync summary when any source failed */}
+        <If when={syncSummary() && syncSummary()!.failedCount > 0}>
+          <View
+            testID="sources-sync-summary"
+            class="gap-1 rounded-(--radius) border border-warning/40 bg-warning/10 px-4 py-2.5"
+          >
+            <Text class="text-xs font-semibold text-warning">
+              {t("sources.summaryPartial", {
+                succeeded: syncSummary()!.succeededCount,
+                failed: syncSummary()!.failedCount,
+              })}
+            </Text>
+            <Text class="text-xs text-muted-foreground">
+              {t("sources.retainedHint")}
+            </Text>
+            <If when={syncSummary()!.unmappedErrors.length > 0}>
+              <Text class="font-mono text-xs text-warning">
+                {syncSummary()!.unmappedErrors.map((e) => e.message).join(" · ")}
+              </Text>
+            </If>
+          </View>
+        </If>
+
         {/* Connected sources list */}
         <View class="gap-2.5">
           <View class="flex-row items-center justify-between">
@@ -236,10 +351,20 @@ export function SourcesPage() {
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
                   const count = () => viewCounts().bySource[src().id] ?? 0;
+                  const info = () => describeSourceStatus(src());
+                  const failed = () => info().state === "error";
+                  const retrying = () => isRetryingSource(src().id);
                   const canRemove = () =>
                     src().origin === "extension" || src().origin === "imported";
                   return (
-                    <View class="overflow-hidden rounded-(--radius) border border-border bg-card">
+                    <View
+                      testID={`source-card-${src().id}`}
+                      class="overflow-hidden rounded-(--radius) border bg-card"
+                      classList={{
+                        "border-destructive/40": failed(),
+                        "border-border": !failed(),
+                      }}
+                    >
                       {/* Archival pigment top accent line */}
                       <View
                         class="h-0.5 w-full"
@@ -266,6 +391,24 @@ export function SourcesPage() {
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
                                 />
+                                <If when={failed()}>
+                                  <Badge
+                                    label={t("sources.statusFailed")}
+                                    variant="destructive"
+                                  />
+                                </If>
+                                <If when={!failed() && info().state === "ok" && info().autoSync === true}>
+                                  <Badge
+                                    label={t("sources.autoSyncOn")}
+                                    variant="accent"
+                                  />
+                                </If>
+                                <If when={!failed() && info().state === "ok" && info().autoSync === false}>
+                                  <Badge
+                                    label={t("sources.manualOnly")}
+                                    variant="default"
+                                  />
+                                </If>
                               </View>
                               <Text class="line-clamp-1 text-xs text-muted-foreground">
                                 {src().account
@@ -275,10 +418,26 @@ export function SourcesPage() {
                             </View>
                           </View>
 
-                          <View class="flex-row items-center gap-3">
+                          <View class="flex-row items-center gap-2">
                             <Text class="font-mono text-xs font-semibold text-foreground">
                               {t("status.total", { count: count() })}
                             </Text>
+                            <If when={failed()}>
+                              <Button
+                                testID={`source-retry-${src().id}`}
+                                size="sm"
+                                variant="secondary"
+                                label={
+                                  retrying()
+                                    ? t("sources.retrying")
+                                    : t("sources.retry")
+                                }
+                                disabled={retrying()}
+                                onPress={() => {
+                                  void retrySource(src().id);
+                                }}
+                              />
+                            </If>
                             <Switch
                               testID={`source-enabled-${src().id}`}
                               checked={src().enabled}
@@ -299,14 +458,35 @@ export function SourcesPage() {
                           </View>
                         </View>
 
+                        <If when={failed()}>
+                          <If when={info().lastError}>
+                            {(err) => (
+                              <View
+                                testID={`source-error-${src().id}`}
+                                class="rounded-(--radius) border border-destructive/30 bg-destructive/5 px-3 py-1.5"
+                              >
+                                <Text class="text-xs text-destructive">
+                                  {t("sources.errorDetail", {
+                                    message: err().message,
+                                  })}
+                                </Text>
+                              </View>
+                            )}
+                          </If>
+                        </If>
+
                         <View class="flex-row items-center justify-between gap-2 border-t border-border pt-2">
                           <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">
                             {src().bookmarksPath}
                           </Text>
-                          <Text class="shrink-0 text-xs text-muted-foreground">
-                            {src().lastSyncedAt
-                              ? t("sources.synced", { time: formatRelativeTime(src().lastSyncedAt!) })
-                              : t("status.neverSynced")}
+                          <Text
+                            class="shrink-0 text-xs"
+                            classList={{
+                              "text-warning": info().retainingSnapshot,
+                              "text-muted-foreground": !info().retainingSnapshot,
+                            }}
+                          >
+                            {sourceTimeLabel(info())}
                           </Text>
                         </View>
                       </View>

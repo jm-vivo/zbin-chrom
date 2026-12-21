@@ -133,6 +133,16 @@ describe("书签中枢 App E2E", () => {
     expect(app.shows("id:account-connect-wizard")).toBe(true);
     expect(app.texts()).not.toContain("使用演示数据");
     expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+    // Issue #29: no fake live-sync label and port number stays hidden until diagnostics opened
+    expect(app.texts().some((t) => t.includes("联网实时同步"))).toBe(false);
+    expect(app.texts().some((t) => t.includes("49271"))).toBe(false);
+    expect(app.shows("id:bridge-diagnostics-panel")).toBe(false);
+    await app.press("id:bridge-diagnostics-toggle");
+    await app.waitUntil(() => app.shows("id:bridge-diagnostics-panel"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("49271"))).toBe(true);
+    await app.press("id:bridge-diagnostics-toggle");
 
     // Test 1-click file picker import on SourcesPage
     const sampleHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>

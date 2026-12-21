@@ -28,5 +28,13 @@ describe("extension-bundle", () => {
 
     // Embedded icon128.png starts with PNG magic header in base64 ("iVBORw")
     expect(EXTENSION_ICON_PNG_BASE64.startsWith("iVBORw")).toBe(true);
+
+    // background.js verifies receiver identity, reports explicit autoSync, and records sync errors
+    const bg = EXTENSION_TEXT_FILES["background.js"]!;
+    expect(bg).toContain('const BRIDGE_APP_ID = "zbin-chrom";');
+    expect(bg).toContain("data.app === BRIDGE_APP_ID");
+    expect(bg).toContain("autoSync: Boolean(prefs.autoSync)");
+    expect(bg).toContain("recordSyncError");
+    expect(bg).toContain('"lastError"');
   });
 });

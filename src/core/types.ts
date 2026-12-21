@@ -10,6 +10,22 @@ export type HealthState = "ok" | "dead" | "redirect";
 
 export type SourceOrigin = "local" | "extension" | "imported";
 
+export type SourceSyncState = "ok" | "error" | "unknown";
+
+export interface SourceError {
+  code: string;
+  message: string;
+  at: number;
+}
+
+export interface SourceSyncRecord {
+  state: SourceSyncState;
+  lastSuccessAt?: number;
+  lastError?: SourceError;
+  /** Only set when the sender explicitly reports whether auto-sync is enabled. */
+  autoSyncEnabled?: boolean;
+}
+
 export interface Source {
   id: string;
   browser: BrowserKind;
@@ -23,6 +39,10 @@ export interface Source {
   enabled: boolean;
   lastSyncedAt?: number;
   mtimeMs?: number;
+  /** Explicitly reported auto-sync setting from the extension; undefined means no evidence. */
+  autoSync?: boolean;
+  /** Per-source runtime status tracking last success snapshot and last failure. */
+  syncStatus?: SourceSyncRecord;
 }
 
 export interface RawBookmark {

@@ -3,11 +3,30 @@ import { join } from "path";
 import process from "process";
 import type { ChildProcess } from "process";
 import { fnv1aHex } from "./hash";
+import { normalizeSourceError, type SourceLoadError } from "./source-sync";
 import type { BrowserKind, RawBookmark, Source } from "./types";
 
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PORT = 49271;
 export const BRIDGE_URL = `http://${BRIDGE_HOST}:${BRIDGE_PORT}`;
+export const BRIDGE_APP_ID = "zbin-chrom";
+
+export type BridgeStatus = "stopped" | "starting" | "ready" | "unavailable";
+
+export interface BridgeDiagnostics {
+  status: BridgeStatus;
+  port: number;
+  endpoint: string;
+  checkedAt: number | null;
+  reason?: string;
+}
+
+export interface BridgeHealthProbeResult {
+  ok: boolean;
+  checkedAt: number;
+  reason?: string;
+  accountsCount?: number;
+}
 
 const VALID_BROWSERS = new Set<string>([
   "chrome",
@@ -34,6 +53,8 @@ export interface AccountInjectPayload {
   accountEmail?: string;
   accountId?: string;
   syncedAt: number;
+  /** Explicitly reported by the extension; undefined means no auto-sync status evidence. */
+  autoSync?: boolean;
   bookmarks: ChromeExtBookmarkNode[];
 }
 
@@ -186,6 +207,8 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
   const bookmarks = Array.isArray(obj.bookmarks)
     ? (obj.bookmarks as ChromeExtBookmarkNode[])
     : [];
+  const autoSync =
+    typeof obj.autoSync === "boolean" ? obj.autoSync : undefined;
 
   return {
     schemaVersion: 1,
@@ -194,6 +217,7 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
     accountEmail,
     accountId,
     syncedAt,
+    ...(autoSync !== undefined ? { autoSync } : {}),
     bookmarks,
   };
 }
@@ -225,6 +249,9 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
     enabled: true,
     lastSyncedAt: payload.syncedAt,
     mtimeMs: payload.syncedAt,
+    ...(typeof payload.autoSync === "boolean"
+      ? { autoSync: payload.autoSync }
+      : {}),
   };
 
   return { source, bookmarks };
@@ -324,26 +351,37 @@ export async function saveImportedSource(
  */
 export async function loadImportedSources(
   dataDirOverride?: string | null,
-): Promise<{ sources: Source[]; rawBookmarks: RawBookmark[] }> {
+): Promise<{
+  sources: Source[];
+  rawBookmarks: RawBookmark[];
+  errors: SourceLoadError[];
+}> {
   const dir = resolveImportedDir(dataDirOverride);
-  if (!dir) return { sources: [], rawBookmarks: [] };
+  if (!dir) return { sources: [], rawBookmarks: [], errors: [] };
 
   let files: string[];
   try {
-    if (!(await fs.exists(dir))) return { sources: [], rawBookmarks: [] };
+    if (!(await fs.exists(dir))) return { sources: [], rawBookmarks: [], errors: [] };
     files = (await fs.readdir(dir))
       .filter((f) => f.endsWith(".json"))
       .sort();
-  } catch {
-    return { sources: [], rawBookmarks: [] };
+  } catch (err) {
+    const norm = normalizeSourceError(err, Date.now(), "E_IMPORTED_DIR");
+    return {
+      sources: [],
+      rawBookmarks: [],
+      errors: [{ path: dir, code: norm.code, message: norm.message }],
+    };
   }
 
   const sources: Source[] = [];
   const rawBookmarks: RawBookmark[] = [];
+  const errors: SourceLoadError[] = [];
 
   for (const file of files) {
+    const fullPath = join(dir, file);
     try {
-      const text = await fs.readFile(join(dir, file), "utf8");
+      const text = await fs.readFile(fullPath, "utf8");
       const parsed = JSON.parse(text) as Partial<PersistedImportedFile>;
       if (
         parsed &&
@@ -353,13 +391,29 @@ export async function loadImportedSources(
       ) {
         sources.push({ ...parsed.source, origin: "imported" });
         rawBookmarks.push(...parsed.bookmarks);
+      } else {
+        const sourceId =
+          parsed && parsed.source && typeof parsed.source.id === "string"
+            ? parsed.source.id
+            : undefined;
+        errors.push({
+          sourceId,
+          path: fullPath,
+          code: "E_IMPORTED_PARSE",
+          message: `Invalid imported source snapshot: ${file}`,
+        });
       }
-    } catch {
-      // Skip malformed imported snapshots
+    } catch (err) {
+      const norm = normalizeSourceError(err, Date.now(), "E_IMPORTED_PARSE");
+      errors.push({
+        path: fullPath,
+        code: norm.code,
+        message: norm.message,
+      });
     }
   }
 
-  return { sources, rawBookmarks };
+  return { sources, rawBookmarks, errors };
 }
 
 /**
@@ -415,30 +469,40 @@ export async function loadInjectedAccounts(
   sources: Source[];
   rawBookmarks: RawBookmark[];
   signature: string;
+  errors: SourceLoadError[];
 }> {
   const dir = resolveInjectedDir(dataDirOverride);
   if (!dir) {
-    return { sources: [], rawBookmarks: [], signature: "" };
+    return { sources: [], rawBookmarks: [], signature: "", errors: [] };
   }
 
   let files: string[];
   try {
     if (!(await fs.exists(dir))) {
-      return { sources: [], rawBookmarks: [], signature: "" };
+      return { sources: [], rawBookmarks: [], signature: "", errors: [] };
     }
     files = (await fs.readdir(dir))
       .filter((f) => f.endsWith(".json"))
       .sort();
-  } catch {
-    return { sources: [], rawBookmarks: [], signature: "" };
+  } catch (err) {
+    const norm = normalizeSourceError(err, Date.now(), "E_INJECTED_DIR");
+    return {
+      sources: [],
+      rawBookmarks: [],
+      signature: "",
+      errors: [{ path: dir, code: norm.code, message: norm.message }],
+    };
   }
 
   const sources: Source[] = [];
   const rawBookmarks: RawBookmark[] = [];
   const sigParts: string[] = [];
+  const errors: SourceLoadError[] = [];
 
   for (const file of files) {
     const fullPath = join(dir, file);
+    const key = file.endsWith(".json") ? file.slice(0, -".json".length) : file;
+    const expectedSourceId = `ext:${key}`;
     try {
       const stats = await fs.stat(fullPath);
       sigParts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
@@ -447,8 +511,14 @@ export async function loadInjectedAccounts(
       const built = buildInjectedSource(payload);
       sources.push(built.source);
       rawBookmarks.push(...built.bookmarks);
-    } catch {
-      // Skip corrupted files cleanly
+    } catch (err) {
+      const norm = normalizeSourceError(err, Date.now(), "E_INJECTED_PARSE");
+      errors.push({
+        sourceId: expectedSourceId,
+        path: fullPath,
+        code: norm.code,
+        message: norm.message,
+      });
     }
   }
 
@@ -456,6 +526,7 @@ export async function loadInjectedAccounts(
     sources,
     rawBookmarks,
     signature: sigParts.join("|"),
+    errors,
   };
 }
 
@@ -592,6 +663,8 @@ class Handler(BaseHTTPRequestHandler):
             "syncedAt": int(data.get("syncedAt") or time.time() * 1000),
             "bookmarks": data["bookmarks"],
         }
+        if isinstance(data.get("autoSync"), bool):
+            payload["autoSync"] = data["autoSync"]
         target = os.path.join(INJECTED_DIR, f"{key}.json")
         fd, tmp = tempfile.mkstemp(dir=INJECTED_DIR, prefix=".tmp_", suffix=".json")
         try:
@@ -633,60 +706,307 @@ print(json.dumps({"status": "listening", "port": PORT}), flush=True)
 srv.serve_forever()
 `.trim();
 
-let _bridgeChild: ChildProcess | null = null;
+/**
+ * Validates that a `/health` JSON response came from this app's local receiver bridge
+ * rather than an unrelated service occupying the same loopback port.
+ */
+export function isValidBridgeHealthPayload(
+  data: unknown,
+  expectedPort = BRIDGE_PORT,
+): data is { ok: true; app: string; port?: number; accountsCount?: number } {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const obj = data as Record<string, unknown>;
+  if (obj.ok !== true) return false;
+  if (obj.app !== BRIDGE_APP_ID) return false;
+  if (obj.port !== undefined && obj.port !== expectedPort) return false;
+  return true;
+}
+
+const BRIDGE_HEALTH_PROBE_SCRIPT = `
+import json, sys, urllib.error, urllib.request
+url = sys.argv[1]
+timeout = float(sys.argv[2])
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(url, timeout=timeout) as resp:
+        body = resp.read().decode("utf-8", errors="replace")
+        print(json.dumps({"ok": True, "status": resp.status, "body": body}), flush=True)
+except urllib.error.HTTPError as e:
+    print(json.dumps({"ok": False, "reason": f"http_{e.code}"}), flush=True)
+except Exception as e:
+    print(json.dumps({"ok": False, "reason": str(e)}), flush=True)
+`.trim();
+
+/**
+ * Performs a real loopback `/health` check (bypassing any HTTP/HTTPS proxy)
+ * and verifies the responder identifies as `zbin-chrom` on the expected port.
+ */
+export async function probeBridgeHealth(
+  port = BRIDGE_PORT,
+  timeoutMs = 1500,
+): Promise<BridgeHealthProbeResult> {
+  const checkedAt = Date.now();
+  const healthUrl = `http://${BRIDGE_HOST}:${port}/health`;
+  const timeoutSec = Math.max(0.2, timeoutMs / 1000).toFixed(2);
+
+  return await new Promise<BridgeHealthProbeResult>((resolve) => {
+    let settled = false;
+    let out = "";
+    let child: ChildProcess | null = null;
+    const finish = (result: BridgeHealthProbeResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child?.kill();
+      } catch {
+        // Ignore
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, checkedAt: Date.now(), reason: "health_timeout" });
+    }, timeoutMs + 500);
+
+    try {
+      child = process.spawn(
+        "python3",
+        ["-c", BRIDGE_HEALTH_PROBE_SCRIPT, healthUrl, timeoutSec],
+        { lines: true },
+      );
+      child.on("stdout", (line) => {
+        out += line;
+      });
+      child.on("exit", () => {
+        const ts = Date.now();
+        const trimmed = out.trim();
+        if (!trimmed) {
+          finish({ ok: false, checkedAt: ts, reason: "no_response" });
+          return;
+        }
+        try {
+          const envelope = JSON.parse(trimmed) as {
+            ok?: boolean;
+            status?: number;
+            body?: string;
+            reason?: string;
+          };
+          if (!envelope.ok || envelope.status !== 200 || typeof envelope.body !== "string") {
+            finish({
+              ok: false,
+              checkedAt: ts,
+              reason: envelope.reason ?? `http_${envelope.status ?? "error"}`,
+            });
+            return;
+          }
+          const payload: unknown = JSON.parse(envelope.body);
+          if (!isValidBridgeHealthPayload(payload, port)) {
+            finish({ ok: false, checkedAt: ts, reason: "unexpected_service" });
+            return;
+          }
+          finish({
+            ok: true,
+            checkedAt: ts,
+            accountsCount:
+              typeof payload.accountsCount === "number" ? payload.accountsCount : undefined,
+          });
+        } catch {
+          finish({ ok: false, checkedAt: ts, reason: "invalid_health_payload" });
+        }
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        checkedAt,
+        reason: err instanceof Error ? err.message : "probe_spawn_failed",
+      });
+    }
+  });
+}
+
+export interface BridgeSpawnLike {
+  on(event: "stdout" | "stderr", listener: (line: string) => void): unknown;
+  on(event: "exit", listener: (result: { code: number | null; signal?: string | null }) => void): unknown;
+  kill(): void;
+}
+
+export interface StartLocalBridgeDeps {
+  port?: number;
+  startupTimeoutMs?: number;
+  mkdir?: (path: string) => Promise<unknown>;
+  spawn?: (
+    command: string,
+    args: string[],
+    options: { cwd: string; lines: true },
+  ) => BridgeSpawnLike;
+  probeHealth?: (port: number) => Promise<BridgeHealthProbeResult>;
+}
+
+let _bridgeChild: BridgeSpawnLike | null = null;
+let _bridgeRunId = 0;
+let _bridgeStartupTimer: ReturnType<typeof setTimeout> | undefined;
+let _bridgeStopping = false;
+let _bridgeDiagnostics: BridgeDiagnostics = {
+  status: "stopped",
+  port: BRIDGE_PORT,
+  endpoint: BRIDGE_URL,
+  checkedAt: null,
+};
+
+export function getBridgeDiagnostics(): BridgeDiagnostics {
+  return { ..._bridgeDiagnostics };
+}
+
+function clearBridgeStartupTimer(): void {
+  if (_bridgeStartupTimer !== undefined) {
+    clearTimeout(_bridgeStartupTimer);
+    _bridgeStartupTimer = undefined;
+  }
+}
 
 /**
  * Starts the loopback-only local HTTP sync bridge so the companion Chrome extension
  * can push signed-in Google account bookmarks with one click (zero macOS TCC required).
+ *
+ * Reports `"ready"` ONLY after a real `/health` check verifies this app's receiver is responding.
+ * If the port is occupied by an unrelated process or health verification fails, reports `"unavailable"`.
  */
 export async function startLocalBridge(
-  onStatusChange?: (status: "running" | "stopped") => void,
+  onStatusChange?: (status: BridgeStatus, diagnostics: BridgeDiagnostics) => void,
   dataDirOverride?: string | null,
+  deps: StartLocalBridgeDeps = {},
 ): Promise<boolean> {
+  const port = deps.port ?? BRIDGE_PORT;
+  const endpoint = `http://${BRIDGE_HOST}:${port}`;
+  const startupTimeoutMs = deps.startupTimeoutMs ?? 5000;
+  const probe = deps.probeHealth ?? ((p: number) => probeBridgeHealth(p));
+  const mkdir = deps.mkdir ?? ((p: string) => fs.mkdir(p, { recursive: true }));
+  const spawnFn: (
+    command: string,
+    args: string[],
+    options: { cwd: string; lines: true },
+  ) => BridgeSpawnLike =
+    deps.spawn ??
+    ((cmd: string, args: string[], options: { cwd: string; lines: true }) =>
+      process.spawn(cmd, args, options) as unknown as BridgeSpawnLike);
+
+  const emit = (status: BridgeStatus, checkedAt: number | null, reason?: string) => {
+    const diag: BridgeDiagnostics = {
+      status,
+      port,
+      endpoint,
+      checkedAt,
+      ...(reason ? { reason } : {}),
+    };
+    _bridgeDiagnostics = diag;
+    onStatusChange?.(status, diag);
+  };
+
   if (_bridgeChild) {
-    onStatusChange?.("running");
-    return true;
+    const activeRun = _bridgeRunId;
+    const res = await probe(port);
+    if (activeRun !== _bridgeRunId) return false;
+    if (res.ok) {
+      emit("ready", res.checkedAt);
+      return true;
+    }
+    emit("unavailable", res.checkedAt, res.reason ?? "health_check_failed");
+    return false;
   }
 
   const injectedDir = resolveInjectedDir(dataDirOverride);
-  if (!injectedDir) return false;
+  if (!injectedDir) {
+    emit("unavailable", Date.now(), "missing_data_dir");
+    return false;
+  }
+
+  const runId = ++_bridgeRunId;
+  _bridgeStopping = false;
+  clearBridgeStartupTimer();
+  emit("starting", null);
+
+  let verifiedReady = false;
+  let portInUse = false;
+  let verifying = false;
+
+  const verifyHealth = async (fallbackReason: string): Promise<boolean> => {
+    if (verifying || runId !== _bridgeRunId) return verifiedReady;
+    verifying = true;
+    const res = await probe(port);
+    verifying = false;
+    if (runId !== _bridgeRunId) return false;
+    clearBridgeStartupTimer();
+    if (res.ok) {
+      verifiedReady = true;
+      emit("ready", res.checkedAt);
+      return true;
+    }
+    verifiedReady = false;
+    emit("unavailable", res.checkedAt, fallbackReason === "port_occupied"
+      ? (res.reason === "unexpected_service" ? "port_occupied" : (res.reason ?? "port_occupied"))
+      : (res.reason ?? fallbackReason));
+    return false;
+  };
 
   try {
-    await fs.mkdir(injectedDir, { recursive: true });
-    const child = process.spawn(
+    await mkdir(injectedDir);
+    if (runId !== _bridgeRunId) return false;
+
+    const child = spawnFn(
       "python3",
-      ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(BRIDGE_PORT)],
+      ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(port)],
       { cwd: injectedDir, lines: true },
     );
     _bridgeChild = child;
-    let portInUse = false;
+
+    _bridgeStartupTimer = setTimeout(() => {
+      if (runId !== _bridgeRunId || verifiedReady || verifying) return;
+      emit("unavailable", Date.now(), "startup_timeout");
+    }, startupTimeoutMs);
 
     child.on("stdout", (line) => {
+      if (runId !== _bridgeRunId) return;
       if (line.includes('"port_in_use"')) {
         portInUse = true;
-        onStatusChange?.("running");
+        void verifyHealth("port_occupied");
       } else if (line.includes('"listening"')) {
-        onStatusChange?.("running");
+        void verifyHealth("health_check_failed");
       }
     });
+
     child.on("exit", () => {
+      clearBridgeStartupTimer();
       if (_bridgeChild === child) {
         _bridgeChild = null;
       }
-      if (!portInUse) {
-        onStatusChange?.("stopped");
+      if (runId !== _bridgeRunId) return;
+      if (_bridgeStopping) {
+        emit("stopped", Date.now());
+        return;
       }
+      if (portInUse) {
+        // Keep verification outcome (ready if zbin-chrom responded, unavailable if occupied by another app)
+        if (!verifiedReady && !verifying) {
+          void verifyHealth("port_occupied");
+        }
+        return;
+      }
+      emit("stopped", Date.now(), verifiedReady ? undefined : "exited_before_ready");
     });
 
-    onStatusChange?.("running");
     return true;
-  } catch {
-    onStatusChange?.("stopped");
+  } catch (err) {
+    clearBridgeStartupTimer();
+    emit("unavailable", Date.now(), err instanceof Error ? err.message : "spawn_failed");
     return false;
   }
 }
 
 export function stopLocalBridge(): void {
+  _bridgeRunId += 1;
+  _bridgeStopping = true;
+  clearBridgeStartupTimer();
   if (_bridgeChild) {
     try {
       _bridgeChild.kill();
@@ -695,4 +1015,10 @@ export function stopLocalBridge(): void {
     }
     _bridgeChild = null;
   }
+  _bridgeDiagnostics = {
+    status: "stopped",
+    port: BRIDGE_PORT,
+    endpoint: BRIDGE_URL,
+    checkedAt: Date.now(),
+  };
 }

@@ -1,4 +1,5 @@
 const BRIDGE_BASE = "http://127.0.0.1:49271";
+const BRIDGE_APP_ID = "zbin-chrom";
 const ALARM_NAME = "zbin-chrom-periodic-sync";
 
 function detectBrowserKind() {
@@ -68,16 +69,33 @@ async function getStoredPrefs() {
     "autoSync",
     "lastSyncAt",
     "lastCount",
+    "lastError",
+    "lastErrorAt",
   ]);
   return {
     customLabel: typeof data.customLabel === "string" ? data.customLabel : "",
     autoSync: data.autoSync !== false,
     lastSyncAt: typeof data.lastSyncAt === "number" ? data.lastSyncAt : 0,
     lastCount: typeof data.lastCount === "number" ? data.lastCount : 0,
+    lastError: typeof data.lastError === "string" ? data.lastError : "",
+    lastErrorAt: typeof data.lastErrorAt === "number" ? data.lastErrorAt : 0,
   };
 }
 
-async function syncCurrentAccount(overrideLabel) {
+async function recordSyncError(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  try {
+    await chrome.storage.local.set({
+      lastError: message,
+      lastErrorAt: Date.now(),
+    });
+  } catch {
+    // Ignore storage quota errors
+  }
+  return message;
+}
+
+async function syncCurrentAccount(overrideLabel, trigger) {
   const [account, tree, prefs] = await Promise.all([
     getProfileAccountInfo(),
     getBookmarkTree(),
@@ -97,26 +115,43 @@ async function syncCurrentAccount(overrideLabel) {
     accountEmail: account.email || undefined,
     accountId: account.id || undefined,
     syncedAt: Date.now(),
+    autoSync: Boolean(prefs.autoSync),
+    trigger: trigger || "manual",
     bookmarks: tree,
   };
 
-  const resp = await fetch(`${BRIDGE_BASE}/api/inject`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
+  let resp;
+  try {
+    resp = await fetch(`${BRIDGE_BASE}/api/inject`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    await recordSyncError(err);
+    throw err;
+  }
 
   if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+    const err = new Error(`HTTP ${resp.status}`);
+    await recordSyncError(err);
+    throw err;
   }
 
   const result = await resp.json();
+  if (!result || result.ok !== true) {
+    const err = new Error((result && result.error) || "Invalid receiver response");
+    await recordSyncError(err);
+    throw err;
+  }
   const bookmarkCount = result.bookmarkCount ?? countTreeBookmarks(tree);
 
   await chrome.storage.local.set({
     customLabel: label,
     lastSyncAt: payload.syncedAt,
     lastCount: bookmarkCount,
+    lastError: "",
+    lastErrorAt: 0,
   });
 
   try {
@@ -147,9 +182,9 @@ function scheduleAutoSync() {
     const prefs = await getStoredPrefs();
     if (!prefs.autoSync || !prefs.lastSyncAt) return;
     try {
-      await syncCurrentAccount();
+      await syncCurrentAccount(undefined, "auto");
     } catch {
-      // Desktop app may be closed; retry on next event or alarm
+      // Failure recorded in chrome.storage.local (lastError / lastErrorAt)
     }
   }, 2500);
 }
@@ -168,9 +203,9 @@ chrome.runtime.onStartup.addListener(async () => {
   const prefs = await getStoredPrefs();
   if (!prefs.autoSync || !prefs.lastSyncAt) return;
   try {
-    await syncCurrentAccount();
+    await syncCurrentAccount(undefined, "auto");
   } catch {
-    // Ignore if desktop app is not open yet
+    // Failure recorded in chrome.storage.local (lastError / lastErrorAt)
   }
 });
 
@@ -179,9 +214,9 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   const prefs = await getStoredPrefs();
   if (!prefs.autoSync || !prefs.lastSyncAt) return;
   try {
-    await syncCurrentAccount();
+    await syncCurrentAccount(undefined, "auto");
   } catch {
-    // Ignore when desktop app is not running
+    // Failure recorded in chrome.storage.local (lastError / lastErrorAt)
   }
 });
 
@@ -198,7 +233,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       let bridge = null;
       try {
         const resp = await fetch(`${BRIDGE_BASE}/health`);
-        if (resp.ok) bridge = await resp.json();
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.ok === true && data.app === BRIDGE_APP_ID) {
+            bridge = data;
+          }
+        }
       } catch {
         bridge = null;
       }
@@ -215,7 +255,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "SYNC_NOW") {
-    syncCurrentAccount(msg.customLabel)
+    syncCurrentAccount(msg.customLabel, "manual")
       .then((res) => sendResponse(res))
       .catch((err) =>
         sendResponse({

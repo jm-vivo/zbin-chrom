@@ -1,7 +1,7 @@
 import { Text, View } from "nsh";
 import { t } from "nsh/i18n";
 import {
-  bridgePort, bridgeStatus, discoveryErrors, openSystemPrivacySettings,
+  bridgeStatus, discoveryErrors, openSystemPrivacySettings,
   pickAndImportFiles, prepareExtensionInstall, setActivePage,
 } from "../store";
 import { Button } from "../ui/Button";
@@ -52,7 +52,13 @@ export function ExtensionGuide() {
       <Button testID="prepare-extension-btn" variant="primary" size="sm"
         label={t("permission.folder")} onPress={() => void prepareExtensionInstall()} />
       <Text class="text-center text-xs text-muted-foreground">
-        {bridgeStatus() === "running" ? t("permission.ready", { port: bridgePort() }) : t("permission.waiting")}
+        {bridgeStatus() === "ready"
+          ? t("permission.ready")
+          : bridgeStatus() === "starting"
+            ? t("permission.starting")
+            : bridgeStatus() === "unavailable"
+              ? t("permission.unavailable")
+              : t("permission.waiting")}
       </Text>
     </View>
   );

@@ -101,7 +101,7 @@ function refreshStatus(silent) {
       autoSyncCheck.checked = res.prefs.autoSync !== false;
     }
 
-    if (res.bridge && res.bridge.ok) {
+    if (res.bridge && res.bridge.ok === true && res.bridge.app === "zbin-chrom") {
       const wasDisconnected = !isConnected;
       isConnected = true;
       connDot.classList.add("on");
@@ -110,10 +110,18 @@ function refreshStatus(silent) {
       renderAccounts(res.bridge.accounts || []);
       if (wasDisconnected && silent) {
         clearMsg();
+      } else if (!silent && res.prefs && res.prefs.lastError) {
+        const when = res.prefs.lastErrorAt
+          ? `（${formatSyncTime(res.prefs.lastErrorAt)}）`
+          : "";
+        showMsg(
+          "err",
+          `上次同步失败${when}：${res.prefs.lastError}`,
+        );
       } else if (!silent && res.prefs && res.prefs.lastSyncAt) {
         showMsg(
           "ok",
-          `已同步过本账号（上次同步：${formatSyncTime(res.prefs.lastSyncAt)}），可随时再次点击一键更新。`,
+          `上次收到：${formatSyncTime(res.prefs.lastSyncAt)}，可随时再次点击一键更新。`,
         );
       }
     } else {
