@@ -48,7 +48,10 @@ export interface AccountInjectPayload {
   accountEmail?: string;
   accountId?: string;
   migratedFrom?: string[];
+  /** Timestamp (ms) when the browser extension sent this snapshot. */
   syncedAt: number;
+  /** Timestamp (ms) when the desktop local bridge received & stored this batch. */
+  receivedAt?: number;
   bookmarks: ChromeExtBookmarkNode[];
 }
 
@@ -355,7 +358,10 @@ function sanitizeStringList(raw: unknown): string[] | undefined {
  * Parses and validates an AccountInjectPayload JSON string from the companion extension.
  * Accepts both v1 legacy payloads (no profileId) and v2 persistent-profile payloads.
  */
-export function parseInjectedPayload(text: string): AccountInjectPayload {
+export function parseInjectedPayload(
+  text: string,
+  fallbackSyncedAt?: number,
+): AccountInjectPayload {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -391,9 +397,17 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
         ? (accountEmail.split("@")[0] ?? accountEmail)
         : "浏览器账号";
   const syncedAt =
-    typeof obj.syncedAt === "number" && Number.isFinite(obj.syncedAt)
+    typeof obj.syncedAt === "number" &&
+    Number.isFinite(obj.syncedAt) &&
+    obj.syncedAt > 0
       ? obj.syncedAt
-      : Date.now();
+      : fallbackSyncedAt ?? Date.now();
+  const receivedAt =
+    typeof obj.receivedAt === "number" &&
+    Number.isFinite(obj.receivedAt) &&
+    obj.receivedAt > 0
+      ? obj.receivedAt
+      : syncedAt;
   const bookmarks = Array.isArray(obj.bookmarks)
     ? (obj.bookmarks as ChromeExtBookmarkNode[])
     : [];
@@ -410,6 +424,7 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
     accountId,
     migratedFrom,
     syncedAt,
+    receivedAt,
     bookmarks,
   };
 }
@@ -439,6 +454,7 @@ export function buildInjectedSource(
       : identity.key;
   const sourceId = `ext:${key}`;
   const bookmarks = flattenExtensionTree(payload.bookmarks, sourceId);
+  const receivedAt = payload.receivedAt ?? payload.syncedAt;
 
   const source: Source = {
     id: sourceId,
@@ -456,8 +472,10 @@ export function buildInjectedSource(
     origin: "extension",
     bookmarksPath: `sync://${payload.browser}/${identity.profileId ?? payload.accountEmail ?? key}`,
     enabled: true,
-    lastSyncedAt: payload.syncedAt,
-    mtimeMs: payload.syncedAt,
+    syncedAt: payload.syncedAt,
+    receivedAt,
+    lastSyncedAt: receivedAt,
+    mtimeMs: receivedAt,
   };
 
   return { source, bookmarks };
@@ -999,10 +1017,10 @@ export async function readInjectedSignature(
     for (const file of files) {
       const stats = await fsImpl.stat(join(dir, file));
       if (typeof stats.isFile === "function" && !stats.isFile()) continue;
-      parts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+      parts.push(`${file}:${stats.mtimeMs}:${stats.size}`);
       if (file.startsWith("x_") && await fsImpl.exists(join(dir, file + ".delta"))) {
         const delta = await fsImpl.stat(join(dir, file + ".delta"));
-        parts.push(`${file}.delta:${Math.floor(delta.mtimeMs)}:${delta.size}`);
+        parts.push(`${file}.delta:${delta.mtimeMs}:${delta.size}`);
       }
     }
     const statePath = resolveMigrationStatePath(dir);
@@ -1111,10 +1129,12 @@ export interface ImportedFsLike {
   readdir(path: string): Promise<string[]>;
   exists(path: string): Promise<boolean>;
   unlink(path: string): Promise<void>;
+  stat?(path: string): Promise<{ mtimeMs: number }>;
 }
 
 const DEFAULT_IMPORTED_FS: ImportedFsLike = {
   mkdir: (p, opts) => fs.mkdir(p, opts),
+  stat: (p) => fs.stat(p),
   writeFile: (p, data) => fs.writeFile(p, data),
   readFile: (p, encoding) => fs.readFile(p, encoding),
   readdir: (p) => fs.readdir(p),
@@ -1155,6 +1175,7 @@ function importStorage(
 
 interface PersistedImportedFile {
   schemaVersion: 1;
+  importedAt?: number;
   source: Source;
   bookmarks: RawBookmark[];
 }
@@ -1204,9 +1225,16 @@ export async function saveImportedSource(
   await fsImpl.mkdir(dir, { recursive: true });
   const key = importedStorageKey(source.id);
   const filePath = join(dir, `${key}.json`);
+  const importedAt = source.importedAt ?? source.lastSyncedAt ?? Date.now();
   const payload: PersistedImportedFile = {
     schemaVersion: 1,
-    source: { ...source, origin: "imported" },
+    importedAt,
+    source: {
+      ...source,
+      origin: "imported",
+      importedAt,
+      lastSyncedAt: importedAt,
+    },
     bookmarks,
   };
   await fsImpl.writeFile(filePath, JSON.stringify(payload));
@@ -1255,8 +1283,10 @@ export async function loadImportedSources(
   >();
 
   for (const file of files) {
+    const fullPath = join(dir, file);
     try {
-      const text = await fsImpl.readFile(join(dir, file), "utf8");
+      const stats = typeof fsImpl.stat === "function" ? await fsImpl.stat(fullPath) : null;
+      const text = await fsImpl.readFile(fullPath, "utf8");
       const parsed = JSON.parse(text) as Partial<PersistedImportedFile>;
       if (
         parsed &&
@@ -1264,7 +1294,28 @@ export async function loadImportedSources(
         typeof parsed.source.id === "string" &&
         Array.isArray(parsed.bookmarks)
       ) {
-        const nextSource: Source = { ...parsed.source, origin: "imported" };
+        const importedAt =
+          typeof parsed.importedAt === "number" &&
+          Number.isFinite(parsed.importedAt) &&
+          parsed.importedAt > 0
+            ? parsed.importedAt
+            : typeof parsed.source.importedAt === "number" &&
+                Number.isFinite(parsed.source.importedAt) &&
+                parsed.source.importedAt > 0
+              ? parsed.source.importedAt
+              : typeof parsed.source.lastSyncedAt === "number" &&
+                  Number.isFinite(parsed.source.lastSyncedAt) &&
+                  parsed.source.lastSyncedAt > 0
+                ? parsed.source.lastSyncedAt
+                : stats
+                  ? Math.floor(stats.mtimeMs)
+                  : Date.now();
+        const nextSource: Source = {
+          ...parsed.source,
+          origin: "imported",
+          importedAt,
+          lastSyncedAt: importedAt,
+        };
         const existing = byId.get(nextSource.id);
         if (
           !existing ||
@@ -2461,6 +2512,7 @@ def list_accounts_and_migrations(include_x=False):
                     "accountEmail": d.get("accountEmail") or "",
                     "migratedFrom": d.get("migratedFrom") if isinstance(d.get("migratedFrom"), list) else [],
                     "syncedAt": int(d.get("syncedAt") or 0),
+                    "receivedAt": int(d.get("receivedAt") or d.get("syncedAt") or 0),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
                 snapshots[storage_key] = dict(items[-1], bookmarks=d["bookmarks"])
@@ -2501,7 +2553,9 @@ def ingest_payload(data):
     email = str(data.get("accountEmail") or "").strip()
     acc_id = str(data.get("accountId") or "").strip()
     profile = str(data.get("profileName") or "").strip() or (email.split("@")[0] if email else "默认账号")
-    synced_at = int(data.get("syncedAt") or time.time() * 1000)
+    now_ms = int(time.time() * 1000)
+    synced_at = int(data.get("syncedAt") or now_ms)
+    received_at = now_ms
     bookmarks = data["bookmarks"]
     ident = resolve_identity(browser, profile_id, acc_id, email, profile)
     target_key = ident["key"]
@@ -2522,6 +2576,7 @@ def ingest_payload(data):
             "accountEmail": email or None,
             "accountId": acc_id or None,
             "syncedAt": synced_at,
+            "receivedAt": received_at,
             "bookmarks": bookmarks,
         }
         if profile_id:
@@ -2864,6 +2919,8 @@ class Handler(BaseHTTPRequestHandler):
             "accountsCount": len(accs),
             "pendingMigrationsCount": len(pending),
             "migration": migration,
+            "syncedAt": payload.get("syncedAt"),
+            "receivedAt": payload.get("receivedAt") or payload.get("syncedAt"),
         })
 
 class ReusableServer(ThreadingHTTPServer):

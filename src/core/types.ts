@@ -38,6 +38,15 @@ export interface Source {
   origin?: SourceOrigin;
   bookmarksPath: string;
   enabled: boolean;
+  /** Extension source: timestamp (ms) when the browser extension sent this snapshot. Never advanced by desktop refresh. */
+  syncedAt?: number;
+  /** Extension source: timestamp (ms) when the desktop bridge received this batch (defaults to syncedAt). */
+  receivedAt?: number;
+  /** File-imported source: timestamp (ms) when the user explicitly imported this file. Never advanced by refresh. */
+  importedAt?: number;
+  /** Local direct-read source: timestamp (ms) when the desktop last read the local Bookmarks file from disk. */
+  lastReadAt?: number;
+  /** Compatibility alias for the source's own effective timestamp (receivedAt/syncedAt, importedAt, or lastReadAt). */
   lastSyncedAt?: number;
   mtimeMs?: number;
   /** Full-content SHA-256 hex digest for manually imported bookmark files. */

@@ -79,4 +79,21 @@ describe("extension-bundle", () => {
       "/health?client=extension&browser=",
     );
   });
+
+  test("uses unified Issue #28 terminology and one-way read-only local scope", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const manifest = JSON.parse(new TextDecoder().decode(files["manifest.json"]));
+    expect(manifest.action.default_title).toContain("同步当前账号书签");
+    const combined = Object.entries(files)
+      .filter(([name]) => !name.endsWith(".png"))
+      .map(([, buf]) => new TextDecoder().decode(buf))
+      .join("\n");
+    expect(combined).toContain("同步当前账号书签");
+    expect(combined).toContain("刷新书签库");
+    expect(combined).toContain("单向");
+    expect(combined).toContain("只读");
+    expect(combined).toContain("127.0.0.1:49271");
+    expect(combined).not.toContain("一键注入");
+    expect(combined).not.toContain("联网实时同步");
+  });
 });

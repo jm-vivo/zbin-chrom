@@ -37,7 +37,7 @@ import { SourceDot } from "../ui/SourceDot";
 import { TagPill } from "../ui/TagPill";
 import { compactUrl, formatRelativeTime } from "./format";
 import { ExtensionGuide } from "./PermissionNotice";
-import { syncLabel } from "./StatusBar";
+import { refreshLabel } from "./StatusBar";
 import { XPostDetail } from "./XBookmarks";
 
 function capabilityBadgeLabel(cap: ReturnType<typeof launchCapability>): string {
@@ -182,7 +182,7 @@ export function Inspector() {
         return t("status.synced", { time: formatRelativeTime(source.lastSyncedAt) });
       }
     }
-    return syncLabel();
+    return refreshLabel();
   };
   let content: ScrollRef | undefined;
   effect(() => {

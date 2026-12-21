@@ -2,20 +2,22 @@ import { Text, View } from "nsh";
 import { titleBar } from "nsh/desktop";
 import { t } from "nsh/i18n";
 import {
-  activePage, bridgeStatus, firstSyncNotice, lastSyncedAt, openAddSourceFlow,
+  activePage, bridgeStatus, firstSyncNotice, lastRefreshedAt, openAddSourceFlow,
   openExportDialog, quickShortcutBoundDisplay,
-  quickShortcutError, quickShortcutStatus, results,
-  setActivePage, setQuickOpen, syncAll, syncStatus,
+  quickShortcutError, quickShortcutStatus, refreshLibrary, refreshStatus, results,
+  setActivePage, setQuickOpen,
 } from "../store";
 import { Hint } from "../ui/Hint";
 import { Button } from "../ui/Button";
 import { formatRelativeTime } from "./format";
 
-export function syncLabel() {
-  if (syncStatus() === "syncing") return t("actions.syncing");
-  const ts = lastSyncedAt();
+export function refreshLabel() {
+  if (refreshStatus() === "refreshing") return t("actions.syncing");
+  const ts = lastRefreshedAt();
   return ts ? t("status.synced", { time: formatRelativeTime(ts) }) : t("status.neverSynced");
 }
+
+export const syncLabel = refreshLabel;
 
 export function StatusBar() {
   const library = () => activePage() === "library";
@@ -33,7 +35,7 @@ export function StatusBar() {
     >
       <View desktop={{ windowDrag: true }} class="h-full min-w-0 flex-1 flex-row items-center gap-2">
         <Text class="line-clamp-1 text-xs text-muted-foreground">
-          {library() ? t("status.total", { count: results().length }) : syncLabel()}
+          {library() ? t("status.total", { count: results().length }) : refreshLabel()}
         </Text>
       </View>
       <If when={showConnectBtn()}>
@@ -77,8 +79,8 @@ export function StatusBar() {
       <Button testID="statusbar-export-html-btn" size="sm" variant="ghost" label={t("actions.exportHtml")} onPress={() => openExportDialog()} />
       <If when={!sourcesPage()}>
         <Button testID="statusbar-sync-btn" size="sm" variant="ghost"
-          label={syncStatus() === "syncing" ? t("actions.syncing") : t("status.sync")}
-          disabled={syncStatus() === "syncing"} onPress={() => void syncAll()} />
+          label={refreshStatus() === "refreshing" ? t("actions.syncing") : t("status.sync")}
+          disabled={refreshStatus() === "refreshing"} onPress={() => void refreshLibrary({ reason: "manual" })} />
       </If>
     </View>
   );

@@ -27,7 +27,7 @@ import {
   setQuickOpen,
   showMainWindow,
   shutdownBridge,
-  syncAll,
+  refreshLibrary,
   syncIntervalSec,
   teardownQuickShortcut,
   toggleQuickOpen,
@@ -40,7 +40,7 @@ function AppRoot() {
     untracked(() => {
       void ensureBridgeStarted();
       void refreshInstalledExtension().catch((err) => console.warn("Extension update failed", err));
-      void syncAll();
+      void refreshLibrary({ reason: "startup" });
     });
 
     // macOS Dock / Finder reopen & Windows/Linux second-instance relaunch:
@@ -137,7 +137,7 @@ function AppRoot() {
         {
           label: t("actions.syncNow"),
           onSelect: () => {
-            void syncAll();
+            void refreshLibrary({ reason: "manual" });
           },
         },
         { type: "separator" },

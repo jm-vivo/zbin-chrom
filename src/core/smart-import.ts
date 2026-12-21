@@ -123,6 +123,7 @@ export function detectAndImportFile(
           origin: "imported",
           bookmarksPath,
           enabled: true,
+          importedAt: now,
           lastSyncedAt: now,
           contentHash,
           importFileName: baseFileName,
@@ -147,6 +148,7 @@ export function detectAndImportFile(
         const built = buildInjectedSource(payload);
         const source: Source = {
           ...built.source,
+          importedAt: now,
           contentHash,
           importFileName: baseFileName,
           importFilePath: resolvedPath,
@@ -201,6 +203,7 @@ export function detectAndImportFile(
       origin: "imported",
       bookmarksPath,
       enabled: true,
+      importedAt: now,
       lastSyncedAt: now,
       contentHash,
       importFileName: baseFileName,
