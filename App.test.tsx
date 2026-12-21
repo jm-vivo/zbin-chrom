@@ -980,6 +980,82 @@ describe("方案 16 · 书签库", () => {
     await app.press("id:confirm-ai-cancel-btn");
     await app.waitUntil(() => !app.shows("id:ai-confirm-panel"), { timeout: 5000 });
   });
+
+  test("Issue #36: previews dedupe rule changes, supports cancel, apply, and rollback preserving stars and notes", async () => {
+    const app = await openLibrary(1200, 760, "zh-CN");
+    await app.press("id:nav-starred");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("Native Shell")), {
+      timeout: 5000,
+    });
+
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-sync");
+    await app.waitUntil(() => app.shows("id:dedupe-switch-fragment"), {
+      timeout: 5000,
+    });
+
+    // Turn off stripFragment+stripTrailingSlash -> preview shows split & conflict count
+    await app.press("id:dedupe-switch-fragment");
+    await app.waitUntil(() => app.shows("id:dedupe-preview-panel"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:dedupe-stat-splits")).toBe(true);
+    expect(app.shows("id:dedupe-stat-conflicts")).toBe(true);
+    expect(app.texts().some((t) => t.includes("去重规则变更预览"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("一对多拆分"))).toBe(true);
+
+    // Cancel leaves state untouched and hides preview panel
+    await app.press("id:dedupe-cancel-btn");
+    await app.waitUntil(() => !app.shows("id:dedupe-preview-panel"), {
+      timeout: 5000,
+    });
+    expect(app.shows("id:dedupe-rollback-banner")).toBe(false);
+
+    // Toggle off again and apply -> rollback snapshot banner appears
+    await app.press("id:dedupe-switch-fragment");
+    await app.waitUntil(() => app.shows("id:dedupe-apply-btn"), { timeout: 5000 });
+    await app.press("id:dedupe-apply-btn");
+    await app.waitUntil(() => app.shows("id:dedupe-rollback-banner"), {
+      timeout: 5000,
+    });
+
+    // Starred bookmarks and notes remain preserved after rule change
+    await app.press("id:nav-all");
+    await app.press("id:nav-starred");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+    await app.press("GitHub · longbridge/nsh");
+    await app.waitUntil(
+      () =>
+        app.value("id:inspector-note") ===
+        "Native Shell 源码仓库与 release 页面",
+      { timeout: 5000 },
+    );
+
+    // Roll back rule change -> restores prior rule and keeps original star & note
+    await app.press("id:nav-settings-page");
+    await app.press("id:settings-tab-sync");
+    await app.waitUntil(() => app.shows("id:dedupe-rollback-btn"), {
+      timeout: 5000,
+    });
+    await app.press("id:dedupe-rollback-btn");
+    await app.waitUntil(() => !app.shows("id:dedupe-rollback-banner"), {
+      timeout: 5000,
+    });
+
+    await app.press("id:nav-all");
+    await app.press("id:nav-starred");
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("GitHub · longbridge/nsh")),
+      { timeout: 5000 },
+    );
+    await app.press("GitHub · longbridge/nsh");
+    expect(app.value("id:inspector-note")).toBe(
+      "Native Shell 源码仓库与 release 页面",
+    );
+  });
 });
 
 describe("Issue #19 (F02) · 按来源与原始记录打开及复制原始网址", () => {
