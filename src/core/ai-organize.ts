@@ -1,6 +1,7 @@
 import { t } from "nsh/i18n";
 import { fnv1aHex } from "./hash";
 import { cleanBookmarkTitle } from "./organizer";
+import { matchesPinyinQuery } from "./pinyin";
 import type { LibraryItem, UserData, UserItemMeta } from "./types";
 
 /** `"auto"` or any configured `AiProviderInstance.id` (or legacy `"openai"` / `"google"`). */
@@ -12,6 +13,8 @@ export type ResolvedAiProvider =
   | "google"
   | "openai-compatible";
 export type AiOrganizeScope = "all" | "inbox" | "filtered";
+export type AiChangeType = "title" | "tags" | "summary" | "dead";
+export type ReviewSelectionFilter = "all" | "selected" | "excluded";
 
 export interface AiProviderProbe {
   provider: ResolvedAiProvider;
@@ -48,16 +51,29 @@ export interface AiOrganizeDiffItem {
   url: string;
   canonicalUrl: string;
   host: string;
+  sourceIds: string[];
   beforeTitle: string;
   afterTitle: string;
   category: string;
   beforeTags: string[];
   afterTags: string[];
   addedTags: string[];
+  removedTags: string[];
+  beforeNote?: string;
+  afterNote?: string;
   summary: string;
+  changeTypes: AiChangeType[];
   siteStatus: number | null;
   siteDead: boolean;
   siteFetched: boolean;
+}
+
+export interface AiPlanFilter {
+  query?: string;
+  sourceId?: string | null;
+  changeType?: AiChangeType | "all";
+  selectionState?: ReviewSelectionFilter;
+  excludedIds?: ReadonlySet<string>;
 }
 
 export interface AiOrganizePlan {
@@ -486,17 +502,25 @@ export function buildAiOrganizePlan(params: {
     }
 
     const beforeLow = new Set(beforeTags.map((t) => t.toLowerCase()));
+    const afterLow = new Set(afterTags.map((t) => t.toLowerCase()));
     const addedTags = afterTags.filter((t) => !beforeLow.has(t.toLowerCase()));
+    const removedTags = beforeTags.filter((t) => !afterLow.has(t.toLowerCase()));
     const localClean = cleanBookmarkTitle(
       item.title,
       item.host,
       item.canonicalUrl,
     )?.cleaned;
     const afterTitle = sug.cleanTitle || localClean || item.title;
-    const nextNote = mergeNoteWithSummary(
-      existingMeta?.note ?? item.note,
-      sug.summary,
-    );
+    const beforeNote = existingMeta?.note ?? item.note;
+    const nextNote = mergeNoteWithSummary(beforeNote, sug.summary);
+    const sourceIds = Array.from(new Set(item.occurrences.map((o) => o.sourceId)));
+    const changeTypes: AiChangeType[] = [];
+    if (afterTitle !== item.title) changeTypes.push("title");
+    if (addedTags.length > 0 || removedTags.length > 0) changeTypes.push("tags");
+    if (sug.summary.trim().length > 0 && nextNote !== beforeNote) {
+      changeTypes.push("summary");
+    }
+    if (siteDead) changeTypes.push("dead");
 
     if (existingMeta) {
       previousUserData[item.id] = cloneMeta(existingMeta);
@@ -516,13 +540,18 @@ export function buildAiOrganizePlan(params: {
       url: item.url,
       canonicalUrl: item.canonicalUrl,
       host: item.host,
+      sourceIds,
       beforeTitle: item.title,
       afterTitle,
       category: sug.category,
       beforeTags,
       afterTags,
       addedTags,
+      removedTags,
+      ...(beforeNote !== undefined ? { beforeNote } : {}),
+      ...(nextNote !== undefined ? { afterNote: nextNote } : {}),
       summary: sug.summary,
+      changeTypes,
       siteStatus: meta?.status ?? null,
       siteDead,
       siteFetched: Boolean(meta),
@@ -552,6 +581,151 @@ export function buildAiOrganizePlan(params: {
     previousUserData,
     createdIds,
   };
+}
+
+function matchesSearchField(text: string | undefined, q: string): boolean {
+  if (!text) return false;
+  if (text.toLowerCase().includes(q)) return true;
+  if (/^[a-z]{2,}$/.test(q) && matchesPinyinQuery(text, q)) return true;
+  return false;
+}
+
+export interface AiIndexedDiffItem {
+  item: AiOrganizeDiffItem;
+  /** 1-based position in the full pending plan. */
+  index: number;
+}
+
+/**
+ * Filters AI suggestion diff items by source, change type, selection state, and free-text / `#index` search,
+ * preserving each item's original 1-based index inside the full plan.
+ */
+export function filterAiPlanItemsIndexed(
+  items: readonly AiOrganizeDiffItem[],
+  filter: AiPlanFilter = {},
+): AiIndexedDiffItem[] {
+  const sourceId = filter.sourceId && filter.sourceId !== "all" ? filter.sourceId : null;
+  const changeType = filter.changeType && filter.changeType !== "all" ? filter.changeType : null;
+  const selectionState = filter.selectionState ?? "all";
+  const excluded = filter.excludedIds;
+  const q = (filter.query ?? "").trim().toLowerCase();
+  const indexMatch = q.match(/^#(\d+)$/);
+  const targetIndex = indexMatch ? Number(indexMatch[1]) : null;
+
+  const out: AiIndexedDiffItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const oneBased = i + 1;
+    if (sourceId && !item.sourceIds.includes(sourceId)) continue;
+    if (changeType && !item.changeTypes.includes(changeType)) continue;
+    if (selectionState === "selected" && excluded?.has(item.itemId)) continue;
+    if (selectionState === "excluded" && !excluded?.has(item.itemId)) continue;
+
+    if (q) {
+      const hitIndex = targetIndex !== null && oneBased === targetIndex;
+      const hitText =
+        matchesSearchField(item.beforeTitle, q) ||
+        matchesSearchField(item.afterTitle, q) ||
+        matchesSearchField(item.host, q) ||
+        matchesSearchField(item.url, q) ||
+        matchesSearchField(item.category, q) ||
+        matchesSearchField(item.summary, q) ||
+        matchesSearchField(item.beforeNote, q) ||
+        matchesSearchField(item.afterNote, q) ||
+        matchesSearchField(item.itemId, q) ||
+        item.beforeTags.some((tag) => matchesSearchField(tag, q)) ||
+        item.afterTags.some((tag) => matchesSearchField(tag, q));
+      if (!hitIndex && !hitText) continue;
+    }
+
+    out.push({ item, index: oneBased });
+  }
+  return out;
+}
+
+/**
+ * Filters AI suggestion diff items by source, change type, selection state, and free-text / `#index` search.
+ */
+export function filterAiPlanItems(
+  items: readonly AiOrganizeDiffItem[],
+  filter: AiPlanFilter = {},
+): AiOrganizeDiffItem[] {
+  return filterAiPlanItemsIndexed(items, filter).map((entry) => entry.item);
+}
+
+/**
+ * Builds an exact batch `AiOrganizePlan` containing ONLY the selected item IDs,
+ * with a clean rollback snapshot (`previousUserData` / `createdIds`) scoped exclusively
+ * to those selected items so unselected items are never modified or reverted.
+ */
+export function selectAiOrganizePlan(
+  plan: AiOrganizePlan,
+  selectedIds: ReadonlySet<string> | readonly string[],
+  liveUserData?: UserData,
+): AiOrganizePlan {
+  const selectedSet =
+    selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
+  const selectedItems = plan.items.filter((item) => selectedSet.has(item.itemId));
+  const createdLookup = new Set(plan.createdIds);
+  const userDataPatch: UserData = {};
+  const previousUserData: UserData = {};
+  const createdIds: string[] = [];
+  const deadSet = new Set<string>();
+
+  for (const item of selectedItems) {
+    const patch = plan.userDataPatch[item.itemId];
+    if (!patch) continue;
+
+    if (item.siteDead) deadSet.add(item.canonicalUrl);
+
+    if (liveUserData) {
+      const liveMeta = liveUserData[item.itemId];
+      if (liveMeta) {
+        previousUserData[item.itemId] = cloneMeta(liveMeta);
+      } else {
+        createdIds.push(item.itemId);
+      }
+      userDataPatch[item.itemId] = {
+        ...(liveMeta ? cloneMeta(liveMeta) : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.note !== undefined ? { note: patch.note } : {}),
+      };
+    } else {
+      userDataPatch[item.itemId] = cloneMeta(patch);
+      if (plan.previousUserData[item.itemId]) {
+        previousUserData[item.itemId] = cloneMeta(plan.previousUserData[item.itemId]!);
+      } else if (createdLookup.has(item.itemId)) {
+        createdIds.push(item.itemId);
+      }
+    }
+  }
+
+  return {
+    ...plan,
+    items: selectedItems,
+    deadCanonicalUrls: Array.from(deadSet),
+    userDataPatch,
+    previousUserData,
+    createdIds,
+  };
+}
+
+/**
+ * Returns the remaining pending AI plan after removing items already applied in a batch,
+ * or `null` if every item in the plan has now been applied.
+ */
+export function removeItemsFromAiPlan(
+  plan: AiOrganizePlan,
+  appliedIds: ReadonlySet<string> | readonly string[],
+): AiOrganizePlan | null {
+  const appliedSet =
+    appliedIds instanceof Set ? appliedIds : new Set(appliedIds);
+  const remainingIds = plan.items
+    .map((item) => item.itemId)
+    .filter((id) => !appliedSet.has(id));
+  if (remainingIds.length === 0) return null;
+  return selectAiOrganizePlan(plan, remainingIds);
 }
 
 export function applyAiOrganizePlan(base: UserData, plan: AiOrganizePlan): UserData {

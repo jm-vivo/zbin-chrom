@@ -1,14 +1,26 @@
-import { t, type TranslationKey } from "nsh/i18n";
-import { effect, Scroll, Text, untracked, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
+import { t, type TranslationKey } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
 import {
   AI_ORGANIZE_PRESETS,
+  filterAiPlanItemsIndexed,
+  type AiChangeType,
   type AiOrganizeScope,
+  type ReviewSelectionFilter,
 } from "../core/ai-organize";
 import { formatProviderRowSubtitle } from "../core/ai-providers";
 import {
+  collectOrganizeItemIds,
+  collectOrganizeSourceIds,
+  filterOrganizeSection,
+  type RuleChangeKind,
+  type RuleSelectionFilter,
+} from "../core/organizer";
+import {
   aiError,
+  aiExcludedCount,
+  aiExcludedIds,
   aiFetchSiteInfo,
   aiInstruction,
   aiPendingPlan,
@@ -20,27 +32,41 @@ import {
   aiProviderStatuses,
   aiRunning,
   aiScope,
+  aiSelectedCount,
   aiTargetCount,
   applyPendingAiPlan,
   cancelAiOrganize,
   canUndoOrganize,
+  clearAiExclusions,
+  clearRuleExclusions,
   discardPendingAiPlan,
   formatSourceLabel,
   items,
+  lastAppliedBatchCount,
   lastOrganizeReport,
   openProviderSettings,
   organizeOptions,
   organizePlan,
   refreshAiProviders,
+  ruleExcludedCount,
+  ruleExcludedIds,
+  ruleSelectedCount,
+  ruleSelectedPlan,
   runAutoOrganize,
+  selectOnlyAiItems,
+  selectOnlyRuleItems,
   setActivePage,
   setAiFetchSiteInfo,
   setAiInstruction,
+  setAiItemsExcluded,
   setAiProviderChoice,
   setAiScope,
   setDuplicateTitleChoice,
   setOrganizeOption,
+  setRuleItemsExcluded,
   startAiOrganize,
+  toggleAiItemExcluded,
+  toggleRuleItemExcluded,
   undoLastOrganize,
 } from "../store";
 import { Badge } from "../ui/Badge";
@@ -48,14 +74,161 @@ import { Button } from "../ui/Button";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { TagPill } from "../ui/TagPill";
 
-const MAX_PREVIEW = 8;
-const MAX_AI_PREVIEW = 16;
+const AI_PAGE_SIZE = 16;
+const RULE_PAGE_SIZE = 8;
 
 const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: TranslationKey }[] = [
   { id: "all", label: "nav.all" },
   { id: "inbox", label: "organize.inbox" },
   { id: "filtered", label: "organize.filtered" },
 ];
+
+const AI_TYPE_CHOICES: readonly {
+  id: AiChangeType | "all";
+  label: TranslationKey;
+}[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "title", label: "organize.typeTitle" },
+  { id: "tags", label: "organize.typeTags" },
+  { id: "summary", label: "organize.typeSummary" },
+  { id: "dead", label: "organize.typeDead" },
+];
+
+const RULE_TYPE_CHOICES: readonly {
+  id: RuleChangeKind | "all";
+  label: TranslationKey;
+}[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "autoTag", label: "organize.typeAutoTag" },
+  { id: "duplicate", label: "organize.typeDuplicate" },
+  { id: "titleClean", label: "organize.typeTitleClean" },
+  { id: "stale", label: "organize.typeStale" },
+];
+
+const SELECTION_CHOICES: readonly {
+  id: ReviewSelectionFilter;
+  label: TranslationKey;
+}[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "selected", label: "organize.filterSelected" },
+  { id: "excluded", label: "organize.filterExcluded" },
+];
+
+function clampPage(page: number, totalItems: number, pageSize: number): number {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  return Math.max(1, Math.min(page, totalPages));
+}
+
+function PaginationBar(props: {
+  prefix: string;
+  total: number;
+  pageSize: number;
+  page: number;
+  showAll: boolean;
+  onPageChange: (next: number) => void;
+  onToggleShowAll: () => void;
+}) {
+  const totalPages = () =>
+    Math.max(1, Math.ceil(props.total / props.pageSize));
+  const currentPage = () =>
+    clampPage(props.page, props.total, props.pageSize);
+  const start = () =>
+    props.total === 0 ? 0 : (currentPage() - 1) * props.pageSize + 1;
+  const end = () =>
+    props.showAll
+      ? props.total
+      : Math.min(props.total, currentPage() * props.pageSize);
+
+  return (
+    <If when={props.total > props.pageSize}>
+      <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-muted/40 px-2.5 py-1.5">
+        <Text class="font-mono text-xs text-muted-foreground">
+          {props.showAll
+            ? t("organize.allShown", { count: props.total })
+            : t("organize.pageInfo", {
+                page: currentPage(),
+                pages: totalPages(),
+                start: start(),
+                end: end(),
+                total: props.total,
+              })}
+        </Text>
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <If when={!props.showAll}>
+            <Button
+              testID={`${props.prefix}-prev-page-btn`}
+              size="sm"
+              variant="ghost"
+              disabled={currentPage() <= 1}
+              label={t("organize.prevPage")}
+              onPress={() => props.onPageChange(Math.max(1, currentPage() - 1))}
+            />
+            <Button
+              testID={`${props.prefix}-next-page-btn`}
+              size="sm"
+              variant="ghost"
+              disabled={currentPage() >= totalPages()}
+              label={t("organize.nextPage")}
+              onPress={() =>
+                props.onPageChange(Math.min(totalPages(), currentPage() + 1))
+              }
+            />
+            <Button
+              testID={`${props.prefix}-last-page-btn`}
+              size="sm"
+              variant="secondary"
+              disabled={currentPage() >= totalPages()}
+              label={t("organize.lastPage")}
+              onPress={() => props.onPageChange(totalPages())}
+            />
+          </If>
+          <Button
+            testID={`${props.prefix}-show-all-btn`}
+            size="sm"
+            variant={props.showAll ? "primary" : "secondary"}
+            label={
+              props.showAll
+                ? t("organize.paginate")
+                : t("organize.showAll", { count: props.total })
+            }
+            onPress={() => props.onToggleShowAll()}
+          />
+        </View>
+      </View>
+    </If>
+  );
+}
+
+function ExcludeToggleButton(props: {
+  testID: string;
+  excluded: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      onPress={() => props.onPress()}
+      class="flex-row items-center gap-1 rounded-(--radius) border px-2 py-0.5 transition-colors"
+      classList={{
+        "border-primary/40 bg-accent hover:bg-accent/80": !props.excluded,
+        "border-border bg-muted hover:bg-card": props.excluded,
+      }}
+    >
+      <Text
+        class="text-xs font-medium"
+        classList={{
+          "text-accent-foreground": !props.excluded,
+          "text-muted-foreground": props.excluded,
+        }}
+      >
+        {props.excluded
+          ? `○ ${t("organize.excludeItem")}`
+          : `✓ ${t("organize.includeItem")}`}
+      </Text>
+    </View>
+  );
+}
 
 export function OrganizePage() {
   effect(() => {
@@ -66,17 +239,195 @@ export function OrganizePage() {
     });
   });
 
+  // AI review state
+  const aiSearch = signal("");
+  const aiSourceFilter = signal<string>("all");
+  const aiTypeFilter = signal<AiChangeType | "all">("all");
+  const aiSelectionFilter = signal<ReviewSelectionFilter>("all");
+  const aiPage = signal(1);
+  const aiShowAll = signal(false);
+  const confirmAiOpen = signal(false);
+
+  // Rule review state
+  const ruleSearch = signal("");
+  const ruleSourceFilter = signal<string>("all");
+  const ruleTypeFilter = signal<RuleChangeKind | "all">("all");
+  const ruleSelectionFilter = signal<RuleSelectionFilter>("all");
+  const confirmRuleOpen = signal(false);
+
+  const autoTagPage = signal(1);
+  const autoTagShowAll = signal(false);
+  const dupPage = signal(1);
+  const dupShowAll = signal(false);
+  const titlePage = signal(1);
+  const titleShowAll = signal(false);
+  const stalePage = signal(1);
+  const staleShowAll = signal(false);
+
+  const resetRulePages = () => {
+    autoTagPage.set(1);
+    dupPage.set(1);
+    titlePage.set(1);
+    stalePage.set(1);
+  };
+
   const plan = () => organizePlan();
+  const selectedPlan = () => ruleSelectedPlan();
   const summary = () => plan().summary;
+  const selectedRuleSummary = () => selectedPlan().summary;
   const opts = () => organizeOptions();
   const hasChanges = () => summary().totalAffectedItems > 0;
+  const hasSelectedRules = () => ruleSelectedCount() > 0;
   const enabledProviders = () => aiProviderInstances().filter((p) => p.enabled);
-  const selectedGoogle = () => enabledProviders().find((p) => p.id === aiProviderChoice() && p.kind === "google");
+  const selectedGoogle = () =>
+    enabledProviders().find(
+      (p) => p.id === aiProviderChoice() && p.kind === "google",
+    );
+
+  // AI derived lists
+  const aiAvailableSources = () => {
+    const p = aiPendingPlan();
+    if (!p) return [] as string[];
+    const seen = new Set<string>();
+    for (const row of p.items) {
+      for (const sid of row.sourceIds) seen.add(sid);
+    }
+    return Array.from(seen);
+  };
+  const aiFilterActive = () =>
+    aiSearch().trim().length > 0 ||
+    aiSourceFilter() !== "all" ||
+    aiTypeFilter() !== "all" ||
+    aiSelectionFilter() !== "all";
+  const aiFilteredRows = () => {
+    const p = aiPendingPlan();
+    if (!p) return [];
+    return filterAiPlanItemsIndexed(p.items, {
+      query: aiSearch(),
+      sourceId: aiSourceFilter(),
+      changeType: aiTypeFilter(),
+      selectionState: aiSelectionFilter(),
+      excludedIds: aiExcludedIds(),
+    });
+  };
+  const aiVisibleRows = () => {
+    const rows = aiFilteredRows();
+    if (aiShowAll()) return rows;
+    const p = clampPage(aiPage(), rows.length, AI_PAGE_SIZE);
+    const start = (p - 1) * AI_PAGE_SIZE;
+    return rows.slice(start, start + AI_PAGE_SIZE);
+  };
+
+  // Rule derived lists
+  const ruleAvailableSources = () => collectOrganizeSourceIds(plan());
+  const ruleFilterActive = () =>
+    ruleSearch().trim().length > 0 ||
+    ruleSourceFilter() !== "all" ||
+    ruleTypeFilter() !== "all" ||
+    ruleSelectionFilter() !== "all";
+
+  const filteredAutoTags = () =>
+    filterOrganizeSection(plan().autoTags, {
+      itemIdOf: (r) => r.itemId,
+      fieldsOf: (r) => [
+        r.title,
+        r.host,
+        r.url,
+        r.reason,
+        ...r.existingTags,
+        ...r.addedTags,
+      ],
+      query: ruleSearch(),
+      sourceId: ruleSourceFilter(),
+      selectionState: ruleSelectionFilter(),
+      excludedIds: ruleExcludedIds(),
+    });
+  const visibleAutoTags = () => {
+    const rows = filteredAutoTags();
+    if (autoTagShowAll()) return rows;
+    const p = clampPage(autoTagPage(), rows.length, RULE_PAGE_SIZE);
+    return rows.slice((p - 1) * RULE_PAGE_SIZE, p * RULE_PAGE_SIZE);
+  };
+
+  const filteredDuplicates = () =>
+    filterOrganizeSection(plan().duplicateMerges, {
+      itemIdOf: (r) => r.group.itemId,
+      fieldsOf: (r) => [
+        r.group.canonicalUrl,
+        r.currentTitle,
+        r.chosenTitle,
+        ...r.group.variants.map((v) => v.title),
+      ],
+      query: ruleSearch(),
+      sourceId: ruleSourceFilter(),
+      selectionState: ruleSelectionFilter(),
+      excludedIds: ruleExcludedIds(),
+    });
+  const visibleDuplicates = () => {
+    const rows = filteredDuplicates();
+    if (dupShowAll()) return rows;
+    const p = clampPage(dupPage(), rows.length, RULE_PAGE_SIZE);
+    return rows.slice((p - 1) * RULE_PAGE_SIZE, p * RULE_PAGE_SIZE);
+  };
+
+  const filteredTitleCleanups = () =>
+    filterOrganizeSection(plan().titleCleanups, {
+      itemIdOf: (r) => r.itemId,
+      fieldsOf: (r) => [r.before, r.after, r.host, r.url, r.reason],
+      query: ruleSearch(),
+      sourceId: ruleSourceFilter(),
+      selectionState: ruleSelectionFilter(),
+      excludedIds: ruleExcludedIds(),
+    });
+  const visibleTitleCleanups = () => {
+    const rows = filteredTitleCleanups();
+    if (titleShowAll()) return rows;
+    const p = clampPage(titlePage(), rows.length, RULE_PAGE_SIZE);
+    return rows.slice((p - 1) * RULE_PAGE_SIZE, p * RULE_PAGE_SIZE);
+  };
+
+  const filteredStaleItems = () =>
+    filterOrganizeSection(plan().staleItems, {
+      itemIdOf: (r) => r.itemId,
+      fieldsOf: (r) => [r.title, r.url, r.reason],
+      query: ruleSearch(),
+      sourceId: ruleSourceFilter(),
+      selectionState: ruleSelectionFilter(),
+      excludedIds: ruleExcludedIds(),
+    });
+  const visibleStaleItems = () => {
+    const rows = filteredStaleItems();
+    if (staleShowAll()) return rows;
+    const p = clampPage(stalePage(), rows.length, RULE_PAGE_SIZE);
+    return rows.slice((p - 1) * RULE_PAGE_SIZE, p * RULE_PAGE_SIZE);
+  };
+
+  const filteredRuleItemIds = () => {
+    const seen = new Set<string>();
+    const add = (id: string) => seen.add(id);
+    const type = ruleTypeFilter();
+    if (type === "all" || type === "autoTag") {
+      for (const e of filteredAutoTags()) add(e.row.itemId);
+    }
+    if (type === "all" || type === "duplicate") {
+      for (const e of filteredDuplicates()) add(e.row.group.itemId);
+    }
+    if (type === "all" || type === "titleClean") {
+      for (const e of filteredTitleCleanups()) add(e.row.itemId);
+    }
+    if (type === "all" || type === "stale") {
+      for (const e of filteredStaleItems()) add(e.row.itemId);
+    }
+    return Array.from(seen);
+  };
+
+  const showRuleSection = (kind: RuleChangeKind) =>
+    ruleTypeFilter() === "all" || ruleTypeFilter() === kind;
 
   return (
     <View testID="organize-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
+      <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-5 py-4">
         <View class="max-w-full gap-1">
           <View class="flex-row flex-wrap items-center gap-2.5">
             <Text class="text-lg font-semibold text-foreground">
@@ -85,24 +436,38 @@ export function OrganizePage() {
             <Badge
               label={
                 hasChanges()
-                  ? t("organize.eligible", { count: summary().totalAffectedItems })
+                  ? t("organize.eligible", {
+                      count: summary().totalAffectedItems,
+                    })
                   : t("organize.clean")
               }
               variant={hasChanges() ? "accent" : "default"}
             />
+            <If when={hasChanges() && ruleExcludedCount() > 0}>
+              <Badge
+                label={t("organize.excludedCount", {
+                  count: ruleExcludedCount(),
+                })}
+                variant="warning"
+              />
+            </If>
           </View>
           <Text class="text-xs text-muted-foreground">
             {t("organize.hint")}
           </Text>
         </View>
 
-        <View class="flex-row items-center gap-2">
+        <View class="flex-row flex-wrap items-center gap-2">
           <If when={canUndoOrganize()}>
             <Button
               testID="undo-auto-organize-btn"
               size="sm"
               variant="secondary"
-              label={t("organize.undo")}
+              label={
+                lastAppliedBatchCount() > 0
+                  ? t("organize.undoBatch", { count: lastAppliedBatchCount() })
+                  : t("organize.undo")
+              }
               onPress={() => {
                 undoLastOrganize();
               }}
@@ -112,14 +477,16 @@ export function OrganizePage() {
             testID="run-auto-organize-btn"
             size="sm"
             variant="secondary"
-            disabled={!hasChanges()}
+            disabled={!hasChanges() || !hasSelectedRules()}
             label={
-              hasChanges()
-                ? t("organize.runRules", { count: summary().totalAffectedItems })
-                : t("organize.done")
+              !hasChanges()
+                ? t("organize.done")
+                : hasSelectedRules()
+                  ? t("organize.runSelected", { count: ruleSelectedCount() })
+                  : t("organize.noneSelected")
             }
             onPress={() => {
-              void runAutoOrganize();
+              confirmRuleOpen.set(true);
             }}
           />
           <Button
@@ -132,25 +499,93 @@ export function OrganizePage() {
       </View>
 
       <Scroll class="flex-1" contentClass="gap-4 p-5">
+        {/* Inline Rule Batch Confirmation Card */}
+        <If when={confirmRuleOpen() && hasSelectedRules()}>
+          <View
+            testID="rule-apply-confirm"
+            class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-primary/50 bg-accent px-4 py-3"
+          >
+            <View class="min-w-0 flex-1 gap-0.5">
+              <Text class="text-sm font-semibold text-accent-foreground">
+                {t("organize.confirmRuleTitle")}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.confirmRuleBody", {
+                  selected: selectedRuleSummary().totalAffectedItems,
+                  excluded: ruleExcludedCount(),
+                  tags: selectedRuleSummary().tagsAddedCount,
+                  groups: selectedRuleSummary().duplicateMergeCount,
+                  titles: selectedRuleSummary().titleCleanCount,
+                  stale: selectedRuleSummary().staleCount,
+                })}
+              </Text>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <Button
+                testID="cancel-apply-rule-btn"
+                size="sm"
+                variant="ghost"
+                label={t("organize.cancelConfirm")}
+                onPress={() => confirmRuleOpen.set(false)}
+              />
+              <Button
+                testID="confirm-apply-rule-btn"
+                size="sm"
+                variant="primary"
+                label={t("organize.confirmApplyBtn", {
+                  count: selectedRuleSummary().totalAffectedItems,
+                })}
+                onPress={() => {
+                  confirmRuleOpen.set(false);
+                  void runAutoOrganize();
+                }}
+              />
+            </View>
+          </View>
+        </If>
+
         {/* Completion Report Banner */}
         <If when={lastOrganizeReport()}>
           {(report) => (
             <View
               testID="organize-report-banner"
-              class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-primary/45 bg-accent px-4 py-3"
+              class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-primary/45 bg-accent px-4 py-3"
             >
-              <View class="flex-1 gap-0.5">
+              <View class="min-w-0 flex-1 gap-0.5">
                 <Text class="text-sm font-semibold text-accent-foreground">
                   ✦{" "}
                   {report().mode === "ai"
-                    ? t("organize.aiResult", { count: report().summary.totalAffectedItems, provider: report().providerLabel ?? t("organize.local"), time: formatRelativeTime(report().appliedAt) })
-                    : t("organize.result", { count: report().summary.totalAffectedItems, time: formatRelativeTime(report().appliedAt) })}
+                    ? t("organize.aiResult", {
+                        count: report().summary.totalAffectedItems,
+                        provider: report().providerLabel ?? t("organize.local"),
+                        time: formatRelativeTime(report().appliedAt),
+                      })
+                    : t("organize.result", {
+                        count: report().summary.totalAffectedItems,
+                        time: formatRelativeTime(report().appliedAt),
+                      })}
                 </Text>
                 <Text class="text-xs text-muted-foreground">
                   {report().mode === "ai"
-                    ? t("organize.aiDetails", { titles: report().summary.titleCleanCount }) +
-                      (report().summary.staleCount ? t("organize.dead", { count: report().summary.staleCount }) : "")
-                    : t("organize.stats", { tags: report().summary.tagsAddedCount, groups: report().summary.duplicateMergeCount, titles: report().summary.titleCleanCount, archived: report().summary.staleCount })}
+                    ? t("organize.aiDetails", {
+                        titles: report().summary.titleCleanCount,
+                      }) +
+                      (report().summary.staleCount
+                        ? t("organize.dead", {
+                            count: report().summary.staleCount,
+                          })
+                        : "")
+                    : t("organize.stats", {
+                        tags: report().summary.tagsAddedCount,
+                        groups: report().summary.duplicateMergeCount,
+                        titles: report().summary.titleCleanCount,
+                        archived: report().summary.staleCount,
+                      })}
+                  {(report().remainingCount ?? 0) > 0
+                    ? t("organize.remainingNotice", {
+                        count: report().remainingCount ?? 0,
+                      })
+                    : ""}
                   {report().backupPath ? t("organize.backup") : ""}
                 </Text>
               </View>
@@ -171,8 +606,8 @@ export function OrganizePage() {
           testID="ai-organize-section"
           class="gap-3.5 rounded-(--radius) border border-primary/45 bg-card p-4"
         >
-          <View class="flex-row items-start justify-between gap-3">
-            <View class="flex-1 gap-1">
+          <View class="flex-row flex-wrap items-start justify-between gap-3">
+            <View class="min-w-0 flex-1 gap-1">
               <Text class="text-xs font-semibold text-primary">
                 {t("organize.aiHeading")}
               </Text>
@@ -181,7 +616,7 @@ export function OrganizePage() {
                 {t("organize.aiHint")}
               </Text>
             </View>
-            <View class="flex-row items-center gap-1.5">
+            <View class="flex-row flex-wrap items-center gap-1.5">
               <Button
                 testID="organize-manage-providers-btn"
                 size="sm"
@@ -201,11 +636,11 @@ export function OrganizePage() {
             </View>
           </View>
 
-          {/* Active Provider Instance Probes (driven by Settings → 模型提供方) */}
+          {/* Active Provider Instance Probes */}
           <If
             when={enabledProviders().length > 0}
             else={
-              <View class="flex-row items-center justify-between rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
+              <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-warning/45 bg-background px-3 py-2">
                 <Text class="text-xs text-warning">
                   {t("organize.noProvider")}
                 </Text>
@@ -237,7 +672,9 @@ export function OrganizePage() {
                               ? t("organize.failed")
                               : st()?.authStatus === "configured"
                                 ? t("organize.pending")
-                                : st()?.installed ? t("organize.auth") : t("organize.unavailable")
+                                : st()?.installed
+                                  ? t("organize.auth")
+                                  : t("organize.unavailable")
                         }
                         variant={
                           st()?.ready
@@ -321,7 +758,7 @@ export function OrganizePage() {
 
           {/* Natural Language Instruction Box */}
           <View class="gap-2">
-            <View class="flex-row items-center justify-between">
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
               <Text class="text-xs font-medium text-foreground">
                 {t("organize.instruction")}
               </Text>
@@ -409,6 +846,7 @@ export function OrganizePage() {
                     : t("organize.run", { count: aiTargetCount() })
                 }
                 onPress={() => {
+                  confirmAiOpen.set(false);
                   void startAiOrganize();
                 }}
               />
@@ -431,7 +869,7 @@ export function OrganizePage() {
             )}
           </If>
 
-          {/* AI Error Alert with instant fallback button */}
+          {/* AI Error Alert */}
           <If when={aiError()}>
             {(errMsg) => (
               <View class="gap-2 rounded-(--radius) border border-destructive/45 bg-background p-3">
@@ -452,7 +890,7 @@ export function OrganizePage() {
             )}
           </If>
 
-          {/* Pending AI Preview Diff Card */}
+          {/* Pending AI Preview Diff Card (Full Review + Filter + Exclude + Batch Apply) */}
           <If when={aiPendingPlan()}>
             {(pending) => (
               <View
@@ -460,103 +898,432 @@ export function OrganizePage() {
                 class="gap-3 rounded-(--radius) border border-primary/50 bg-background p-3.5"
               >
                 <View class="flex-row flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
-                  <View class="gap-0.5">
-                    <Text class="text-sm font-semibold text-foreground">
-                      {t("organize.preview", { count: pending().items.length,
-                        provider: pending().providerDisplayName || (pending().providerUsed === "google"
-                          ? "Google Gemini" : pending().providerUsed === "claude" ? "Claude" : "Codex (OpenAI)"),
-                        status: aiRunning() ? t("organize.streaming") : "" })}
-                    </Text>
+                  <View class="min-w-0 flex-1 gap-1">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="text-sm font-semibold text-foreground">
+                        {t("organize.preview", {
+                          count: pending().items.length,
+                          provider:
+                            pending().providerDisplayName ||
+                            (pending().providerUsed === "google"
+                              ? "Google Gemini"
+                              : pending().providerUsed === "claude"
+                                ? "Claude"
+                                : "Codex (OpenAI)"),
+                          status: aiRunning() ? t("organize.streaming") : "",
+                        })}
+                      </Text>
+                      <Badge
+                        label={t("organize.selectedCount", {
+                          selected: aiSelectedCount(),
+                          total: pending().items.length,
+                        })}
+                        variant={aiSelectedCount() > 0 ? "accent" : "default"}
+                      />
+                      <If when={aiExcludedCount() > 0}>
+                        <Badge
+                          label={t("organize.excludedCount", {
+                            count: aiExcludedCount(),
+                          })}
+                          variant="warning"
+                        />
+                      </If>
+                    </View>
                     <Text class="text-xs text-muted-foreground">
-                      {t("organize.fetched", { count: pending().fetchedSiteCount })}
+                      {t("organize.fetched", {
+                        count: pending().fetchedSiteCount,
+                      })}
                       {pending().elapsedMs > 0
-                        ? t("organize.elapsed", { seconds: (pending().elapsedMs / 1000).toFixed(1) })
+                        ? t("organize.elapsed", {
+                            seconds: (pending().elapsedMs / 1000).toFixed(1),
+                          })
                         : ""}
                       {pending().cachedHitCount > 0
-                        ? t("organize.cached", { count: pending().cachedHitCount })
+                        ? t("organize.cached", {
+                            count: pending().cachedHitCount,
+                          })
                         : ""}
                       {pending().deadCanonicalUrls.length > 0
-                        ? t("organize.dead", { count: pending().deadCanonicalUrls.length })
+                        ? t("organize.dead", {
+                            count: pending().deadCanonicalUrls.length,
+                          })
                         : ""}
                       {pending().fallbackNotice
                         ? ` · ${pending().fallbackNotice?.()}`
                         : ""}
                     </Text>
                   </View>
-                  <View class="flex-row items-center gap-2">
+                  <View class="flex-row flex-wrap items-center gap-2">
                     <Button
                       size="sm"
                       variant="ghost"
                       label={t("organize.discard")}
-                      onPress={() => discardPendingAiPlan()}
+                      onPress={() => {
+                        confirmAiOpen.set(false);
+                        discardPendingAiPlan();
+                      }}
                     />
                     <Button
                       testID="apply-ai-plan-btn"
                       size="sm"
                       variant="primary"
-                      label={t("organize.apply", { count: pending().items.length })}
+                      disabled={aiSelectedCount() === 0}
+                      label={
+                        aiSelectedCount() > 0
+                          ? t("organize.applySelected", {
+                              count: aiSelectedCount(),
+                            })
+                          : t("organize.noneSelected")
+                      }
                       onPress={() => {
-                        void applyPendingAiPlan();
+                        confirmAiOpen.set(true);
                       }}
                     />
                   </View>
                 </View>
 
-                <View class="gap-2">
-                  <Each of={pending().items.slice(0, MAX_AI_PREVIEW)}>
-                    {(row) => (
-                      <View class="gap-1.5 rounded-(--radius) border border-border bg-card p-2.5">
-                        <View class="flex-row items-start justify-between gap-2">
-                          <View class="min-w-0 flex-1 gap-0.5">
-                            <Text class="line-clamp-1 text-xs font-semibold text-foreground">
-                              {row().afterTitle}
-                            </Text>
-                            <If when={row().beforeTitle !== row().afterTitle}>
-                              <Text class="line-clamp-1 text-xs text-muted-foreground line-through">
-                                {t("inspector.original", { title: row().beforeTitle })}
+                {/* Inline AI Confirm Bar */}
+                <If when={confirmAiOpen() && aiSelectedCount() > 0}>
+                  <View
+                    testID="ai-apply-confirm"
+                    class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-primary/50 bg-accent px-3 py-2.5"
+                  >
+                    <View class="min-w-0 flex-1 gap-0.5">
+                      <Text class="text-xs font-semibold text-accent-foreground">
+                        {t("organize.confirmAiTitle")}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {t("organize.confirmAiBody", {
+                          selected: aiSelectedCount(),
+                          excluded: aiExcludedCount(),
+                        })}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-1.5">
+                      <Button
+                        testID="cancel-apply-ai-btn"
+                        size="sm"
+                        variant="ghost"
+                        label={t("organize.cancelConfirm")}
+                        onPress={() => confirmAiOpen.set(false)}
+                      />
+                      <Button
+                        testID="confirm-apply-ai-btn"
+                        size="sm"
+                        variant="primary"
+                        label={t("organize.confirmApplyBtn", {
+                          count: aiSelectedCount(),
+                        })}
+                        onPress={() => {
+                          confirmAiOpen.set(false);
+                          void applyPendingAiPlan();
+                        }}
+                      />
+                    </View>
+                  </View>
+                </If>
+
+                {/* AI Filter & Batch Selection Toolbar */}
+                <View class="gap-2 rounded-(--radius) border border-border bg-card p-2.5">
+                  <Input
+                    testID="ai-preview-search"
+                    value={aiSearch()}
+                    placeholder={t("organize.searchPlaceholder")}
+                    onChange={(e) => {
+                      aiSearch.set(e.value);
+                      aiPage.set(1);
+                    }}
+                    class="h-8 rounded-(--radius) border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground"
+                  />
+
+                  <If when={aiAvailableSources().length > 1}>
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Text class="text-xs text-muted-foreground">
+                        {t("organize.filterSource")}
+                      </Text>
+                      <Button
+                        size="sm"
+                        variant={
+                          aiSourceFilter() === "all" ? "primary" : "secondary"
+                        }
+                        label={t("organize.filterAll")}
+                        onPress={() => {
+                          aiSourceFilter.set("all");
+                          aiPage.set(1);
+                        }}
+                      />
+                      <Each of={aiAvailableSources()}>
+                        {(sid) => (
+                          <Button
+                            size="sm"
+                            variant={
+                              aiSourceFilter() === sid()
+                                ? "primary"
+                                : "secondary"
+                            }
+                            label={formatSourceLabel(sid())}
+                            onPress={() => {
+                              aiSourceFilter.set(sid());
+                              aiPage.set(1);
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </If>
+
+                  <View class="flex-row flex-wrap items-center justify-between gap-2">
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Text class="text-xs text-muted-foreground">
+                        {t("organize.filterType")}
+                      </Text>
+                      <Each of={AI_TYPE_CHOICES}>
+                        {(tc) => (
+                          <Button
+                            testID={`ai-filter-type-${tc().id}`}
+                            size="sm"
+                            variant={
+                              aiTypeFilter() === tc().id
+                                ? "primary"
+                                : "secondary"
+                            }
+                            label={t(tc().label)}
+                            onPress={() => {
+                              aiTypeFilter.set(tc().id);
+                              aiPage.set(1);
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Text class="text-xs text-muted-foreground">
+                        {t("organize.filterState")}
+                      </Text>
+                      <Each of={SELECTION_CHOICES}>
+                        {(sc) => (
+                          <Button
+                            testID={`ai-filter-state-${sc().id}`}
+                            size="sm"
+                            variant={
+                              aiSelectionFilter() === sc().id
+                                ? "primary"
+                                : "secondary"
+                            }
+                            label={t(sc().label)}
+                            onPress={() => {
+                              aiSelectionFilter.set(sc().id);
+                              aiPage.set(1);
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </View>
+
+                  <View class="flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-2">
+                    <View class="flex-row flex-wrap items-center gap-1.5">
+                      <Button
+                        testID="ai-select-visible-btn"
+                        size="sm"
+                        variant="secondary"
+                        disabled={aiFilteredRows().length === 0}
+                        label={t("organize.selectVisible")}
+                        onPress={() =>
+                          setAiItemsExcluded(
+                            aiFilteredRows().map((r) => r.item.itemId),
+                            false,
+                          )
+                        }
+                      />
+                      <Button
+                        testID="ai-exclude-visible-btn"
+                        size="sm"
+                        variant="secondary"
+                        disabled={aiFilteredRows().length === 0}
+                        label={t("organize.excludeVisible")}
+                        onPress={() =>
+                          setAiItemsExcluded(
+                            aiFilteredRows().map((r) => r.item.itemId),
+                            true,
+                          )
+                        }
+                      />
+                      <Button
+                        testID="ai-only-batch-btn"
+                        size="sm"
+                        variant="secondary"
+                        disabled={aiFilteredRows().length === 0}
+                        label={t("organize.onlyThisBatch")}
+                        onPress={() =>
+                          selectOnlyAiItems(
+                            aiFilteredRows().map((r) => r.item.itemId),
+                          )
+                        }
+                      />
+                      <If when={aiExcludedCount() > 0}>
+                        <Button
+                          testID="ai-restore-excluded-btn"
+                          size="sm"
+                          variant="ghost"
+                          label={t("organize.restoreExcluded", {
+                            count: aiExcludedCount(),
+                          })}
+                          onPress={() => clearAiExclusions()}
+                        />
+                      </If>
+                    </View>
+
+                    <If when={aiFilterActive()}>
+                      <Button
+                        testID="ai-clear-filter-btn"
+                        size="sm"
+                        variant="ghost"
+                        label={t("organize.clearFilter")}
+                        onPress={() => {
+                          aiSearch.set("");
+                          aiSourceFilter.set("all");
+                          aiTypeFilter.set("all");
+                          aiSelectionFilter.set("all");
+                          aiPage.set(1);
+                        }}
+                      />
+                    </If>
+                  </View>
+                </View>
+
+                <PaginationBar
+                  prefix="ai"
+                  total={aiFilteredRows().length}
+                  pageSize={AI_PAGE_SIZE}
+                  page={aiPage()}
+                  showAll={aiShowAll()}
+                  onPageChange={(next) => aiPage.set(next)}
+                  onToggleShowAll={() => {
+                    aiShowAll.update((v) => !v);
+                    aiPage.set(1);
+                  }}
+                />
+
+                <If
+                  when={aiFilteredRows().length > 0}
+                  else={
+                    <Text class="py-4 text-center text-xs text-muted-foreground">
+                      {t("organize.noMatches")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-2">
+                    <Each of={aiVisibleRows()}>
+                      {(entry) => {
+                        const row = () => entry().item;
+                        const excluded = () =>
+                          aiExcludedIds().has(row().itemId);
+                        return (
+                          <View
+                            testID={`ai-diff-row-${entry().index}`}
+                            class="gap-1.5 rounded-(--radius) border p-2.5"
+                            classList={{
+                              "border-border bg-card": !excluded(),
+                              "border-border/70 bg-muted/45 opacity-75":
+                                excluded(),
+                            }}
+                          >
+                            <View class="flex-row flex-wrap items-start justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-start gap-2">
+                                <Badge label={`#${entry().index}`} />
+                                <ExcludeToggleButton
+                                  testID={`ai-toggle-${row().itemId}`}
+                                  excluded={excluded()}
+                                  onPress={() =>
+                                    toggleAiItemExcluded(row().itemId)
+                                  }
+                                />
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="line-clamp-1 text-xs font-semibold text-foreground">
+                                    {row().afterTitle}
+                                  </Text>
+                                  <If
+                                    when={
+                                      row().beforeTitle !== row().afterTitle
+                                    }
+                                  >
+                                    <Text class="line-clamp-1 text-xs text-muted-foreground line-through">
+                                      {t("inspector.original", {
+                                        title: row().beforeTitle,
+                                      })}
+                                    </Text>
+                                  </If>
+                                </View>
+                              </View>
+                              <View class="flex-row flex-wrap items-center gap-1">
+                                <If when={excluded()}>
+                                  <Badge
+                                    label={t("organize.excludedBadge")}
+                                    variant="warning"
+                                  />
+                                </If>
+                                <TagPill
+                                  tag={row().category}
+                                  label={row().category}
+                                  emphasis="solid"
+                                />
+                                <If when={row().siteDead}>
+                                  <Badge
+                                    label={
+                                      row().siteStatus
+                                        ? `HTTP ${row().siteStatus}`
+                                        : t("row.dead")
+                                    }
+                                    variant="destructive"
+                                  />
+                                </If>
+                              </View>
+                            </View>
+
+                            <If when={row().summary}>
+                              <Text class="text-xs text-muted-foreground">
+                                {t("organize.diffNoteAdded")}：「{row().summary}」
                               </Text>
                             </If>
+
+                            <View class="flex-row flex-wrap items-center gap-1">
+                              <Text class="font-mono text-xs text-muted-foreground">
+                                {row().host}
+                              </Text>
+                              <If when={row().sourceIds.length > 0}>
+                                <Text class="text-xs text-muted-foreground/45">
+                                  ·
+                                </Text>
+                                <Text class="text-xs text-muted-foreground">
+                                  {row()
+                                    .sourceIds.map((sid) =>
+                                      formatSourceLabel(sid),
+                                    )
+                                    .join(" / ")}
+                                </Text>
+                              </If>
+                              <Text class="text-xs text-muted-foreground/45">
+                                |
+                              </Text>
+                              <If when={row().removedTags.length > 0}>
+                                <Text class="text-xs text-destructive line-through">
+                                  {row()
+                                    .removedTags.map((tg) => `-#${tg}`)
+                                    .join(" ")}
+                                </Text>
+                              </If>
+                              <Each of={row().afterTags}>
+                                {(tg) => <TagPill tag={tg()} />}
+                              </Each>
+                            </View>
                           </View>
-                          <View class="flex-row flex-wrap items-center gap-1">
-                            <TagPill
-                              tag={row().category}
-                              label={row().category}
-                              emphasis="solid"
-                            />
-                            <If when={row().siteDead}>
-                              <Badge
-                                label={row().siteStatus ? `HTTP ${row().siteStatus}` : t("row.dead")}
-                                variant="destructive"
-                              />
-                            </If>
-                          </View>
-                        </View>
-
-                        <If when={row().summary}>
-                          <Text class="text-xs text-muted-foreground">
-                            「{row().summary}」
-                          </Text>
-                        </If>
-
-                        <View class="flex-row flex-wrap items-center gap-1">
-                          <Text class="font-mono text-xs text-muted-foreground">
-                            {row().host}
-                          </Text>
-                          <Text class="text-xs text-muted-foreground/45">|</Text>
-                          <Each of={row().afterTags}>
-                            {(tg) => <TagPill tag={tg()} />}
-                          </Each>
-                        </View>
-                      </View>
-                    )}
-                  </Each>
-
-                  <If when={pending().items.length > MAX_AI_PREVIEW}>
-                    <Text class="text-xs text-muted-foreground">
-                      {t("organize.more", { count: pending().items.length - MAX_AI_PREVIEW })}
-                    </Text>
-                  </If>
-                </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
               </View>
             )}
           </If>
@@ -564,7 +1331,7 @@ export function OrganizePage() {
 
         {/* Offline Fast Rule Health Dashboard Hero */}
         <View class="gap-4 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-4">
+          <View class="flex-row flex-wrap items-center justify-between gap-4">
             <View class="gap-1">
               <Text class="text-xs font-semibold text-primary">
                 {t("organize.offline", { count: items().length })}
@@ -573,12 +1340,17 @@ export function OrganizePage() {
                 <Text class="font-mono text-2xl font-semibold text-foreground">
                   {summary().healthBefore}
                 </Text>
-                <If when={summary().healthAfter > summary().healthBefore}>
+                <If when={selectedRuleSummary().healthAfter > summary().healthBefore}>
                   <Text class="font-mono text-sm text-primary">
-                    {t("organize.gain", { score: summary().healthAfter, gain: summary().healthAfter - summary().healthBefore })}
+                    {t("organize.gain", {
+                      score: selectedRuleSummary().healthAfter,
+                      gain:
+                        selectedRuleSummary().healthAfter -
+                        summary().healthBefore,
+                    })}
                   </Text>
                 </If>
-                <If when={summary().healthAfter <= summary().healthBefore}>
+                <If when={selectedRuleSummary().healthAfter <= summary().healthBefore}>
                   <Text class="font-mono text-sm text-muted-foreground">
                     {t("organize.score")}
                   </Text>
@@ -590,14 +1362,16 @@ export function OrganizePage() {
               testID="hero-run-organize-btn"
               size="md"
               variant="secondary"
-              disabled={!hasChanges()}
+              disabled={!hasChanges() || !hasSelectedRules()}
               label={
-                hasChanges()
-                  ? t("organize.cleanup")
-                  : t("organize.complete")
+                !hasChanges()
+                  ? t("organize.complete")
+                  : hasSelectedRules()
+                    ? t("organize.runSelected", { count: ruleSelectedCount() })
+                    : t("organize.noneSelected")
               }
               onPress={() => {
-                void runAutoOrganize();
+                confirmRuleOpen.set(true);
               }}
             />
           </View>
@@ -605,19 +1379,29 @@ export function OrganizePage() {
           {/* 4 Metric Tiles */}
           <View class="flex-row flex-wrap gap-2.5">
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">{t("organize.autoTags")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.autoTags")}
+              </Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {t("organize.items", { count: summary().autoTagCount })}
+                {t("organize.items", {
+                  count: selectedRuleSummary().autoTagCount,
+                })}
               </Text>
               <Text class="text-xs text-muted-foreground">
-                {t("organize.added", { count: summary().tagsAddedCount })}
+                {t("organize.added", {
+                  count: selectedRuleSummary().tagsAddedCount,
+                })}
               </Text>
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">{t("organize.duplicates")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.duplicates")}
+              </Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {t("organize.groups", { count: summary().duplicateMergeCount })}
+                {t("organize.groups", {
+                  count: selectedRuleSummary().duplicateMergeCount,
+                })}
               </Text>
               <Text class="text-xs text-muted-foreground">
                 {t("organize.mergeHint")}
@@ -625,9 +1409,13 @@ export function OrganizePage() {
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">{t("organize.titles")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.titles")}
+              </Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {t("organize.items", { count: summary().titleCleanCount })}
+                {t("organize.items", {
+                  count: selectedRuleSummary().titleCleanCount,
+                })}
               </Text>
               <Text class="text-xs text-muted-foreground">
                 {t("organize.titlesHint")}
@@ -635,9 +1423,13 @@ export function OrganizePage() {
             </View>
 
             <View class="min-w-40 flex-1 gap-1 rounded-(--radius) border border-border bg-background p-3">
-              <Text class="text-xs text-muted-foreground">{t("organize.stale")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("organize.stale")}
+              </Text>
               <Text class="font-mono text-lg font-semibold text-foreground">
-                {t("organize.items", { count: summary().staleCount })}
+                {t("organize.items", {
+                  count: selectedRuleSummary().staleCount,
+                })}
               </Text>
               <Text class="text-xs text-muted-foreground">
                 {opts().staleAction === "hide"
@@ -646,322 +1438,765 @@ export function OrganizePage() {
               </Text>
             </View>
           </View>
+
+          {/* Unified Rule Review Filter Toolbar */}
+          <If when={hasChanges()}>
+            <View
+              testID="rule-review-toolbar"
+              class="gap-2 rounded-(--radius) border border-border bg-background p-3"
+            >
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Badge
+                    label={t("organize.selectedCount", {
+                      selected: ruleSelectedCount(),
+                      total: summary().totalAffectedItems,
+                    })}
+                    variant={hasSelectedRules() ? "accent" : "default"}
+                  />
+                  <If when={ruleExcludedCount() > 0}>
+                    <Badge
+                      label={t("organize.excludedCount", {
+                        count: ruleExcludedCount(),
+                      })}
+                      variant="warning"
+                    />
+                  </If>
+                </View>
+
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Button
+                    testID="rule-select-visible-btn"
+                    size="sm"
+                    variant="secondary"
+                    disabled={filteredRuleItemIds().length === 0}
+                    label={t("organize.selectVisible")}
+                    onPress={() =>
+                      setRuleItemsExcluded(filteredRuleItemIds(), false)
+                    }
+                  />
+                  <Button
+                    testID="rule-exclude-visible-btn"
+                    size="sm"
+                    variant="secondary"
+                    disabled={filteredRuleItemIds().length === 0}
+                    label={t("organize.excludeVisible")}
+                    onPress={() =>
+                      setRuleItemsExcluded(filteredRuleItemIds(), true)
+                    }
+                  />
+                  <Button
+                    testID="rule-only-batch-btn"
+                    size="sm"
+                    variant="secondary"
+                    disabled={filteredRuleItemIds().length === 0}
+                    label={t("organize.onlyThisBatch")}
+                    onPress={() => selectOnlyRuleItems(filteredRuleItemIds())}
+                  />
+                  <If when={ruleExcludedCount() > 0}>
+                    <Button
+                      testID="rule-restore-excluded-btn"
+                      size="sm"
+                      variant="ghost"
+                      label={t("organize.restoreExcluded", {
+                        count: ruleExcludedCount(),
+                      })}
+                      onPress={() => clearRuleExclusions()}
+                    />
+                  </If>
+                  <Button
+                    testID="rule-select-all-btn"
+                    size="sm"
+                    variant="ghost"
+                    disabled={ruleExcludedCount() === 0}
+                    label={t("organize.selectAll")}
+                    onPress={() => {
+                      setRuleItemsExcluded(
+                        collectOrganizeItemIds(plan()),
+                        false,
+                      );
+                    }}
+                  />
+                </View>
+              </View>
+
+              <Input
+                testID="rule-review-search"
+                value={ruleSearch()}
+                placeholder={t("organize.ruleSearchPlaceholder")}
+                onChange={(e) => {
+                  ruleSearch.set(e.value);
+                  resetRulePages();
+                }}
+                class="h-8 rounded-(--radius) border border-border bg-card px-2.5 text-xs text-foreground placeholder:text-muted-foreground"
+              />
+
+              <If when={ruleAvailableSources().length > 1}>
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.filterSource")}
+                  </Text>
+                  <Button
+                    size="sm"
+                    variant={
+                      ruleSourceFilter() === "all" ? "primary" : "secondary"
+                    }
+                    label={t("organize.filterAll")}
+                    onPress={() => {
+                      ruleSourceFilter.set("all");
+                      resetRulePages();
+                    }}
+                  />
+                  <Each of={ruleAvailableSources()}>
+                    {(sid) => (
+                      <Button
+                        size="sm"
+                        variant={
+                          ruleSourceFilter() === sid() ? "primary" : "secondary"
+                        }
+                        label={formatSourceLabel(sid())}
+                        onPress={() => {
+                          ruleSourceFilter.set(sid());
+                          resetRulePages();
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </If>
+
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.filterType")}
+                  </Text>
+                  <Each of={RULE_TYPE_CHOICES}>
+                    {(tc) => (
+                      <Button
+                        testID={`rule-filter-type-${tc().id}`}
+                        size="sm"
+                        variant={
+                          ruleTypeFilter() === tc().id ? "primary" : "secondary"
+                        }
+                        label={t(tc().label)}
+                        onPress={() => {
+                          ruleTypeFilter.set(tc().id);
+                          resetRulePages();
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+
+                <View class="flex-row flex-wrap items-center gap-1.5">
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.filterState")}
+                  </Text>
+                  <Each of={SELECTION_CHOICES}>
+                    {(sc) => (
+                      <Button
+                        testID={`rule-filter-state-${sc().id}`}
+                        size="sm"
+                        variant={
+                          ruleSelectionFilter() === sc().id
+                            ? "primary"
+                            : "secondary"
+                        }
+                        label={t(sc().label)}
+                        onPress={() => {
+                          ruleSelectionFilter.set(sc().id);
+                          resetRulePages();
+                        }}
+                      />
+                    )}
+                  </Each>
+                  <If when={ruleFilterActive()}>
+                    <Button
+                      testID="rule-clear-filter-btn"
+                      size="sm"
+                      variant="ghost"
+                      label={t("organize.clearFilter")}
+                      onPress={() => {
+                        ruleSearch.set("");
+                        ruleSourceFilter.set("all");
+                        ruleTypeFilter.set("all");
+                        ruleSelectionFilter.set("all");
+                        resetRulePages();
+                      }}
+                    />
+                  </If>
+                </View>
+              </View>
+            </View>
+          </If>
         </View>
 
         {/* Module 1: Auto-Categorize & Tagging */}
-        <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-semibold text-foreground">
-                  {t("organize.tagSection")}
+        <If when={showRuleSection("autoTag")}>
+          <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-sm font-semibold text-foreground">
+                    {t("organize.tagSection")}
+                  </Text>
+                  <Badge
+                    label={t("organize.missing", {
+                      count: plan().autoTags.length,
+                    })}
+                    variant={plan().autoTags.length > 0 ? "accent" : "default"}
+                  />
+                </View>
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.rulesHint")}
                 </Text>
-                <Badge
-                  label={t("organize.missing", { count: plan().autoTags.length })}
-                  variant={plan().autoTags.length > 0 ? "accent" : "default"}
+              </View>
+              <Switch
+                checked={opts().autoTag}
+                onChange={(e) => setOrganizeOption("autoTag", e.checked)}
+                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+              />
+            </View>
+
+            <If when={opts().autoTag}>
+              <View class="flex-row items-center justify-between gap-2 border-t border-border pt-2.5">
+                <Text class="flex-1 text-xs text-muted-foreground">
+                  {t("organize.folders")}
+                </Text>
+                <Switch
+                  checked={opts().inferFolderTags}
+                  onChange={(e) =>
+                    setOrganizeOption("inferFolderTags", e.checked)
+                  }
+                  trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                  thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
                 />
               </View>
-              <Text class="text-xs text-muted-foreground">
-                {t("organize.rulesHint")}
-              </Text>
-            </View>
-            <Switch
-              checked={opts().autoTag}
-              onChange={(e) => setOrganizeOption("autoTag", e.checked)}
-              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-            />
-          </View>
 
-          <If when={opts().autoTag}>
-            <View class="flex-row items-center justify-between border-t border-border pt-2.5">
-              <Text class="flex-1 text-xs text-muted-foreground">
-                {t("organize.folders")}
-              </Text>
+              <If
+                when={plan().autoTags.length > 0}
+                else={
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.tagged")}
+                  </Text>
+                }
+              >
+                <PaginationBar
+                  prefix="rule-tag"
+                  total={filteredAutoTags().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={autoTagPage()}
+                  showAll={autoTagShowAll()}
+                  onPageChange={(next) => autoTagPage.set(next)}
+                  onToggleShowAll={() => {
+                    autoTagShowAll.update((v) => !v);
+                    autoTagPage.set(1);
+                  }}
+                />
+                <If
+                  when={filteredAutoTags().length > 0}
+                  else={
+                    <Text class="py-2 text-xs text-muted-foreground">
+                      {t("organize.noMatches")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-1.5">
+                    <Each of={visibleAutoTags()}>
+                      {(entry) => {
+                        const act = () => entry().row;
+                        const excluded = () =>
+                          ruleExcludedIds().has(act().itemId);
+                        return (
+                          <View
+                            testID={`rule-tag-row-${entry().index}`}
+                            class="gap-1.5 rounded-(--radius) border px-3 py-2"
+                            classList={{
+                              "border-border bg-background": !excluded(),
+                              "border-border/70 bg-muted/45 opacity-75":
+                                excluded(),
+                            }}
+                          >
+                            <View class="flex-row flex-wrap items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                                <Badge label={`#${entry().index}`} />
+                                <ExcludeToggleButton
+                                  testID={`rule-toggle-tag-${act().itemId}`}
+                                  excluded={excluded()}
+                                  onPress={() =>
+                                    toggleRuleItemExcluded(act().itemId)
+                                  }
+                                />
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="line-clamp-1 text-xs font-medium text-foreground">
+                                    {act().title}
+                                  </Text>
+                                  <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                                    {act().host} · {act().reason}
+                                  </Text>
+                                </View>
+                              </View>
+                              <View class="flex-row flex-wrap items-center gap-1">
+                                <If when={excluded()}>
+                                  <Badge
+                                    label={t("organize.excludedBadge")}
+                                    variant="warning"
+                                  />
+                                </If>
+                                <Each of={act().addedTags}>
+                                  {(tag) => (
+                                    <TagPill tag={tag()} label={`+#${tag()}`} />
+                                  )}
+                                </Each>
+                              </View>
+                            </View>
+                            <Text class="text-xs text-muted-foreground">
+                              {t("organize.diffBefore")}{" "}
+                              {act().existingTags.length > 0
+                                ? act()
+                                    .existingTags.map((tg) => `#${tg}`)
+                                    .join(" ")
+                                : t("organize.diffNoTags")}
+                              {" → "}
+                              {t("organize.diffAfter")}{" "}
+                              {[...act().existingTags, ...act().addedTags]
+                                .map((tg) => `#${tg}`)
+                                .join(" ")}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </If>
+            </If>
+          </View>
+        </If>
+
+        {/* Module 2: Duplicate Merges */}
+        <If when={showRuleSection("duplicate")}>
+          <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-sm font-semibold text-foreground">
+                    {t("organize.mergeSection")}
+                  </Text>
+                  <Badge
+                    label={t("organize.duplicateCount", {
+                      count: plan().duplicateMerges.length,
+                    })}
+                    variant={
+                      plan().duplicateMerges.length > 0 ? "warning" : "default"
+                    }
+                  />
+                </View>
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.duplicatesHint")}
+                </Text>
+              </View>
               <Switch
-                checked={opts().inferFolderTags}
+                checked={opts().mergeDuplicates}
                 onChange={(e) =>
-                  setOrganizeOption("inferFolderTags", e.checked)
+                  setOrganizeOption("mergeDuplicates", e.checked)
                 }
                 trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
                 thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
               />
             </View>
 
-            <If
-              when={plan().autoTags.length > 0}
-              else={
-                <Text class="text-xs text-muted-foreground">
-                  {t("organize.tagged")}
-                </Text>
-              }
-            >
-              <View class="gap-1.5">
-                <Each of={plan().autoTags.slice(0, MAX_PREVIEW)}>
-                  {(act) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-background px-3 py-2">
-                      <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="line-clamp-1 text-xs font-medium text-foreground">
-                          {act().title}
-                        </Text>
-                        <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
-                          {act().host} · {act().reason}
-                        </Text>
-                      </View>
-                      <View class="flex-row flex-wrap items-center gap-1">
-                        <Each of={act().addedTags}>
-                          {(tag) => (
-                            <TagPill tag={tag()} label={`+#${tag()}`} />
-                          )}
-                        </Each>
-                      </View>
-                    </View>
-                  )}
-                </Each>
-                <If when={plan().autoTags.length > MAX_PREVIEW}>
+            <If when={opts().mergeDuplicates}>
+              <If
+                when={plan().duplicateMerges.length > 0}
+                else={
                   <Text class="text-xs text-muted-foreground">
-                    {t("organize.moreTags", { count: plan().autoTags.length - MAX_PREVIEW })}
+                    {t("organize.noDuplicates")}
                   </Text>
-                </If>
-              </View>
-            </If>
-          </If>
-        </View>
-
-        {/* Module 2: Duplicate Merges */}
-        <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-semibold text-foreground">
-                  {t("organize.mergeSection")}
-                </Text>
-                <Badge
-                  label={t("organize.duplicateCount", { count: plan().duplicateMerges.length })}
-                  variant={
-                    plan().duplicateMerges.length > 0 ? "warning" : "default"
-                  }
+                }
+              >
+                <PaginationBar
+                  prefix="rule-dup"
+                  total={filteredDuplicates().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={dupPage()}
+                  showAll={dupShowAll()}
+                  onPageChange={(next) => dupPage.set(next)}
+                  onToggleShowAll={() => {
+                    dupShowAll.update((v) => !v);
+                    dupPage.set(1);
+                  }}
                 />
-              </View>
-              <Text class="text-xs text-muted-foreground">
-                {t("organize.duplicatesHint")}
-              </Text>
-            </View>
-            <Switch
-              checked={opts().mergeDuplicates}
-              onChange={(e) => setOrganizeOption("mergeDuplicates", e.checked)}
-              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-            />
-          </View>
-
-          <If when={opts().mergeDuplicates}>
-            <If
-              when={plan().duplicateMerges.length > 0}
-              else={
-                <Text class="text-xs text-muted-foreground">
-                  {t("organize.noDuplicates")}
-                </Text>
-              }
-            >
-              <View class="gap-2">
-                <Each of={plan().duplicateMerges.slice(0, MAX_PREVIEW)}>
-                  {(merge) => (
-                    <View class="gap-2 rounded-(--radius) border border-border bg-background p-3">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="line-clamp-1 flex-1 font-mono text-xs text-primary">
-                          {merge().group.canonicalUrl}
-                        </Text>
-                        <Badge
-                          label={t("organize.occurrences", { count: merge().group.variants.length })}
-                          variant="default"
-                        />
-                      </View>
-                      <View class="flex-row flex-wrap gap-1.5">
-                        <Each of={merge().group.variants}>
-                          {(variant) => {
-                            const selected = () =>
-                              merge().chosenTitle === variant().title;
-                            return (
-                              <View
-                                role="button"
-                                onPress={() =>
-                                  setDuplicateTitleChoice(
-                                    merge().group.itemId,
-                                    variant().title,
-                                  )
-                                }
-                                class="flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-1"
-                                classList={{
-                                  "border-primary bg-primary": selected(),
-                                  "border-border bg-card hover:bg-accent":
-                                    !selected(),
-                                }}
-                              >
-                                <Text
-                                  class="text-xs"
-                                  classList={{
-                                    "font-semibold text-primary-foreground":
-                                      selected(),
-                                    "text-foreground": !selected(),
-                                  }}
-                                >
-                                  {selected() ? "✓ " : ""}
-                                  {variant().title}
-                                </Text>
-                                <Text
-                                  class="text-xs"
-                                  classList={{
-                                    "text-primary-foreground/75": selected(),
-                                    "text-muted-foreground": !selected(),
-                                  }}
-                                >
-                                  [{formatSourceLabel(variant().sourceId)}]
+                <If
+                  when={filteredDuplicates().length > 0}
+                  else={
+                    <Text class="py-2 text-xs text-muted-foreground">
+                      {t("organize.noMatches")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-2">
+                    <Each of={visibleDuplicates()}>
+                      {(entry) => {
+                        const merge = () => entry().row;
+                        const excluded = () =>
+                          ruleExcludedIds().has(merge().group.itemId);
+                        return (
+                          <View
+                            testID={`rule-dup-row-${entry().index}`}
+                            class="gap-2 rounded-(--radius) border p-3"
+                            classList={{
+                              "border-border bg-background": !excluded(),
+                              "border-border/70 bg-muted/45 opacity-75":
+                                excluded(),
+                            }}
+                          >
+                            <View class="flex-row flex-wrap items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                                <Badge label={`#${entry().index}`} />
+                                <ExcludeToggleButton
+                                  testID={`rule-toggle-dup-${merge().group.itemId}`}
+                                  excluded={excluded()}
+                                  onPress={() =>
+                                    toggleRuleItemExcluded(
+                                      merge().group.itemId,
+                                    )
+                                  }
+                                />
+                                <Text class="line-clamp-1 flex-1 font-mono text-xs text-primary">
+                                  {merge().group.canonicalUrl}
                                 </Text>
                               </View>
-                            );
-                          }}
-                        </Each>
-                      </View>
-                    </View>
-                  )}
-                </Each>
-              </View>
+                              <View class="flex-row items-center gap-1.5">
+                                <If when={excluded()}>
+                                  <Badge
+                                    label={t("organize.excludedBadge")}
+                                    variant="warning"
+                                  />
+                                </If>
+                                <Badge
+                                  label={t("organize.occurrences", {
+                                    count: merge().group.variants.length,
+                                  })}
+                                  variant="default"
+                                />
+                              </View>
+                            </View>
+                            <Text class="text-xs text-muted-foreground">
+                              {t("organize.diffBefore")} {merge().currentTitle}{" "}
+                              → {t("organize.diffAfter")} {merge().chosenTitle}
+                            </Text>
+                            <View class="flex-row flex-wrap gap-1.5">
+                              <Each of={merge().group.variants}>
+                                {(variant) => {
+                                  const selected = () =>
+                                    merge().chosenTitle === variant().title;
+                                  return (
+                                    <View
+                                      role="button"
+                                      onPress={() =>
+                                        setDuplicateTitleChoice(
+                                          merge().group.itemId,
+                                          variant().title,
+                                        )
+                                      }
+                                      class="flex-row items-center gap-1.5 rounded-(--radius) border px-2 py-1"
+                                      classList={{
+                                        "border-primary bg-primary": selected(),
+                                        "border-border bg-card hover:bg-accent":
+                                          !selected(),
+                                      }}
+                                    >
+                                      <Text
+                                        class="text-xs"
+                                        classList={{
+                                          "font-semibold text-primary-foreground":
+                                            selected(),
+                                          "text-foreground": !selected(),
+                                        }}
+                                      >
+                                        {selected() ? "✓ " : ""}
+                                        {variant().title}
+                                      </Text>
+                                      <Text
+                                        class="text-xs"
+                                        classList={{
+                                          "text-primary-foreground/75":
+                                            selected(),
+                                          "text-muted-foreground": !selected(),
+                                        }}
+                                      >
+                                        [{formatSourceLabel(variant().sourceId)}]
+                                      </Text>
+                                    </View>
+                                  );
+                                }}
+                              </Each>
+                            </View>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </If>
             </If>
-          </If>
-        </View>
+          </View>
+        </If>
 
         {/* Module 3: Title Cleanup */}
-        <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-semibold text-foreground">
-                  {t("organize.cleanSection")}
-                </Text>
-                <Badge
-                  label={t("organize.toClean", { count: plan().titleCleanups.length })}
-                  variant={
-                    plan().titleCleanups.length > 0 ? "accent" : "default"
-                  }
-                />
-              </View>
-              <Text class="text-xs text-muted-foreground">
-                {t("organize.cleanHint")}
-              </Text>
-            </View>
-            <Switch
-              checked={opts().cleanTitles}
-              onChange={(e) => setOrganizeOption("cleanTitles", e.checked)}
-              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-            />
-          </View>
-
-          <If when={opts().cleanTitles}>
-            <If
-              when={plan().titleCleanups.length > 0}
-              else={
+        <If when={showRuleSection("titleClean")}>
+          <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-sm font-semibold text-foreground">
+                    {t("organize.cleanSection")}
+                  </Text>
+                  <Badge
+                    label={t("organize.toClean", {
+                      count: plan().titleCleanups.length,
+                    })}
+                    variant={
+                      plan().titleCleanups.length > 0 ? "accent" : "default"
+                    }
+                  />
+                </View>
                 <Text class="text-xs text-muted-foreground">
-                  {t("organize.cleaned")}
+                  {t("organize.cleanHint")}
                 </Text>
-              }
-            >
-              <View class="gap-1.5">
-                <Each of={plan().titleCleanups.slice(0, MAX_PREVIEW)}>
-                  {(item) => (
-                    <View class="gap-1 rounded-(--radius) border border-border bg-background px-3 py-2">
-                      <View class="flex-row items-center justify-between gap-2">
-                        <Text class="line-clamp-1 flex-1 text-xs text-muted-foreground line-through">
-                          {item().before}
-                        </Text>
-                        <Badge label={item().reason} variant="default" />
-                      </View>
-                      <Text class="line-clamp-1 text-xs font-semibold text-primary">
-                        → {item().after}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
               </View>
+              <Switch
+                checked={opts().cleanTitles}
+                onChange={(e) => setOrganizeOption("cleanTitles", e.checked)}
+                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+              />
+            </View>
+
+            <If when={opts().cleanTitles}>
+              <If
+                when={plan().titleCleanups.length > 0}
+                else={
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.cleaned")}
+                  </Text>
+                }
+              >
+                <PaginationBar
+                  prefix="rule-title"
+                  total={filteredTitleCleanups().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={titlePage()}
+                  showAll={titleShowAll()}
+                  onPageChange={(next) => titlePage.set(next)}
+                  onToggleShowAll={() => {
+                    titleShowAll.update((v) => !v);
+                    titlePage.set(1);
+                  }}
+                />
+                <If
+                  when={filteredTitleCleanups().length > 0}
+                  else={
+                    <Text class="py-2 text-xs text-muted-foreground">
+                      {t("organize.noMatches")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-1.5">
+                    <Each of={visibleTitleCleanups()}>
+                      {(entry) => {
+                        const item = () => entry().row;
+                        const excluded = () =>
+                          ruleExcludedIds().has(item().itemId);
+                        return (
+                          <View
+                            testID={`rule-title-row-${entry().index}`}
+                            class="gap-1 rounded-(--radius) border px-3 py-2"
+                            classList={{
+                              "border-border bg-background": !excluded(),
+                              "border-border/70 bg-muted/45 opacity-75":
+                                excluded(),
+                            }}
+                          >
+                            <View class="flex-row flex-wrap items-center justify-between gap-2">
+                              <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                                <Badge label={`#${entry().index}`} />
+                                <ExcludeToggleButton
+                                  testID={`rule-toggle-title-${item().itemId}`}
+                                  excluded={excluded()}
+                                  onPress={() =>
+                                    toggleRuleItemExcluded(item().itemId)
+                                  }
+                                />
+                                <Text class="line-clamp-1 flex-1 text-xs text-muted-foreground line-through">
+                                  {t("organize.diffBefore")} {item().before}
+                                </Text>
+                              </View>
+                              <View class="flex-row items-center gap-1.5">
+                                <If when={excluded()}>
+                                  <Badge
+                                    label={t("organize.excludedBadge")}
+                                    variant="warning"
+                                  />
+                                </If>
+                                <Badge label={item().reason} variant="default" />
+                              </View>
+                            </View>
+                            <Text class="line-clamp-1 text-xs font-semibold text-primary">
+                              {t("organize.diffAfter")} {item().after}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </If>
             </If>
-          </If>
-        </View>
+          </View>
+        </If>
 
         {/* Module 4: Stale / Temp / Dead Triage */}
-        <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row items-center justify-between gap-3">
-            <View class="flex-1 gap-1">
-              <View class="flex-row items-center gap-2">
-                <Text class="text-sm font-semibold text-foreground">
-                  {t("organize.staleSection")}
-                </Text>
-                <Badge
-                  label={t("organize.toProcess", { count: plan().staleItems.length })}
-                  variant={
-                    plan().staleItems.length > 0 ? "destructive" : "default"
-                  }
-                />
-              </View>
-              <Text class="text-xs text-muted-foreground">
-                {t("organize.staleHint")}
-              </Text>
-            </View>
-            <Switch
-              checked={opts().handleStale}
-              onChange={(e) => setOrganizeOption("handleStale", e.checked)}
-              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-            />
-          </View>
-
-          <If when={opts().handleStale}>
-            <View class="flex-row items-center justify-between border-t border-border pt-2.5">
-              <Text class="text-xs text-muted-foreground">{t("organize.policy")}</Text>
-              <View class="flex-row gap-2">
-                <Button
-                  size="sm"
-                  variant={opts().staleAction === "tag" ? "primary" : "secondary"}
-                  label={t("organize.markChoice")}
-                  onPress={() => setOrganizeOption("staleAction", "tag")}
-                />
-                <Button
-                  size="sm"
-                  variant={opts().staleAction === "hide" ? "primary" : "secondary"}
-                  label={t("organize.hideChoice")}
-                  onPress={() => setOrganizeOption("staleAction", "hide")}
-                />
-              </View>
-            </View>
-
-            <If
-              when={plan().staleItems.length > 0}
-              else={
+        <If when={showRuleSection("stale")}>
+          <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+            <View class="flex-row items-center justify-between gap-3">
+              <View class="min-w-0 flex-1 gap-1">
+                <View class="flex-row flex-wrap items-center gap-2">
+                  <Text class="text-sm font-semibold text-foreground">
+                    {t("organize.staleSection")}
+                  </Text>
+                  <Badge
+                    label={t("organize.toProcess", {
+                      count: plan().staleItems.length,
+                    })}
+                    variant={
+                      plan().staleItems.length > 0 ? "destructive" : "default"
+                    }
+                  />
+                </View>
                 <Text class="text-xs text-muted-foreground">
-                  {t("organize.noStale")}
+                  {t("organize.staleHint")}
                 </Text>
-              }
-            >
-              <View class="gap-1.5">
-                <Each of={plan().staleItems.slice(0, MAX_PREVIEW)}>
-                  {(stale) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-background px-3 py-2">
-                      <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="line-clamp-1 text-xs font-medium text-foreground">
-                          {stale().title}
-                        </Text>
-                        <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
-                          {stale().url}
-                        </Text>
-                      </View>
-                      <Badge label={stale().reason} variant="destructive" />
-                    </View>
-                  )}
-                </Each>
               </View>
+              <Switch
+                checked={opts().handleStale}
+                onChange={(e) => setOrganizeOption("handleStale", e.checked)}
+                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+              />
+            </View>
+
+            <If when={opts().handleStale}>
+              <View class="flex-row flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.policy")}
+                </Text>
+                <View class="flex-row gap-2">
+                  <Button
+                    size="sm"
+                    variant={
+                      opts().staleAction === "tag" ? "primary" : "secondary"
+                    }
+                    label={t("organize.markChoice")}
+                    onPress={() => setOrganizeOption("staleAction", "tag")}
+                  />
+                  <Button
+                    size="sm"
+                    variant={
+                      opts().staleAction === "hide" ? "primary" : "secondary"
+                    }
+                    label={t("organize.hideChoice")}
+                    onPress={() => setOrganizeOption("staleAction", "hide")}
+                  />
+                </View>
+              </View>
+
+              <If
+                when={plan().staleItems.length > 0}
+                else={
+                  <Text class="text-xs text-muted-foreground">
+                    {t("organize.noStale")}
+                  </Text>
+                }
+              >
+                <PaginationBar
+                  prefix="rule-stale"
+                  total={filteredStaleItems().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={stalePage()}
+                  showAll={staleShowAll()}
+                  onPageChange={(next) => stalePage.set(next)}
+                  onToggleShowAll={() => {
+                    staleShowAll.update((v) => !v);
+                    stalePage.set(1);
+                  }}
+                />
+                <If
+                  when={filteredStaleItems().length > 0}
+                  else={
+                    <Text class="py-2 text-xs text-muted-foreground">
+                      {t("organize.noMatches")}
+                    </Text>
+                  }
+                >
+                  <View class="gap-1.5">
+                    <Each of={visibleStaleItems()}>
+                      {(entry) => {
+                        const stale = () => entry().row;
+                        const excluded = () =>
+                          ruleExcludedIds().has(stale().itemId);
+                        return (
+                          <View
+                            testID={`rule-stale-row-${entry().index}`}
+                            class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border px-3 py-2"
+                            classList={{
+                              "border-border bg-background": !excluded(),
+                              "border-border/70 bg-muted/45 opacity-75":
+                                excluded(),
+                            }}
+                          >
+                            <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                              <Badge label={`#${entry().index}`} />
+                              <ExcludeToggleButton
+                                testID={`rule-toggle-stale-${stale().itemId}`}
+                                excluded={excluded()}
+                                onPress={() =>
+                                  toggleRuleItemExcluded(stale().itemId)
+                                }
+                              />
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <Text class="line-clamp-1 text-xs font-medium text-foreground">
+                                  {stale().title}
+                                </Text>
+                                <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                                  {stale().url}
+                                </Text>
+                              </View>
+                            </View>
+                            <View class="flex-row items-center gap-1.5">
+                              <If when={excluded()}>
+                                <Badge
+                                  label={t("organize.excludedBadge")}
+                                  variant="warning"
+                                />
+                              </If>
+                              <Badge
+                                label={stale().reason}
+                                variant="destructive"
+                              />
+                            </View>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </If>
             </If>
-          </If>
-        </View>
+          </View>
+        </If>
       </Scroll>
     </View>
   );

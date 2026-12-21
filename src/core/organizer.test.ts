@@ -6,7 +6,11 @@ import {
   applyOrganizePlan,
   classifyStaleItem,
   cleanBookmarkTitle,
+  collectOrganizeItemIds,
+  collectOrganizeSourceIds,
+  filterOrganizeSection,
   revertOrganizePlan,
+  selectOrganizePlan,
 } from "./organizer";
 import type { HealthState, RawBookmark, Source, UserData } from "./types";
 
@@ -234,5 +238,99 @@ describe("analyzeOrganizePlan, applyOrganizePlan, and revertOrganizePlan", () =>
     // Revert brings localhost back and restores exact previous userData
     const reverted = revertOrganizePlan(nextData, plan);
     expect(reverted).toEqual(baseData);
+  });
+
+  test("Issue #37: supports locating beyond 8 rule items, excluding 3, applying subset, and exact batch undo", () => {
+    const raw12: RawBookmark[] = Array.from({ length: 12 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        sourceId: n % 2 === 0 ? "edge:Default" : "chrome:Profile 1",
+        guid: `r-${n}`,
+        title: `(${n}) Repo ${n} - Google Chrome`,
+        url: `https://github.com/org/repo-${n}`,
+        folderPath: ["书签栏", "开发"],
+        dateAdded: 1797600000000 - n * 1000,
+      };
+    });
+
+    const baseItems = buildLibrary(raw12);
+    const byNum = (n: number) =>
+      baseItems.find((i) => i.url === `https://github.com/org/repo-${n}`)!;
+    const initialUserData: UserData = {
+      [byNum(12).id]: { starred: true, note: "Last rule item note" },
+    };
+    const items = buildLibrary(raw12, initialUserData);
+    const itemByNum = (n: number) =>
+      items.find((i) => i.url === `https://github.com/org/repo-${n}`)!;
+    const fullPlan = analyzeOrganizePlan(items, SOURCES, initialUserData);
+
+    // >8 items present in both autoTags and titleCleanups
+    expect(fullPlan.autoTags).toHaveLength(12);
+    expect(fullPlan.titleCleanups).toHaveLength(12);
+    expect(collectOrganizeSourceIds(fullPlan).sort()).toEqual([
+      "chrome:Profile 1",
+      "edge:Default",
+    ]);
+
+    // Locate item #12 and inspect before/after diff
+    const located12 = filterOrganizeSection(fullPlan.titleCleanups, {
+      itemIdOf: (r) => r.itemId,
+      fieldsOf: (r) => [r.before, r.after, r.host, r.url],
+      query: "#12",
+    });
+    expect(located12).toHaveLength(1);
+    expect(located12[0]?.index).toBe(12);
+    expect(located12[0]?.row.before).toBe("(12) Repo 12 - Google Chrome");
+    expect(located12[0]?.row.after).toBe("Repo 12");
+
+    // Source filtering
+    const edgeOnly = filterOrganizeSection(fullPlan.autoTags, {
+      itemIdOf: (r) => r.itemId,
+      fieldsOf: (r) => [r.title, r.host, r.url],
+      sourceId: "edge:Default",
+    });
+    expect(edgeOnly).toHaveLength(6);
+
+    // Exclude 3 items (#2, #6, #12)
+    const item1 = itemByNum(1);
+    const item2 = itemByNum(2);
+    const item6 = itemByNum(6);
+    const item11 = itemByNum(11);
+    const item12 = itemByNum(12);
+    const excludedIds = new Set([item2.id, item6.id, item12.id]);
+    const selected9 = collectOrganizeItemIds(fullPlan).filter(
+      (id) => !excludedIds.has(id),
+    );
+    const batch9 = selectOrganizePlan(fullPlan, selected9, initialUserData);
+
+    expect(batch9.summary.totalAffectedItems).toBe(9);
+    expect(batch9.autoTags).toHaveLength(9);
+    expect(batch9.titleCleanups).toHaveLength(9);
+    expect(batch9.autoTags.some((a) => excludedIds.has(a.itemId))).toBe(false);
+    expect(batch9.titleCleanups.some((c) => excludedIds.has(c.itemId))).toBe(false);
+
+    // Apply only 9
+    const applied = applyOrganizePlan(initialUserData, batch9);
+    expect(applied[item1.id]?.title).toBe("Repo 1");
+    expect(applied[item1.id]?.tags).toContain("dev");
+    expect(applied[item2.id]).toBeUndefined();
+    expect(applied[item6.id]).toBeUndefined();
+    expect(applied[item12.id]).toEqual(initialUserData[item12.id]);
+
+    // Concurrent edit on excluded #12 must survive undo
+    const afterManualEdit: UserData = {
+      ...applied,
+      [item12.id]: {
+        starred: true,
+        note: "Edited while excluded",
+      },
+    };
+    const reverted = revertOrganizePlan(afterManualEdit, batch9);
+    expect(reverted[item1.id]).toBeUndefined();
+    expect(reverted[item11.id]).toBeUndefined();
+    expect(reverted[item12.id]).toEqual({
+      starred: true,
+      note: "Edited while excluded",
+    });
   });
 });

@@ -8,6 +8,7 @@ import {
   evaluateRules,
   type AutoTagRule,
 } from "./rules";
+import { matchesPinyinQuery } from "./pinyin";
 import type {
   LibraryItem,
   Source,
@@ -16,6 +17,8 @@ import type {
 } from "./types";
 
 export type StaleAction = "tag" | "hide";
+export type RuleChangeKind = "autoTag" | "duplicate" | "titleClean" | "stale";
+export type RuleSelectionFilter = "all" | "selected" | "excluded";
 
 export interface OrganizeOptions {
   autoTag: boolean;
@@ -41,12 +44,16 @@ export interface TitleCleanupAction {
   after: string;
   reason: string;
   host: string;
+  url: string;
+  sourceIds: string[];
 }
 
 export interface AutoTagAction {
   itemId: string;
   title: string;
   host: string;
+  url: string;
+  sourceIds: string[];
   existingTags: string[];
   addedTags: string[];
   reason: string;
@@ -56,14 +63,22 @@ export interface DuplicateMergeAction {
   group: DuplicateGroup;
   currentTitle: string;
   chosenTitle: string;
+  sourceIds: string[];
 }
 
 export interface StaleItemAction {
   itemId: string;
   title: string;
   url: string;
+  sourceIds: string[];
   reason: string;
   action: StaleAction;
+}
+
+export interface IndexedOrganizeRow<T> {
+  row: T;
+  /** 1-based position in the full section list. */
+  index: number;
 }
 
 export interface OrganizeSummary {
@@ -454,6 +469,8 @@ export function analyzeOrganizePlan(
       baselineUntagged += 1;
     }
 
+    const itemSourceIds = Array.from(new Set(item.occurrences.map((o) => o.sourceId)));
+
     // 1. Duplicate title merge
     const dupGroup = duplicateById.get(item.id);
     let handledTitleViaDup = false;
@@ -469,6 +486,7 @@ export function analyzeOrganizePlan(
             group: dupGroup,
             currentTitle: item.title,
             chosenTitle,
+            sourceIds: itemSourceIds,
           });
           const entry = ensurePatchEntry(item.id);
           entry.title = chosenTitle;
@@ -496,6 +514,8 @@ export function analyzeOrganizePlan(
             after: cleaned.cleaned,
             reason: cleaned.reason,
             host: item.host,
+            url: item.url,
+            sourceIds: itemSourceIds,
           });
           const entry = ensurePatchEntry(item.id);
           entry.title = cleaned.cleaned;
@@ -546,6 +566,8 @@ export function analyzeOrganizePlan(
         itemId: item.id,
         title: item.title,
         host: item.host,
+        url: item.url,
+        sourceIds: itemSourceIds,
         existingTags: effectiveTags,
         addedTags: candidateTags,
         reason: candidateReasons.join(" + "),
@@ -570,6 +592,7 @@ export function analyzeOrganizePlan(
             itemId: item.id,
             title: item.title,
             url: item.url,
+            sourceIds: itemSourceIds,
             reason: staleReason,
             action: options.staleAction,
           });
@@ -623,6 +646,187 @@ export function analyzeOrganizePlan(
     staleItems,
     summary: {
       totalAffectedItems: affectedItemIds.size,
+      autoTagCount: autoTags.length,
+      tagsAddedCount,
+      duplicateMergeCount: duplicateMerges.length,
+      titleCleanCount: titleCleanups.length,
+      staleCount: staleItems.length,
+      healthBefore,
+      healthAfter,
+    },
+    userDataPatch,
+    previousUserData,
+    createdIds,
+  };
+}
+
+function matchesRuleField(text: string | undefined, q: string): boolean {
+  if (!text) return false;
+  if (text.toLowerCase().includes(q)) return true;
+  if (/^[a-z]{2,}$/.test(q) && matchesPinyinQuery(text, q)) return true;
+  return false;
+}
+
+/**
+ * Collects unique item IDs affected across all sections of an `OrganizePlan`.
+ */
+export function collectOrganizeItemIds(plan: OrganizePlan): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (id: string) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  };
+  for (const row of plan.autoTags) push(row.itemId);
+  for (const row of plan.duplicateMerges) push(row.group.itemId);
+  for (const row of plan.titleCleanups) push(row.itemId);
+  for (const row of plan.staleItems) push(row.itemId);
+  return out;
+}
+
+/**
+ * Collects unique source IDs appearing in an `OrganizePlan`.
+ */
+export function collectOrganizeSourceIds(plan: OrganizePlan): string[] {
+  const seen = new Set<string>();
+  const pushAll = (ids: readonly string[]) => {
+    for (const id of ids) seen.add(id);
+  };
+  for (const row of plan.autoTags) pushAll(row.sourceIds);
+  for (const row of plan.duplicateMerges) pushAll(row.sourceIds);
+  for (const row of plan.titleCleanups) pushAll(row.sourceIds);
+  for (const row of plan.staleItems) pushAll(row.sourceIds);
+  return Array.from(seen);
+}
+
+/**
+ * Filters a rule-organize section while keeping each entry's original 1-based `#index`.
+ */
+export function filterOrganizeSection<T extends { sourceIds: string[] }>(
+  rows: readonly T[],
+  options: {
+    itemIdOf: (row: T) => string;
+    fieldsOf: (row: T) => readonly (string | undefined)[];
+    query?: string;
+    sourceId?: string | null;
+    selectionState?: RuleSelectionFilter;
+    excludedIds?: ReadonlySet<string>;
+  },
+): IndexedOrganizeRow<T>[] {
+  const sourceId =
+    options.sourceId && options.sourceId !== "all" ? options.sourceId : null;
+  const selectionState = options.selectionState ?? "all";
+  const excluded = options.excludedIds;
+  const q = (options.query ?? "").trim().toLowerCase();
+  const indexMatch = q.match(/^#(\d+)$/);
+  const targetIndex = indexMatch ? Number(indexMatch[1]) : null;
+
+  const out: IndexedOrganizeRow<T>[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const oneBased = i + 1;
+    const itemId = options.itemIdOf(row);
+    if (sourceId && !row.sourceIds.includes(sourceId)) continue;
+    if (selectionState === "selected" && excluded?.has(itemId)) continue;
+    if (selectionState === "excluded" && !excluded?.has(itemId)) continue;
+
+    if (q) {
+      const hitIndex = targetIndex !== null && oneBased === targetIndex;
+      const hitText =
+        matchesRuleField(itemId, q) ||
+        options.fieldsOf(row).some((f) => matchesRuleField(f, q));
+      if (!hitIndex && !hitText) continue;
+    }
+
+    out.push({ row, index: oneBased });
+  }
+  return out;
+}
+
+/**
+ * Builds an exact batch `OrganizePlan` containing ONLY the selected item IDs,
+ * with `userDataPatch`, `previousUserData`, and `createdIds` strictly scoped so
+ * unselected items are never modified or reverted by undo.
+ */
+export function selectOrganizePlan(
+  plan: OrganizePlan,
+  selectedIds: ReadonlySet<string> | readonly string[],
+  liveUserData?: UserData,
+): OrganizePlan {
+  const selectedSet =
+    selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
+  const autoTags = plan.autoTags.filter((a) => selectedSet.has(a.itemId));
+  const duplicateMerges = plan.duplicateMerges.filter((m) =>
+    selectedSet.has(m.group.itemId),
+  );
+  const titleCleanups = plan.titleCleanups.filter((c) =>
+    selectedSet.has(c.itemId),
+  );
+  const staleItems = plan.staleItems.filter((s) => selectedSet.has(s.itemId));
+
+  const affectedIds = new Set<string>();
+  for (const row of autoTags) affectedIds.add(row.itemId);
+  for (const row of duplicateMerges) affectedIds.add(row.group.itemId);
+  for (const row of titleCleanups) affectedIds.add(row.itemId);
+  for (const row of staleItems) affectedIds.add(row.itemId);
+
+  const createdLookup = new Set(plan.createdIds);
+  const userDataPatch: UserData = {};
+  const previousUserData: UserData = {};
+  const createdIds: string[] = [];
+
+  for (const id of affectedIds) {
+    const patch = plan.userDataPatch[id];
+    if (!patch) continue;
+
+    if (liveUserData) {
+      const liveMeta = liveUserData[id];
+      if (liveMeta) {
+        previousUserData[id] = cloneMeta(liveMeta);
+      } else {
+        createdIds.push(id);
+      }
+      userDataPatch[id] = {
+        ...(liveMeta ? cloneMeta(liveMeta) : {}),
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.tags !== undefined ? { tags: [...patch.tags] } : {}),
+        ...(patch.hidden !== undefined ? { hidden: patch.hidden } : {}),
+      };
+    } else {
+      userDataPatch[id] = cloneMeta(patch);
+      if (plan.previousUserData[id]) {
+        previousUserData[id] = cloneMeta(plan.previousUserData[id]!);
+      } else if (createdLookup.has(id)) {
+        createdIds.push(id);
+      }
+    }
+  }
+
+  const tagsAddedCount = autoTags.reduce((acc, a) => acc + a.addedTags.length, 0);
+  const totalInPlan = plan.summary.totalAffectedItems;
+  const selectedCount = affectedIds.size;
+  const healthBefore = plan.summary.healthBefore;
+  const healthAfter =
+    selectedCount === 0
+      ? healthBefore
+      : selectedCount >= totalInPlan
+        ? plan.summary.healthAfter
+        : Math.round(
+            healthBefore +
+              ((plan.summary.healthAfter - healthBefore) * selectedCount) /
+                Math.max(1, totalInPlan),
+          );
+
+  return {
+    options: { ...plan.options },
+    autoTags,
+    duplicateMerges,
+    titleCleanups,
+    staleItems,
+    summary: {
+      totalAffectedItems: selectedCount,
       autoTagCount: autoTags.length,
       tagsAddedCount,
       duplicateMergeCount: duplicateMerges.length,
