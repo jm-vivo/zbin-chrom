@@ -126,6 +126,8 @@ describe("书签中枢 App E2E", () => {
       true,
     );
     await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:rule-apply-confirm"), { timeout: 5000 });
+    await app.press("id:confirm-apply-rule-btn");
     await app.waitUntil(() => app.shows("id:organize-report-banner"), {
       timeout: 5000,
     });
@@ -981,6 +983,97 @@ describe("方案 16 · 书签库", () => {
     await app.waitUntil(() => !app.shows("id:ai-confirm-panel"), { timeout: 5000 });
   });
 
+  test("Issue #37: locates last rule suggestion past 8, excludes 3, applies exact batch, and undoes cleanly", async () => {
+    const app = await open("./App.tsx", {
+      width: 1200,
+      height: 820,
+      platform: "macos",
+      locale: "zh-CN",
+    });
+    await app.waitUntil(() => app.shows("id:pick-import-btn"));
+
+    const links = Array.from({ length: 12 }, (_, idx) => {
+      const n = idx + 1;
+      return `    <DT><A HREF="https://github.com/org/repo-${n}" ADD_DATE="${1797600000 + n}">(${n}) Repo ${n} - Google Chrome</A>`;
+    }).join("\n");
+    const html12 = `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>\n  <DT><H3>开发</H3>\n  <DL><p>\n${links}\n  </DL><p>\n</DL><p>`;
+
+    app.onPick(() => [
+      {
+        name: "batch12.html",
+        type: "text/html",
+        data: new TextEncoder().encode(html12),
+      },
+    ]);
+    await app.press("id:pick-import-btn");
+    await app.waitUntil(() => app.texts().some((t) => t.includes("Repo 1")), {
+      timeout: 5000,
+    });
+
+    await app.press("id:nav-organize-page");
+    await app.waitUntil(() => app.shows("id:rule-review-toolbar"), {
+      timeout: 5000,
+    });
+
+    expect(app.shows("id:rule-tag-last-page-btn")).toBe(true);
+    expect(app.shows("id:rule-tag-row-12")).toBe(false);
+
+    await app.press("id:rule-tag-last-page-btn");
+    await app.waitUntil(() => app.shows("id:rule-tag-row-12"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("Repo 12"))).toBe(true);
+
+    await app.press("id:rule-tag-show-all-btn");
+    await app.waitUntil(() => app.shows("id:rule-tag-row-1") && app.shows("id:rule-tag-row-12"), {
+      timeout: 5000,
+    });
+
+    await app.type("id:rule-review-search", "#12");
+    await app.waitUntil(() => app.shows("id:rule-tag-row-12") && !app.shows("id:rule-tag-row-1"), {
+      timeout: 5000,
+    });
+    await app.press("id:rule-clear-filter-btn");
+    await app.waitUntil(() => app.shows("id:rule-tag-row-1"), {
+      timeout: 5000,
+    });
+
+    const id1 = fnv1aHex("https://github.com/org/repo-1");
+    const id2 = fnv1aHex("https://github.com/org/repo-2");
+    const id12 = fnv1aHex("https://github.com/org/repo-12");
+
+    await app.press(`id:rule-toggle-tag-${id1}`);
+    await app.press(`id:rule-toggle-tag-${id2}`);
+    await app.press(`id:rule-toggle-tag-${id12}`);
+
+    await app.waitUntil(
+      () => app.texts().some((t) => t.includes("已选 9 / 12 条")),
+      { timeout: 5000 },
+    );
+    expect(app.texts().some((t) => t.includes("已排除 3 条"))).toBe(true);
+
+    await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:rule-apply-confirm"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("将优化 9 条书签"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("排除 3 条保持原样"))).toBe(true);
+
+    await app.press("id:confirm-apply-rule-btn");
+    await app.waitUntil(() => app.shows("id:organize-report-banner"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("已自动整理 9 条书签"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("保留 3 条未应用"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("撤销上次批次（9 条）"))).toBe(true);
+
+    await app.press("id:undo-auto-organize-btn");
+    await app.waitUntil(() => !app.shows("id:organize-report-banner"), {
+      timeout: 5000,
+    });
+    expect(app.texts().some((t) => t.includes("已选 9 / 12 条"))).toBe(true);
+  });
+
   test("Issue #36: previews dedupe rule changes, supports cancel, apply, and rollback preserving stars and notes", async () => {
     const app = await openLibrary(1200, 760, "zh-CN");
     await app.press("id:nav-starred");
@@ -1749,6 +1842,8 @@ describe("Issue #22 (D04) · 备份版本化与写入失败保护 E2E", () => {
     await app.press("id:nav-organize-page");
     await app.waitUntil(() => app.shows("id:run-auto-organize-btn"));
     await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:rule-apply-confirm"), { timeout: 5000 });
+    await app.press("id:confirm-apply-rule-btn");
     await app.waitUntil(() => app.shows("id:organize-report-banner"));
     expect(app.texts().some((t) => t.includes("rule-organize.json"))).toBe(true);
 
@@ -1838,6 +1933,8 @@ describe("Issue #22 (D04) · 备份版本化与写入失败保护 E2E", () => {
     await app.press("id:nav-organize-page");
     await app.waitUntil(() => app.shows("id:run-auto-organize-btn"));
     await app.press("id:run-auto-organize-btn");
+    await app.waitUntil(() => app.shows("id:rule-apply-confirm"), { timeout: 5000 });
+    await app.press("id:confirm-apply-rule-btn");
     await app.waitUntil(() => app.shows("id:rule-organize-error-banner"), { timeout: 5000 });
     expect(app.shows("id:organize-report-banner")).toBe(false);
     expect(app.shows("id:retry-rule-organize-btn")).toBe(true);

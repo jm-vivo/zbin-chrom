@@ -1,12 +1,22 @@
 import { basename } from "path";
 import { t, type TranslationKey } from "nsh/i18n";
-import { effect, Scroll, Text, untracked, View } from "nsh";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input, Switch } from "nsh/base";
 import { formatRelativeTime } from "../components/format";
 import {
   AI_ORGANIZE_PRESETS,
+  filterAiPlanItemsIndexed,
+  type AiChangeType,
   type AiOrganizeScope,
+  type ReviewSelectionFilter,
 } from "../core/ai-organize";
+import {
+  collectOrganizeItemIds,
+  collectOrganizeSourceIds,
+  filterOrganizeSection,
+  type RuleChangeKind,
+  type RuleSelectionFilter,
+} from "../core/organizer";
 import {
   describeProviderService,
   formatProviderRowSubtitle,
@@ -18,7 +28,9 @@ import {
   aiConsentPlan,
   aiApplyError,
   aiError,
+  aiExcludedCount,
   aiExcludedDomainsText,
+  aiExcludedIds,
   aiExcludedSourceIds,
   aiInstruction,
   aiPendingPlan,
@@ -31,6 +43,7 @@ import {
   aiRunning,
   aiScope,
   aiScopeResolution,
+  aiSelectedCount,
   aiTargetCount,
   appLocale,
   applyPendingAiPlan,
@@ -41,11 +54,14 @@ import {
   canUndoOrganize,
   describePersistenceError,
   clearAiExclusions,
+  clearAiReviewExclusions,
+  clearRuleExclusions,
   discardPendingAiPlan,
   dismissAiApplyError,
   dismissRuleOrganizeError,
   formatSourceLabel,
   hasActiveLibraryFilter,
+  lastAppliedBatchCount,
   lastOrganizeReport,
   openBackupRecoverySettings,
   offlineConsentPlan,
@@ -55,23 +71,33 @@ import {
   refreshAiProviders,
   retryApplyPendingAiPlan,
   retryRuleOrganize,
+  ruleExcludedCount,
+  ruleExcludedIds,
   ruleOrganizeError,
+  ruleSelectedCount,
+  ruleSelectedPlan,
   requestAiOrganizeConfirm,
   runAutoOrganize,
+  selectOnlyAiItems,
+  selectOnlyRuleItems,
   setActivePage,
   setActiveView,
   setAiAllowFallback,
   setAiExcludedDomainsText,
   setAiFetchSiteInfo,
   setAiInstruction,
+  setAiItemsExcluded,
   setAiProviderChoice,
   setAiScope,
   setDuplicateTitleChoice,
   setOrganizeOption,
+  setRuleItemsExcluded,
   startAiOrganize,
   toggleAiAuthorizedFallback,
   toggleAiExcludedDomain,
   toggleAiExcludedSource,
+  toggleAiItemExcluded,
+  toggleRuleItemExcluded,
   undoLastOrganize,
   xSources,
 } from "../store";
@@ -80,9 +106,138 @@ import { Button } from "../ui/Button";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { TagPill } from "../ui/TagPill";
 
-const MAX_PREVIEW = 8;
-const MAX_AI_PREVIEW = 16;
+const AI_PAGE_SIZE = 16;
+const RULE_PAGE_SIZE = 8;
 const MAX_DOMAIN_CHIPS = 8;
+
+const AI_TYPE_CHOICES: readonly { id: AiChangeType | "all"; label: TranslationKey }[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "title", label: "organize.typeTitle" },
+  { id: "tags", label: "organize.typeTags" },
+  { id: "summary", label: "organize.typeSummary" },
+  { id: "dead", label: "organize.typeDead" },
+];
+
+const RULE_TYPE_CHOICES: readonly { id: RuleChangeKind | "all"; label: TranslationKey }[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "autoTag", label: "organize.typeAutoTag" },
+  { id: "duplicate", label: "organize.typeDuplicate" },
+  { id: "titleClean", label: "organize.typeTitleClean" },
+  { id: "stale", label: "organize.typeStale" },
+];
+
+const SELECTION_CHOICES: readonly { id: ReviewSelectionFilter; label: TranslationKey }[] = [
+  { id: "all", label: "organize.filterAll" },
+  { id: "selected", label: "organize.filterSelected" },
+  { id: "excluded", label: "organize.filterExcluded" },
+];
+
+function clampPage(page: number, totalItems: number, pageSize: number): number {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  return Math.max(1, Math.min(page, totalPages));
+}
+
+function PaginationBar(props: {
+  prefix: string;
+  total: number;
+  pageSize: number;
+  page: number;
+  showAll: boolean;
+  onPageChange: (next: number) => void;
+  onToggleShowAll: () => void;
+}) {
+  const totalPages = () => Math.max(1, Math.ceil(props.total / props.pageSize));
+  const currentPage = () => clampPage(props.page, props.total, props.pageSize);
+  const start = () => (props.total === 0 ? 0 : (currentPage() - 1) * props.pageSize + 1);
+  const end = () =>
+    props.showAll ? props.total : Math.min(props.total, currentPage() * props.pageSize);
+
+  return (
+    <If when={props.total > props.pageSize}>
+      <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-muted/40 px-2.5 py-1.5">
+        <Text class="font-mono text-xs text-muted-foreground">
+          {props.showAll
+            ? t("organize.allShown", { count: props.total })
+            : t("organize.pageInfo", {
+                page: currentPage(),
+                pages: totalPages(),
+                start: start(),
+                end: end(),
+                total: props.total,
+              })}
+        </Text>
+        <View class="flex-row flex-wrap items-center gap-1.5">
+          <If when={!props.showAll}>
+            <Button
+              testID={`${props.prefix}-prev-page-btn`}
+              size="sm"
+              variant="ghost"
+              disabled={currentPage() <= 1}
+              label={t("organize.prevPage")}
+              onPress={() => props.onPageChange(Math.max(1, currentPage() - 1))}
+            />
+            <Button
+              testID={`${props.prefix}-next-page-btn`}
+              size="sm"
+              variant="ghost"
+              disabled={currentPage() >= totalPages()}
+              label={t("organize.nextPage")}
+              onPress={() => props.onPageChange(Math.min(totalPages(), currentPage() + 1))}
+            />
+            <Button
+              testID={`${props.prefix}-last-page-btn`}
+              size="sm"
+              variant="secondary"
+              disabled={currentPage() >= totalPages()}
+              label={t("organize.lastPage")}
+              onPress={() => props.onPageChange(totalPages())}
+            />
+          </If>
+          <Button
+            testID={`${props.prefix}-show-all-btn`}
+            size="sm"
+            variant={props.showAll ? "primary" : "secondary"}
+            label={
+              props.showAll
+                ? t("organize.paginate")
+                : t("organize.showAll", { count: props.total })
+            }
+            onPress={() => props.onToggleShowAll()}
+          />
+        </View>
+      </View>
+    </If>
+  );
+}
+
+function ExcludeToggleButton(props: {
+  testID: string;
+  excluded: boolean;
+  onPress: () => void;
+}) {
+  return (
+    <View
+      testID={props.testID}
+      role="button"
+      onPress={() => props.onPress()}
+      class="flex-row items-center gap-1 rounded-(--radius) border px-2 py-0.5 transition-colors"
+      classList={{
+        "border-primary/40 bg-accent hover:bg-accent/80": !props.excluded,
+        "border-border bg-muted hover:bg-card": props.excluded,
+      }}
+    >
+      <Text
+        class="text-xs font-medium"
+        classList={{
+          "text-accent-foreground": !props.excluded,
+          "text-muted-foreground": props.excluded,
+        }}
+      >
+        {props.excluded ? `○ ${t("organize.excludeItem")}` : `✓ ${t("organize.includeItem")}`}
+      </Text>
+    </View>
+  );
+}
 
 const SCOPE_CHOICES: readonly { id: AiOrganizeScope; label: TranslationKey }[] = [
   { id: "filtered", label: "organize.filtered" },
@@ -105,6 +260,29 @@ function scopeDisplayLabel(scope: AiOrganizeScope): string {
 }
 
 export function OrganizePage() {
+  const aiSearch = signal("");
+  const aiSourceFilter = signal<string>("all");
+  const aiTypeFilter = signal<AiChangeType | "all">("all");
+  const aiSelectionFilter = signal<ReviewSelectionFilter>("all");
+  const aiPage = signal(1);
+  const aiShowAll = signal(false);
+  const confirmAiOpen = signal(false);
+
+  const ruleSearch = signal("");
+  const ruleSourceFilter = signal<string>("all");
+  const ruleTypeFilter = signal<RuleChangeKind | "all">("all");
+  const ruleSelectionFilter = signal<RuleSelectionFilter>("all");
+  const confirmRuleOpen = signal(false);
+
+  const autoTagPage = signal(1);
+  const autoTagShowAll = signal(false);
+  const dupPage = signal(1);
+  const dupShowAll = signal(false);
+  const cleanPage = signal(1);
+  const cleanShowAll = signal(false);
+  const stalePage = signal(1);
+  const staleShowAll = signal(false);
+
   effect(() => {
     untracked(() => {
       if (aiProvidersCheckedAt() === null) {
@@ -114,9 +292,96 @@ export function OrganizePage() {
   });
 
   const plan = () => organizePlan();
+  const selectedPlan = () => ruleSelectedPlan();
+  const selectedSummary = () => selectedPlan().summary;
   const summary = () => plan().summary;
   const opts = () => organizeOptions();
   const hasChanges = () => summary().totalAffectedItems > 0;
+  const allRuleIds = () => collectOrganizeItemIds(plan());
+  const ruleSources = () => collectOrganizeSourceIds(plan());
+  const filteredAutoTags = () =>
+    ruleTypeFilter() !== "all" && ruleTypeFilter() !== "autoTag"
+      ? []
+      : filterOrganizeSection(plan().autoTags, {
+          itemIdOf: (r) => r.itemId,
+          fieldsOf: (r) => [r.title, r.host, r.reason, ...r.addedTags],
+          query: ruleSearch(),
+          sourceId: ruleSourceFilter(),
+          selectionState: ruleSelectionFilter(),
+          excludedIds: ruleExcludedIds(),
+        });
+  const filteredDuplicates = () =>
+    ruleTypeFilter() !== "all" && ruleTypeFilter() !== "duplicate"
+      ? []
+      : filterOrganizeSection(plan().duplicateMerges, {
+          itemIdOf: (r) => r.group.itemId,
+          fieldsOf: (r) => [
+            r.group.canonicalUrl,
+            r.chosenTitle,
+            r.currentTitle,
+            ...r.group.variants.map((v) => v.title),
+          ],
+          query: ruleSearch(),
+          sourceId: ruleSourceFilter(),
+          selectionState: ruleSelectionFilter(),
+          excludedIds: ruleExcludedIds(),
+        });
+  const filteredCleanups = () =>
+    ruleTypeFilter() !== "all" && ruleTypeFilter() !== "titleClean"
+      ? []
+      : filterOrganizeSection(plan().titleCleanups, {
+          itemIdOf: (r) => r.itemId,
+          fieldsOf: (r) => [r.before, r.after, r.host, r.reason],
+          query: ruleSearch(),
+          sourceId: ruleSourceFilter(),
+          selectionState: ruleSelectionFilter(),
+          excludedIds: ruleExcludedIds(),
+        });
+  const filteredStale = () =>
+    ruleTypeFilter() !== "all" && ruleTypeFilter() !== "stale"
+      ? []
+      : filterOrganizeSection(plan().staleItems, {
+          itemIdOf: (r) => r.itemId,
+          fieldsOf: (r) => [r.title, r.url, r.reason],
+          query: ruleSearch(),
+          sourceId: ruleSourceFilter(),
+          selectionState: ruleSelectionFilter(),
+          excludedIds: ruleExcludedIds(),
+        });
+  const filteredRuleIds = () =>
+    Array.from(
+      new Set([
+        ...filteredAutoTags().map((e) => e.row.itemId),
+        ...filteredDuplicates().map((e) => e.row.group.itemId),
+        ...filteredCleanups().map((e) => e.row.itemId),
+        ...filteredStale().map((e) => e.row.itemId),
+      ]),
+    );
+  const pageSlice = <T,>(list: readonly T[], page: number, pageSize: number, showAll: boolean): T[] => {
+    if (showAll || list.length <= pageSize) return [...list];
+    const p = clampPage(page, list.length, pageSize);
+    return list.slice((p - 1) * pageSize, p * pageSize);
+  };
+  const aiFilteredItems = () => {
+    const p = aiPendingPlan();
+    if (!p) return [];
+    return filterAiPlanItemsIndexed(p.items, {
+      query: aiSearch(),
+      sourceId: aiSourceFilter(),
+      changeType: aiTypeFilter(),
+      selectionState: aiSelectionFilter(),
+      excludedIds: aiExcludedIds(),
+    });
+  };
+  const aiSources = () => {
+    const p = aiPendingPlan();
+    if (!p) return [];
+    const set = new Set<string>();
+    for (const item of p.items) {
+      for (const sid of item.sourceIds) set.add(sid);
+    }
+    return Array.from(set);
+  };
   const enabledProviders = () => aiProviderInstances().filter((p) => p.enabled);
   const selectedGoogle = () => enabledProviders().find((p) => p.id === aiProviderChoice() && p.kind === "google");
   const scopeRes = () => aiScopeResolution();
@@ -175,7 +440,11 @@ export function OrganizePage() {
               size="sm"
               variant="secondary"
               disabled={batchApplying()}
-              label={t("organize.undo")}
+              label={
+                lastAppliedBatchCount() > 0
+                  ? t("organize.undoBatch", { count: lastAppliedBatchCount() })
+                  : t("organize.undo")
+              }
               onPress={() => {
                 void undoLastOrganize();
               }}
@@ -185,16 +454,16 @@ export function OrganizePage() {
             testID="run-auto-organize-btn"
             size="sm"
             variant="secondary"
-            disabled={!hasChanges() || batchApplying()}
+            disabled={ruleSelectedCount() === 0 || batchApplying()}
             label={
               batchApplying()
                 ? t("organize.applying")
                 : hasChanges()
-                  ? t("organize.runRules", { count: summary().totalAffectedItems })
+                  ? t("organize.runSelected", { count: ruleSelectedCount() })
                   : t("organize.done")
             }
             onPress={() => {
-              void runAutoOrganize();
+              confirmRuleOpen.set(true);
             }}
           />
           <Button
@@ -284,6 +553,9 @@ export function OrganizePage() {
                     ? t("organize.aiDetails", { titles: report().summary.titleCleanCount }) +
                       (report().summary.staleCount ? t("organize.dead", { count: report().summary.staleCount }) : "")
                     : t("organize.stats", { tags: report().summary.tagsAddedCount, groups: report().summary.duplicateMergeCount, titles: report().summary.titleCleanCount, archived: report().summary.staleCount })}
+                  {(report().remainingCount ?? 0) > 0
+                    ? t("organize.remainingNotice", { count: report().remainingCount ?? 0 })
+                    : ""}
                   {report().backupPath
                     ? t("backup.savedFile", { file: basename(report().backupPath!) })
                     : ""}
@@ -1074,16 +1346,166 @@ export function OrganizePage() {
                       testID="apply-ai-plan-btn"
                       size="sm"
                       variant="primary"
-                      disabled={batchApplying()}
+                      disabled={aiSelectedCount() === 0 || batchApplying()}
                       label={
                         batchApplying()
                           ? t("organize.applying")
-                          : t("organize.apply", { count: pending().items.length })
+                          : t("organize.applySelected", { count: aiSelectedCount() })
                       }
                       onPress={() => {
-                        void applyPendingAiPlan();
+                        confirmAiOpen.set(true);
                       }}
                     />
+                  </View>
+                </View>
+
+                <If when={confirmAiOpen()}>
+                  <View
+                    testID="ai-apply-confirm"
+                    class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-primary/45 bg-accent/60 p-2.5"
+                  >
+                    <View class="min-w-0 flex-1 gap-0.5">
+                      <Text class="text-xs font-semibold text-foreground">
+                        {t("organize.confirmAiTitle")}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {t("organize.confirmAiBody", {
+                          selected: aiSelectedCount(),
+                          excluded: aiExcludedCount(),
+                        })}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        label={t("dedupe.cancel")}
+                        onPress={() => confirmAiOpen.set(false)}
+                      />
+                      <Button
+                        testID="confirm-apply-ai-btn"
+                        size="sm"
+                        variant="primary"
+                        disabled={aiSelectedCount() === 0 || batchApplying()}
+                        label={t("organize.confirmApplyBtn", { count: aiSelectedCount() })}
+                        onPress={() => {
+                          confirmAiOpen.set(false);
+                          void applyPendingAiPlan();
+                        }}
+                      />
+                    </View>
+                  </View>
+                </If>
+
+                <View testID="ai-review-toolbar" class="gap-2 rounded-(--radius) border border-border bg-card p-2.5">
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <Input
+                      testID="ai-review-search"
+                      value={aiSearch()}
+                      placeholder={t("organize.searchPlaceholder")}
+                      onChange={(e) => {
+                        aiSearch.set(e.value);
+                        aiPage.set(1);
+                      }}
+                      class="min-w-48 flex-1 rounded-(--radius) border border-input bg-background px-2.5 py-1.5 text-xs text-foreground"
+                    />
+                    <Badge
+                      variant="accent"
+                      label={t("organize.selectedCount", {
+                        selected: aiSelectedCount(),
+                        total: pending().items.length,
+                      })}
+                    />
+                    <If when={aiExcludedCount() > 0}>
+                      <Badge
+                        variant="warning"
+                        label={t("organize.excludedCount", { count: aiExcludedCount() })}
+                      />
+                    </If>
+                  </View>
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    <Each of={AI_TYPE_CHOICES}>
+                      {(choice) => (
+                        <Button
+                          size="sm"
+                          variant={aiTypeFilter() === choice().id ? "primary" : "ghost"}
+                          label={t(choice().label)}
+                          onPress={() => {
+                            aiTypeFilter.set(choice().id);
+                            aiPage.set(1);
+                          }}
+                        />
+                      )}
+                    </Each>
+                    <Each of={SELECTION_CHOICES}>
+                      {(choice) => (
+                        <Button
+                          size="sm"
+                          variant={aiSelectionFilter() === choice().id ? "primary" : "ghost"}
+                          label={t(choice().label)}
+                          onPress={() => {
+                            aiSelectionFilter.set(choice().id);
+                            aiPage.set(1);
+                          }}
+                        />
+                      )}
+                    </Each>
+                    <If when={aiSources().length > 1}>
+                      <Each of={aiSources()}>
+                        {(sid) => (
+                          <Button
+                            size="sm"
+                            variant={aiSourceFilter() === sid() ? "primary" : "ghost"}
+                            label={formatSourceLabel(sid())}
+                            onPress={() => {
+                              aiSourceFilter.set(aiSourceFilter() === sid() ? "all" : sid());
+                              aiPage.set(1);
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </If>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label={t("organize.selectVisible")}
+                      onPress={() => setAiItemsExcluded(aiFilteredItems().map((e) => e.item.itemId), false)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      label={t("organize.excludeVisible")}
+                      onPress={() => setAiItemsExcluded(aiFilteredItems().map((e) => e.item.itemId), true)}
+                    />
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      label={t("organize.onlyThisBatch")}
+                      onPress={() => selectOnlyAiItems(aiFilteredItems().map((e) => e.item.itemId))}
+                    />
+                    <If when={aiExcludedCount() > 0}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        label={t("organize.restoreExcluded", { count: aiExcludedCount() })}
+                        onPress={() => clearAiReviewExclusions()}
+                      />
+                    </If>
+                    <If when={aiSearch().trim() || aiSourceFilter() !== "all" || aiTypeFilter() !== "all" || aiSelectionFilter() !== "all"}>
+                      <Button
+                        testID="ai-clear-filter-btn"
+                        size="sm"
+                        variant="ghost"
+                        label={t("organize.clearFilter")}
+                        onPress={() => {
+                          aiSearch.set("");
+                          aiSourceFilter.set("all");
+                          aiTypeFilter.set("all");
+                          aiSelectionFilter.set("all");
+                          aiPage.set(1);
+                        }}
+                      />
+                    </If>
                   </View>
                 </View>
 
@@ -1135,59 +1557,106 @@ export function OrganizePage() {
                 </If>
 
                 <View class="gap-2">
-                  <Each of={pending().items.slice(0, MAX_AI_PREVIEW)}>
-                    {(row) => (
-                      <View class="gap-1.5 rounded-(--radius) border border-border bg-card p-2.5">
-                        <View class="flex-row items-start justify-between gap-2">
-                          <View class="min-w-0 flex-1 gap-0.5">
-                            <Text class="line-clamp-1 text-xs font-semibold text-foreground">
-                              {row().afterTitle}
-                            </Text>
-                            <If when={row().beforeTitle !== row().afterTitle}>
-                              <Text class="line-clamp-1 text-xs text-muted-foreground line-through">
-                                {t("inspector.original", { title: row().beforeTitle })}
+                  <If
+                    when={aiFilteredItems().length > 0}
+                    else={
+                      <Text class="py-3 text-center text-xs text-muted-foreground">
+                        {t("organize.noMatches")}
+                      </Text>
+                    }
+                  >
+                    <Each of={pageSlice(aiFilteredItems(), aiPage(), AI_PAGE_SIZE, aiShowAll())}>
+                      {(entry) => {
+                        const row = () => entry().item;
+                        const excluded = () => aiExcludedIds().has(row().itemId);
+                        return (
+                          <View
+                            testID={`ai-review-row-${entry().index}`}
+                            class="gap-1.5 rounded-(--radius) border p-2.5"
+                            classList={{
+                              "border-border bg-card": !excluded(),
+                              "border-border/60 bg-muted/50 opacity-75": excluded(),
+                            }}
+                          >
+                            <View class="flex-row items-start justify-between gap-2">
+                              <View class="min-w-0 flex-1 gap-0.5">
+                                <View class="flex-row flex-wrap items-center gap-1.5">
+                                  <Text class="font-mono text-xs text-muted-foreground">
+                                    #{entry().index}
+                                  </Text>
+                                  <Text class="line-clamp-1 text-xs font-semibold text-foreground">
+                                    {row().afterTitle}
+                                  </Text>
+                                  <If when={excluded()}>
+                                    <Badge label={t("organize.excludedBadge")} variant="default" />
+                                  </If>
+                                </View>
+                                <If when={row().beforeTitle !== row().afterTitle}>
+                                  <Text class="line-clamp-1 text-xs text-muted-foreground line-through">
+                                    {t("inspector.original", { title: row().beforeTitle })}
+                                  </Text>
+                                </If>
+                              </View>
+                              <View class="flex-row flex-wrap items-center gap-1">
+                                <TagPill
+                                  tag={row().category}
+                                  label={row().category}
+                                  emphasis="solid"
+                                />
+                                <If when={row().siteDead}>
+                                  <Badge
+                                    label={row().siteStatus ? `HTTP ${row().siteStatus}` : t("row.dead")}
+                                    variant="destructive"
+                                  />
+                                </If>
+                                <ExcludeToggleButton
+                                  testID={`ai-toggle-item-${row().itemId}`}
+                                  excluded={excluded()}
+                                  onPress={() => toggleAiItemExcluded(row().itemId)}
+                                />
+                              </View>
+                            </View>
+
+                            <If when={row().summary}>
+                              <Text class="text-xs text-muted-foreground">
+                                「{row().summary}」
                               </Text>
                             </If>
-                          </View>
-                          <View class="flex-row flex-wrap items-center gap-1">
-                            <TagPill
-                              tag={row().category}
-                              label={row().category}
-                              emphasis="solid"
-                            />
-                            <If when={row().siteDead}>
-                              <Badge
-                                label={row().siteStatus ? `HTTP ${row().siteStatus}` : t("row.dead")}
-                                variant="destructive"
-                              />
+
+                            <View class="flex-row flex-wrap items-center gap-1">
+                              <Text class="font-mono text-xs text-muted-foreground">
+                                {row().host}
+                              </Text>
+                              <Text class="text-xs text-muted-foreground/45">|</Text>
+                              <Each of={row().afterTags}>
+                                {(tg) => <TagPill tag={tg()} />}
+                              </Each>
+                            </View>
+                            <If when={row().removedTags.length > 0}>
+                              <View class="flex-row flex-wrap items-center gap-1">
+                                <Text class="text-xs text-muted-foreground">
+                                  {t("organize.diffTagsRemoved")}:
+                                </Text>
+                                <Each of={row().removedTags}>
+                                  {(tg) => <Badge label={`-${tg()}`} variant="default" />}
+                                </Each>
+                              </View>
                             </If>
                           </View>
-                        </View>
-
-                        <If when={row().summary}>
-                          <Text class="text-xs text-muted-foreground">
-                            「{row().summary}」
-                          </Text>
-                        </If>
-
-                        <View class="flex-row flex-wrap items-center gap-1">
-                          <Text class="font-mono text-xs text-muted-foreground">
-                            {row().host}
-                          </Text>
-                          <Text class="text-xs text-muted-foreground/45">|</Text>
-                          <Each of={row().afterTags}>
-                            {(tg) => <TagPill tag={tg()} />}
-                          </Each>
-                        </View>
-                      </View>
-                    )}
-                  </Each>
-
-                  <If when={pending().items.length > MAX_AI_PREVIEW}>
-                    <Text class="text-xs text-muted-foreground">
-                      {t("organize.more", { count: pending().items.length - MAX_AI_PREVIEW })}
-                    </Text>
+                        );
+                      }}
+                    </Each>
                   </If>
+
+                  <PaginationBar
+                    prefix="ai-review"
+                    total={aiFilteredItems().length}
+                    pageSize={AI_PAGE_SIZE}
+                    page={aiPage()}
+                    showAll={aiShowAll()}
+                    onPageChange={(next) => aiPage.set(next)}
+                    onToggleShowAll={() => aiShowAll.update((v) => !v)}
+                  />
                 </View>
               </View>
             )}
@@ -1232,19 +1701,188 @@ export function OrganizePage() {
               testID="hero-run-organize-btn"
               size="md"
               variant="secondary"
-              disabled={!hasChanges() || batchApplying()}
+              disabled={ruleSelectedCount() === 0 || batchApplying()}
               label={
                 batchApplying()
                   ? t("organize.applying")
                   : hasChanges()
-                    ? t("organize.cleanup")
+                    ? t("organize.runSelected", { count: ruleSelectedCount() })
                     : t("organize.complete")
               }
               onPress={() => {
-                void runAutoOrganize();
+                confirmRuleOpen.set(true);
               }}
             />
           </View>
+
+          <If when={confirmRuleOpen()}>
+            <View
+              testID="rule-apply-confirm"
+              class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-primary/45 bg-accent/60 p-3"
+            >
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-xs font-semibold text-foreground">
+                  {t("organize.confirmRuleTitle")}
+                </Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t("organize.confirmRuleBody", {
+                    selected: selectedSummary().totalAffectedItems,
+                    tags: selectedSummary().tagsAddedCount,
+                    groups: selectedSummary().duplicateMergeCount,
+                    titles: selectedSummary().titleCleanCount,
+                    stale: selectedSummary().staleCount,
+                    excluded: ruleExcludedCount(),
+                  })}
+                </Text>
+              </View>
+              <View class="flex-row items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label={t("dedupe.cancel")}
+                  onPress={() => confirmRuleOpen.set(false)}
+                />
+                <Button
+                  testID="confirm-apply-rule-btn"
+                  size="sm"
+                  variant="primary"
+                  disabled={selectedSummary().totalAffectedItems === 0 || batchApplying()}
+                  label={t("organize.confirmApplyBtn", {
+                    count: selectedSummary().totalAffectedItems,
+                  })}
+                  onPress={() => {
+                    confirmRuleOpen.set(false);
+                    void runAutoOrganize();
+                  }}
+                />
+              </View>
+            </View>
+          </If>
+
+          <If when={hasChanges()}>
+            <View testID="rule-review-toolbar" class="gap-2 rounded-(--radius) border border-border bg-background p-2.5">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Input
+                  testID="rule-review-search"
+                  value={ruleSearch()}
+                  placeholder={t("organize.ruleSearchPlaceholder")}
+                  onChange={(e) => {
+                    ruleSearch.set(e.value);
+                    autoTagPage.set(1);
+                    dupPage.set(1);
+                    cleanPage.set(1);
+                    stalePage.set(1);
+                  }}
+                  class="min-w-48 flex-1 rounded-(--radius) border border-input bg-card px-2.5 py-1.5 text-xs text-foreground"
+                />
+                <Badge
+                  variant="accent"
+                  label={t("organize.selectedCount", {
+                    selected: ruleSelectedCount(),
+                    total: allRuleIds().length,
+                  })}
+                />
+                <If when={ruleExcludedCount() > 0}>
+                  <Badge
+                    variant="warning"
+                    label={t("organize.excludedCount", { count: ruleExcludedCount() })}
+                  />
+                </If>
+              </View>
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                <Each of={RULE_TYPE_CHOICES}>
+                  {(choice) => (
+                    <Button
+                      size="sm"
+                      variant={ruleTypeFilter() === choice().id ? "primary" : "ghost"}
+                      label={t(choice().label)}
+                      onPress={() => {
+                        ruleTypeFilter.set(choice().id);
+                        autoTagPage.set(1);
+                        dupPage.set(1);
+                        cleanPage.set(1);
+                        stalePage.set(1);
+                      }}
+                    />
+                  )}
+                </Each>
+                <Each of={SELECTION_CHOICES}>
+                  {(choice) => (
+                    <Button
+                      size="sm"
+                      variant={ruleSelectionFilter() === choice().id ? "primary" : "ghost"}
+                      label={t(choice().label)}
+                      onPress={() => {
+                        ruleSelectionFilter.set(choice().id);
+                        autoTagPage.set(1);
+                        dupPage.set(1);
+                        cleanPage.set(1);
+                        stalePage.set(1);
+                      }}
+                    />
+                  )}
+                </Each>
+                <If when={ruleSources().length > 1}>
+                  <Each of={ruleSources()}>
+                    {(sid) => (
+                      <Button
+                        size="sm"
+                        variant={ruleSourceFilter() === sid() ? "primary" : "ghost"}
+                        label={formatSourceLabel(sid())}
+                        onPress={() => {
+                          ruleSourceFilter.set(ruleSourceFilter() === sid() ? "all" : sid());
+                        }}
+                      />
+                    )}
+                  </Each>
+                </If>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  label={t("organize.selectVisible")}
+                  onPress={() => setRuleItemsExcluded(filteredRuleIds(), false)}
+                />
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  label={t("organize.excludeVisible")}
+                  onPress={() => setRuleItemsExcluded(filteredRuleIds(), true)}
+                />
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  label={t("organize.onlyThisBatch")}
+                  onPress={() => selectOnlyRuleItems(filteredRuleIds())}
+                />
+                <If when={ruleExcludedCount() > 0}>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    label={t("organize.restoreExcluded", { count: ruleExcludedCount() })}
+                    onPress={() => clearRuleExclusions()}
+                  />
+                </If>
+                <If when={ruleSearch().trim() || ruleSourceFilter() !== "all" || ruleTypeFilter() !== "all" || ruleSelectionFilter() !== "all"}>
+                  <Button
+                    testID="rule-clear-filter-btn"
+                    size="sm"
+                    variant="ghost"
+                    label={t("organize.clearFilter")}
+                    onPress={() => {
+                      ruleSearch.set("");
+                      ruleSourceFilter.set("all");
+                      ruleTypeFilter.set("all");
+                      ruleSelectionFilter.set("all");
+                      autoTagPage.set(1);
+                      dupPage.set(1);
+                      cleanPage.set(1);
+                      stalePage.set(1);
+                    }}
+                  />
+                </If>
+              </View>
+            </View>
+          </If>
 
           {/* Offline Rules Pre-Run Disclosure */}
           <If when={offlineConsent().primaryDisclosure}>
@@ -1395,32 +2033,57 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={plan().autoTags.slice(0, MAX_PREVIEW)}>
-                  {(act) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-background px-3 py-2">
-                      <View class="min-w-0 flex-1 gap-0.5">
-                        <Text class="line-clamp-1 text-xs font-medium text-foreground">
-                          {act().title}
-                        </Text>
-                        <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
-                          {act().host} · {act().reason}
-                        </Text>
+                <Each of={pageSlice(filteredAutoTags(), autoTagPage(), RULE_PAGE_SIZE, autoTagShowAll())}>
+                  {(entry) => {
+                    const act = () => entry().row;
+                    const excluded = () => ruleExcludedIds().has(act().itemId);
+                    return (
+                      <View
+                        testID={`rule-tag-row-${entry().index}`}
+                        class="flex-row items-center justify-between gap-3 rounded-(--radius) border px-3 py-2"
+                        classList={{
+                          "border-border bg-background": !excluded(),
+                          "border-border/60 bg-muted/50 opacity-75": excluded(),
+                        }}
+                      >
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <View class="flex-row flex-wrap items-center gap-1.5">
+                            <Text class="font-mono text-xs text-muted-foreground">
+                              #{entry().index}
+                            </Text>
+                            <Text class="line-clamp-1 text-xs font-medium text-foreground">
+                              {act().title}
+                            </Text>
+                          </View>
+                          <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
+                            {act().host} · {act().reason}
+                          </Text>
+                        </View>
+                        <View class="flex-row flex-wrap items-center gap-1">
+                          <Each of={act().addedTags}>
+                            {(tag) => (
+                              <TagPill tag={tag()} label={`+#${tag()}`} />
+                            )}
+                          </Each>
+                          <ExcludeToggleButton
+                            testID={`rule-toggle-tag-${act().itemId}`}
+                            excluded={excluded()}
+                            onPress={() => toggleRuleItemExcluded(act().itemId)}
+                          />
+                        </View>
                       </View>
-                      <View class="flex-row flex-wrap items-center gap-1">
-                        <Each of={act().addedTags}>
-                          {(tag) => (
-                            <TagPill tag={tag()} label={`+#${tag()}`} />
-                          )}
-                        </Each>
-                      </View>
-                    </View>
-                  )}
+                    );
+                  }}
                 </Each>
-                <If when={plan().autoTags.length > MAX_PREVIEW}>
-                  <Text class="text-xs text-muted-foreground">
-                    {t("organize.moreTags", { count: plan().autoTags.length - MAX_PREVIEW })}
-                  </Text>
-                </If>
+                <PaginationBar
+                  prefix="rule-tag"
+                  total={filteredAutoTags().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={autoTagPage()}
+                  showAll={autoTagShowAll()}
+                  onPageChange={(next) => autoTagPage.set(next)}
+                  onToggleShowAll={() => autoTagShowAll.update((v) => !v)}
+                />
               </View>
             </If>
           </If>
@@ -1463,17 +2126,27 @@ export function OrganizePage() {
               }
             >
               <View class="gap-2">
-                <Each of={plan().duplicateMerges.slice(0, MAX_PREVIEW)}>
-                  {(merge) => (
-                    <View class="gap-2 rounded-(--radius) border border-border bg-background p-3">
+                <Each of={pageSlice(filteredDuplicates(), dupPage(), RULE_PAGE_SIZE, dupShowAll())}>
+                  {(entry) => {
+                    const merge = () => entry().row;
+                    const excluded = () => ruleExcludedIds().has(merge().group.itemId);
+                    return (
+                    <View class="gap-2 rounded-(--radius) border p-3" classList={{ "border-border bg-background": !excluded(), "border-border/60 bg-muted/50 opacity-75": excluded() }}>
                       <View class="flex-row items-center justify-between gap-2">
                         <Text class="line-clamp-1 flex-1 font-mono text-xs text-primary">
-                          {merge().group.canonicalUrl}
+                          #{entry().index} · {merge().group.canonicalUrl}
                         </Text>
-                        <Badge
-                          label={t("organize.occurrences", { count: merge().group.variants.length })}
-                          variant="default"
-                        />
+                        <View class="flex-row items-center gap-1">
+                          <Badge
+                            label={t("organize.occurrences", { count: merge().group.variants.length })}
+                            variant="default"
+                          />
+                          <ExcludeToggleButton
+                            testID={`rule-toggle-dup-${merge().group.itemId}`}
+                            excluded={excluded()}
+                            onPress={() => toggleRuleItemExcluded(merge().group.itemId)}
+                          />
+                        </View>
                       </View>
                       <View class="flex-row flex-wrap gap-1.5">
                         <Each of={merge().group.variants}>
@@ -1522,8 +2195,18 @@ export function OrganizePage() {
                         </Each>
                       </View>
                     </View>
-                  )}
+                    );
+                  }}
                 </Each>
+                <PaginationBar
+                  prefix="rule-dup"
+                  total={filteredDuplicates().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={dupPage()}
+                  showAll={dupShowAll()}
+                  onPageChange={(next) => dupPage.set(next)}
+                  onToggleShowAll={() => dupShowAll.update((v) => !v)}
+                />
               </View>
             </If>
           </If>
@@ -1566,21 +2249,41 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={plan().titleCleanups.slice(0, MAX_PREVIEW)}>
-                  {(item) => (
-                    <View class="gap-1 rounded-(--radius) border border-border bg-background px-3 py-2">
+                <Each of={pageSlice(filteredCleanups(), cleanPage(), RULE_PAGE_SIZE, cleanShowAll())}>
+                  {(entry) => {
+                    const item = () => entry().row;
+                    const excluded = () => ruleExcludedIds().has(item().itemId);
+                    return (
+                    <View class="gap-1 rounded-(--radius) border px-3 py-2" classList={{ "border-border bg-background": !excluded(), "border-border/60 bg-muted/50 opacity-75": excluded() }}>
                       <View class="flex-row items-center justify-between gap-2">
                         <Text class="line-clamp-1 flex-1 text-xs text-muted-foreground line-through">
-                          {item().before}
+                          #{entry().index} · {item().before}
                         </Text>
-                        <Badge label={item().reason} variant="default" />
+                        <View class="flex-row items-center gap-1">
+                          <Badge label={item().reason} variant="default" />
+                          <ExcludeToggleButton
+                            testID={`rule-toggle-clean-${item().itemId}`}
+                            excluded={excluded()}
+                            onPress={() => toggleRuleItemExcluded(item().itemId)}
+                          />
+                        </View>
                       </View>
                       <Text class="line-clamp-1 text-xs font-semibold text-primary">
                         → {item().after}
                       </Text>
                     </View>
-                  )}
+                    );
+                  }}
                 </Each>
+                <PaginationBar
+                  prefix="rule-clean"
+                  total={filteredCleanups().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={cleanPage()}
+                  showAll={cleanShowAll()}
+                  onPageChange={(next) => cleanPage.set(next)}
+                  onToggleShowAll={() => cleanShowAll.update((v) => !v)}
+                />
               </View>
             </If>
           </If>
@@ -1641,21 +2344,41 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={plan().staleItems.slice(0, MAX_PREVIEW)}>
-                  {(stale) => (
-                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-background px-3 py-2">
+                <Each of={pageSlice(filteredStale(), stalePage(), RULE_PAGE_SIZE, staleShowAll())}>
+                  {(entry) => {
+                    const stale = () => entry().row;
+                    const excluded = () => ruleExcludedIds().has(stale().itemId);
+                    return (
+                    <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border px-3 py-2" classList={{ "border-border bg-background": !excluded(), "border-border/60 bg-muted/50 opacity-75": excluded() }}>
                       <View class="min-w-0 flex-1 gap-0.5">
                         <Text class="line-clamp-1 text-xs font-medium text-foreground">
-                          {stale().title}
+                          #{entry().index} · {stale().title}
                         </Text>
                         <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
                           {stale().url}
                         </Text>
                       </View>
-                      <Badge label={stale().reason} variant="destructive" />
+                      <View class="flex-row items-center gap-1">
+                        <Badge label={stale().reason} variant="destructive" />
+                        <ExcludeToggleButton
+                          testID={`rule-toggle-stale-${stale().itemId}`}
+                          excluded={excluded()}
+                          onPress={() => toggleRuleItemExcluded(stale().itemId)}
+                        />
+                      </View>
                     </View>
-                  )}
+                    );
+                  }}
                 </Each>
+                <PaginationBar
+                  prefix="rule-stale"
+                  total={filteredStale().length}
+                  pageSize={RULE_PAGE_SIZE}
+                  page={stalePage()}
+                  showAll={staleShowAll()}
+                  onPageChange={(next) => stalePage.set(next)}
+                  onToggleShowAll={() => staleShowAll.update((v) => !v)}
+                />
               </View>
             </If>
           </If>

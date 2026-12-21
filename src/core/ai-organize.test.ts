@@ -5,9 +5,13 @@ import {
   buildAiOrganizePrompt,
   buildCompactPromptUnits,
   expandUnitSuggestions,
+  filterAiPlanItems,
+  filterAiPlanItemsIndexed,
   isSiteMetaDead,
   parseAiOrganizeResponse,
+  removeItemsFromAiPlan,
   revertAiOrganizePlan,
+  selectAiOrganizePlan,
   type SiteMeta,
 } from "./ai-organize";
 import { buildLibrary } from "./library";
@@ -257,5 +261,154 @@ describe("ai-organize", () => {
     // Clean lossless revert back to exact initial UserData
     const reverted = revertAiOrganizePlan(applied, plan);
     expect(reverted).toEqual(initialUserData);
+  });
+
+  test("Issue #37: supports reviewing all 30 AI suggestions, locating #30, excluding 3, applying 27, and exact batch undo", () => {
+    const raw30: RawBookmark[] = Array.from({ length: 30 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        sourceId: n % 2 === 0 ? "edge:Default" : "chrome:Profile 1",
+        guid: `ai-${n}`,
+        title: `Bookmark ${n}${n % 3 === 0 ? " - Google Chrome" : ""}`,
+        url: `https://site-${n}.example.com/page/${n}`,
+        folderPath: ["书签栏"],
+        dateAdded: 1797600000000 - n * 1000,
+      };
+    });
+
+    const baseItems = buildLibrary(raw30);
+    const byNum = (n: number) =>
+      baseItems.find((i) => i.url === `https://site-${n}.example.com/page/${n}`)!;
+    const initialUserData: UserData = {
+      [byNum(2).id]: { starred: true, tags: ["legacy"], note: "Keep manual note" },
+      [byNum(30).id]: { starred: true, tags: ["vip"], note: "Last item manual note" },
+    };
+    const items = buildLibrary(raw30, initialUserData);
+    const itemByNum = (n: number) =>
+      items.find((i) => i.url === `https://site-${n}.example.com/page/${n}`)!;
+
+    const deadItem = itemByNum(3); // #3 (excluded dead link)
+    const siteMeta: Record<string, SiteMeta> = {
+      [deadItem.canonicalUrl]: {
+        url: deadItem.url,
+        canonicalUrl: deadItem.canonicalUrl,
+        status: 404,
+        ok: false,
+        error: "HTTP 404",
+        fetchedAt: 1000,
+      },
+    };
+
+    const orderedItems = Array.from({ length: 30 }, (_, idx) => itemByNum(idx + 1));
+    const suggestions = orderedItems.map((item, idx) => {
+      const n = idx + 1;
+      return {
+        id: item.id,
+        category: n === 30 ? "开发/核心架构" : "工具/效率",
+        tags: n === 30 ? ["开发/核心架构", "终极条目"] : ["工具/效率", `tag-${n}`],
+        cleanTitle: `Clean Title ${n}`,
+        summary: `第 ${n} 条书签中文用途摘要`,
+      };
+    });
+
+    const fullPlan = buildAiOrganizePlan({
+      providerUsed: "openai",
+      instruction: "批量整理 30 条",
+      items: orderedItems,
+      suggestions,
+      siteMetaByCanonical: siteMeta,
+      currentUserData: initialUserData,
+    });
+
+    // Full 30 suggestions retained (no 16-item truncation)
+    expect(fullPlan.items).toHaveLength(30);
+
+    // Locate #30 via index search and inspect full before/after diff
+    const locatedLast = filterAiPlanItemsIndexed(fullPlan.items, { query: "#30" });
+    expect(locatedLast).toHaveLength(1);
+    expect(locatedLast[0]?.index).toBe(30);
+    expect(locatedLast[0]?.item.beforeTitle).toBe("Bookmark 30 - Google Chrome");
+    expect(locatedLast[0]?.item.afterTitle).toBe("Clean Title 30");
+    expect(locatedLast[0]?.item.beforeTags).toEqual(["vip"]);
+    expect(locatedLast[0]?.item.afterTags).toEqual(["开发/核心架构", "终极条目"]);
+    expect(locatedLast[0]?.item.removedTags).toEqual(["vip"]);
+    expect(locatedLast[0]?.item.beforeNote).toBe("Last item manual note");
+    expect(locatedLast[0]?.item.afterNote).toContain("[AI摘要] 第 30 条书签中文用途摘要");
+    expect(locatedLast[0]?.item.changeTypes).toContain("title");
+    expect(locatedLast[0]?.item.changeTypes).toContain("tags");
+    expect(locatedLast[0]?.item.changeTypes).toContain("summary");
+
+    // Filter by sourceId and changeType
+    expect(
+      filterAiPlanItems(fullPlan.items, { sourceId: "edge:Default" }),
+    ).toHaveLength(15);
+    expect(
+      filterAiPlanItems(fullPlan.items, { changeType: "dead" }),
+    ).toHaveLength(1);
+
+    // Exclude 3 items: #2 (existing metadata), #3 (dead link), #30 (last item)
+    const item1 = itemByNum(1);
+    const item2 = itemByNum(2);
+    const item3 = itemByNum(3);
+    const item29 = itemByNum(29);
+    const item30 = itemByNum(30);
+    const excludedIds = new Set([item2.id, item3.id, item30.id]);
+    expect(
+      filterAiPlanItems(fullPlan.items, { selectionState: "excluded", excludedIds }),
+    ).toHaveLength(3);
+    expect(
+      filterAiPlanItems(fullPlan.items, { selectionState: "selected", excludedIds }),
+    ).toHaveLength(27);
+
+    const selected27Ids = fullPlan.items
+      .map((item) => item.itemId)
+      .filter((id) => !excludedIds.has(id));
+    const batch27 = selectAiOrganizePlan(fullPlan, selected27Ids, initialUserData);
+
+    expect(batch27.items).toHaveLength(27);
+    expect(batch27.deadCanonicalUrls).toEqual([]);
+    expect(Object.keys(batch27.userDataPatch)).toHaveLength(27);
+
+    // Apply only 27 items
+    const applied = applyAiOrganizePlan(initialUserData, batch27);
+
+    // Excluded 3 items remain untouched
+    expect(applied[item2.id]).toEqual(initialUserData[item2.id]);
+    expect(applied[item3.id]).toBeUndefined();
+    expect(applied[item30.id]).toEqual(initialUserData[item30.id]);
+
+    // Selected 27 items are updated
+    expect(applied[item1.id]?.title).toBe("Clean Title 1");
+    expect(applied[item29.id]?.title).toBe("Clean Title 29");
+
+    // Remaining pending plan retains exactly the 3 excluded items
+    const remaining = removeItemsFromAiPlan(fullPlan, selected27Ids);
+    expect(remaining?.items.map((i) => i.itemId)).toEqual([
+      item2.id,
+      item3.id,
+      item30.id,
+    ]);
+
+    // Simulate a manual edit to an excluded item (#30) after applying batch
+    const afterManualEdit: UserData = {
+      ...applied,
+      [item30.id]: {
+        starred: true,
+        tags: ["vip", "manual-after-batch"],
+        note: "Updated after batch",
+      },
+    };
+
+    // Undo batch reverts ONLY the 27 applied items; excluded items (including manual edit) stay untouched
+    const reverted = revertAiOrganizePlan(afterManualEdit, batch27);
+    expect(reverted[item1.id]).toBeUndefined();
+    expect(reverted[item29.id]).toBeUndefined();
+    expect(reverted[item2.id]).toEqual(initialUserData[item2.id]);
+    expect(reverted[item3.id]).toBeUndefined();
+    expect(reverted[item30.id]).toEqual({
+      starred: true,
+      tags: ["vip", "manual-after-batch"],
+      note: "Updated after batch",
+    });
   });
 });

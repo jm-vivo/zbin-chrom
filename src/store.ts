@@ -26,7 +26,9 @@ import {
   AI_ORGANIZE_PRESETS,
   type AiOrganizePreset,
   prepareAiChanges,
+  removeItemsFromAiPlan,
   revertAiOrganizePlan,
+  selectAiOrganizePlan,
   type AiOrganizePlan,
   type AiOrganizeScope,
   type AiProviderChoice,
@@ -156,8 +158,10 @@ import {
 import {
   analyzeOrganizePlan,
   applyOrganizePlan,
+  collectOrganizeItemIds,
   DEFAULT_ORGANIZE_OPTIONS,
   revertOrganizePlan,
+  selectOrganizePlan,
   type OrganizeOptions,
   type OrganizePlan,
   type OrganizeSummary,
@@ -286,6 +290,9 @@ export interface OrganizeReport {
   backupPath?: string | null;
   mode?: "rule" | "ai";
   providerLabel?: string;
+  excludedCount?: number;
+  remainingCount?: number;
+  appliedItemIds?: string[];
 }
 
 export function describePersistenceError(error: PersistenceErrorInfo): string {
@@ -368,8 +375,11 @@ const _organizeOptions = signal<OrganizeOptions>({
 const _duplicateChoices = signal<Record<string, string>>({});
 const _lastOrganizePlan = signal<OrganizePlan | null>(null);
 const _lastAiPlan = signal<AiOrganizePlan | null>(null);
+const _lastAiHealthSnapshot = signal<Record<string, HealthState | undefined>>({});
 const _lastUndoKind = signal<"rule" | "ai" | null>(null);
 const _lastOrganizeReport = signal<OrganizeReport | null>(null);
+const _ruleExcludedIds = signal<Set<string>>(new Set());
+const _aiExcludedIds = signal<Set<string>>(new Set());
 const _aiProviderInstances = signal<AiProviderInstance[]>(
   createDefaultProviderInstances(),
 );
@@ -4192,6 +4202,149 @@ export function setOrganizeOption<K extends keyof OrganizeOptions>(
   _organizeOptions.update((prev) => ({ ...prev, [key]: value }));
 }
 
+export function ruleExcludedIds(): ReadonlySet<string> {
+  return _ruleExcludedIds();
+}
+
+export function aiExcludedIds(): ReadonlySet<string> {
+  return _aiExcludedIds();
+}
+
+export function lastAppliedBatchCount(): number {
+  const kind = _lastUndoKind();
+  if (kind === "ai") return _lastAiPlan()?.items.length ?? 0;
+  if (kind === "rule") return _lastOrganizePlan()?.summary.totalAffectedItems ?? 0;
+  return 0;
+}
+
+const _ruleItemIds = computed<string[]>(() =>
+  collectOrganizeItemIds(_organizePlan()),
+);
+
+const _ruleSelectedPlan = computed<OrganizePlan>(() => {
+  const plan = _organizePlan();
+  const excluded = _ruleExcludedIds();
+  if (excluded.size === 0) return plan;
+  const selected = _ruleItemIds().filter((id) => !excluded.has(id));
+  return selectOrganizePlan(plan, selected);
+});
+
+export function ruleSelectedPlan(): OrganizePlan {
+  return _ruleSelectedPlan();
+}
+
+export function ruleSelectedCount(): number {
+  return _ruleSelectedPlan().summary.totalAffectedItems;
+}
+
+export function ruleExcludedCount(): number {
+  const excluded = _ruleExcludedIds();
+  if (excluded.size === 0) return 0;
+  let count = 0;
+  for (const id of _ruleItemIds()) {
+    if (excluded.has(id)) count += 1;
+  }
+  return count;
+}
+
+const _aiSelectedCount = computed<number>(() => {
+  const plan = _aiPendingPlan();
+  if (!plan) return 0;
+  const excluded = _aiExcludedIds();
+  if (excluded.size === 0) return plan.items.length;
+  let count = 0;
+  for (const item of plan.items) {
+    if (!excluded.has(item.itemId)) count += 1;
+  }
+  return count;
+});
+
+export function aiSelectedCount(): number {
+  return _aiSelectedCount();
+}
+
+export function aiExcludedCount(): number {
+  const plan = _aiPendingPlan();
+  if (!plan) return 0;
+  return Math.max(0, plan.items.length - _aiSelectedCount());
+}
+
+export function toggleRuleItemExcluded(itemId: string): void {
+  _ruleExcludedIds.update((prev) => {
+    const next = new Set(prev);
+    if (next.has(itemId)) next.delete(itemId);
+    else next.add(itemId);
+    return next;
+  });
+}
+
+export function setRuleItemsExcluded(
+  itemIds: readonly string[],
+  excluded: boolean,
+): void {
+  _ruleExcludedIds.update((prev) => {
+    const next = new Set(prev);
+    for (const id of itemIds) {
+      if (excluded) next.add(id);
+      else next.delete(id);
+    }
+    return next;
+  });
+}
+
+export function clearRuleExclusions(): void {
+  _ruleExcludedIds.set(new Set());
+}
+
+export function selectOnlyRuleItems(itemIds: readonly string[]): void {
+  const keep = new Set(itemIds);
+  const all = untracked(() => _ruleItemIds());
+  const next = new Set<string>();
+  for (const id of all) {
+    if (!keep.has(id)) next.add(id);
+  }
+  _ruleExcludedIds.set(next);
+}
+
+export function toggleAiItemExcluded(itemId: string): void {
+  _aiExcludedIds.update((prev) => {
+    const next = new Set(prev);
+    if (next.has(itemId)) next.delete(itemId);
+    else next.add(itemId);
+    return next;
+  });
+}
+
+export function setAiItemsExcluded(
+  itemIds: readonly string[],
+  excluded: boolean,
+): void {
+  _aiExcludedIds.update((prev) => {
+    const next = new Set(prev);
+    for (const id of itemIds) {
+      if (excluded) next.add(id);
+      else next.delete(id);
+    }
+    return next;
+  });
+}
+
+export function clearAiReviewExclusions(): void {
+  _aiExcludedIds.set(new Set());
+}
+
+export function selectOnlyAiItems(itemIds: readonly string[]): void {
+  const keep = new Set(itemIds);
+  const plan = untracked(() => _aiPendingPlan());
+  const next = new Set<string>();
+  if (plan) {
+    for (const item of plan.items) {
+      if (!keep.has(item.itemId)) next.add(item.itemId);
+    }
+  }
+  _aiExcludedIds.set(next);
+}
+
 export function setDuplicateTitleChoice(itemId: string, title: string): void {
   _duplicateChoices.update((prev) => ({ ...prev, [itemId]: title }));
 }
@@ -4204,8 +4357,16 @@ export function setDuplicateTitleChoice(itemId: string, title: string): void {
  */
 export async function runAutoOrganize(options?: {
   now?: Date;
+  selectedItemIds?: readonly string[];
 }): Promise<OrganizeRunResult> {
-  const plan = untracked(() => _organizePlan());
+  const fullPlan = untracked(() => _organizePlan());
+  const allIds = collectOrganizeItemIds(fullPlan);
+  const excluded = untracked(() => _ruleExcludedIds());
+  const targetIds = options?.selectedItemIds
+    ? options.selectedItemIds.filter((id) => fullPlan.userDataPatch[id] !== undefined)
+    : allIds.filter((id) => !excluded.has(id));
+  const currentUserData = cloneUserData(untracked(() => _userData()));
+  const plan = selectOrganizePlan(fullPlan, targetIds, currentUserData);
   const summary = plan.summary;
 
   if (untracked(() => _batchApplying())) {
@@ -4214,14 +4375,13 @@ export async function runAutoOrganize(options?: {
 
   if (summary.totalAffectedItems === 0) {
     _ruleOrganizeError.set(null);
-    showToast(t("toast.clean"));
+    showToast(allIds.length === 0 ? t("toast.clean") : t("toast.noneSelected"));
     return { ok: true, applied: false, summary };
   }
 
   _batchApplying.set(true);
   const now = options?.now ?? new Date();
   const baseRevision = _userDataRevision;
-  const currentUserData = cloneUserData(untracked(() => _userData()));
 
   try {
     let backupPath: string;
@@ -4288,6 +4448,12 @@ export async function runAutoOrganize(options?: {
     _lastSavedRevision = _userDataRevision;
     _pendingSuccessToast = null;
 
+    const appliedIds = Object.keys(plan.userDataPatch);
+    const appliedSet = new Set(appliedIds);
+    const excludedCount = Math.max(
+      0,
+      fullPlan.summary.totalAffectedItems - summary.totalAffectedItems,
+    );
     batch(() => {
       _userData.set(nextData);
       _unsavedItemRevisions.set({});
@@ -4297,14 +4463,31 @@ export async function runAutoOrganize(options?: {
       _ruleOrganizeError.set(null);
       _lastOrganizePlan.set(plan);
       _lastAiPlan.set(null);
+      _lastAiHealthSnapshot.set({});
       _lastUndoKind.set("rule");
       _lastOrganizeReport.set({
         summary,
         appliedAt: now.getTime(),
         backupPath,
         mode: "rule",
+        excludedCount,
+        remainingCount: excludedCount,
+        appliedItemIds: appliedIds,
       });
-      _duplicateChoices.set({});
+      _duplicateChoices.update((prev) => {
+        const next: Record<string, string> = {};
+        for (const [id, title] of Object.entries(prev)) {
+          if (!appliedSet.has(id)) next[id] = title;
+        }
+        return next;
+      });
+      _ruleExcludedIds.update((prev) => {
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (!appliedSet.has(id)) next.add(id);
+        }
+        return next;
+      });
     });
     await refreshBackupRecords();
 
@@ -4317,7 +4500,16 @@ export async function runAutoOrganize(options?: {
     if (summary.staleCount > 0) parts.push(t("toast.archived", { count: summary.staleCount }));
 
     showToast(
-      t("toast.organized", { count: summary.totalAffectedItems, details: parts.join(" · ") }),
+      excludedCount > 0
+        ? t("toast.organizedBatch", {
+            count: summary.totalAffectedItems,
+            excluded: excludedCount,
+            details: parts.join(" · "),
+          })
+        : t("toast.organized", {
+            count: summary.totalAffectedItems,
+            details: parts.join(" · "),
+          }),
     );
     return { ok: true, applied: true, summary, backupPath };
   } finally {
@@ -4868,6 +5060,7 @@ export async function startAiOrganize(): Promise<void> {
     _aiError.set(null);
     _aiApplyError.set(null);
     _aiPendingPlan.set(null);
+    _aiExcludedIds.set(new Set());
     _aiProgress.set({
       phase: consent.fetchSiteInfo ? "fetching" : "analyzing",
       get message() { return t("toast.preparing", { name: authorizedInstances[0]!.displayName }); },
@@ -4957,6 +5150,7 @@ export function discardPendingAiPlan(): void {
   _pendingAiBackup = null;
   batch(() => {
     _aiPendingPlan.set(null);
+    _aiExcludedIds.set(new Set());
     _aiProgress.set(null);
     _aiApplyError.set(null);
   });
@@ -4970,15 +5164,28 @@ export function discardPendingAiPlan(): void {
  */
 export async function applyPendingAiPlan(options?: {
   now?: Date;
+  selectedItemIds?: readonly string[];
 }): Promise<boolean> {
   if (untracked(() => _batchApplying())) return false;
-  const plan = untracked(() => _aiPendingPlan());
-  if (!plan || plan.items.length === 0 || _appliedAiPlans.has(plan)) return false;
+  const fullPlan = untracked(() => _aiPendingPlan());
+  if (!fullPlan || fullPlan.items.length === 0 || _appliedAiPlans.has(fullPlan)) return false;
+
+  const excluded = untracked(() => _aiExcludedIds());
+  const targetIds = options?.selectedItemIds
+    ? options.selectedItemIds
+    : fullPlan.items
+        .map((item) => item.itemId)
+        .filter((id) => !excluded.has(id));
+  const currentUserData = cloneUserData(untracked(() => _userData()));
+  const plan = selectAiOrganizePlan(fullPlan, targetIds, currentUserData);
+  if (plan.items.length === 0) {
+    showToast(t("toast.noneSelected"));
+    return false;
+  }
 
   _batchApplying.set(true);
   const now = options?.now ?? new Date();
   const baseRevision = _userDataRevision;
-  const currentUserData = cloneUserData(untracked(() => _userData()));
   const provLabel =
     plan.providerDisplayName ||
     (plan.providerUsed === "google"
@@ -5052,7 +5259,17 @@ export async function applyPendingAiPlan(options?: {
       (item) => item.afterTitle !== item.beforeTitle,
     ).length;
 
-    _appliedAiPlans.add(plan);
+    const appliedIds = plan.items.map((item) => item.itemId);
+    const remainingPlan = removeItemsFromAiPlan(fullPlan, appliedIds);
+    const remainingCount = remainingPlan?.items.length ?? 0;
+    const excludedCount = Math.max(0, fullPlan.items.length - plan.items.length);
+    const prevHealthMap = untracked(() => _healthMap());
+    const healthSnapshot: Record<string, HealthState | undefined> = {};
+    for (const canon of plan.deadCanonicalUrls) {
+      healthSnapshot[canon] = prevHealthMap[canon];
+    }
+
+    if (!remainingPlan) _appliedAiPlans.add(fullPlan);
     _pendingAiBackup = null;
     _userDataRevision += 1;
     _lastSavedRevision = _userDataRevision;
@@ -5075,9 +5292,19 @@ export async function applyPendingAiPlan(options?: {
         });
       }
       _lastAiPlan.set(appliedPlan);
+      _lastAiHealthSnapshot.set(healthSnapshot);
       _lastOrganizePlan.set(null);
       _lastUndoKind.set("ai");
-      _aiPendingPlan.set(null);
+      _aiPendingPlan.set(remainingPlan);
+      _aiExcludedIds.set(
+        remainingPlan
+          ? new Set(
+              remainingPlan.items
+                .map((item) => item.itemId)
+                .filter((id) => excluded.has(id)),
+            )
+          : new Set(),
+      );
       _aiProgress.set(null);
       _lastOrganizeReport.set({
         summary: {
@@ -5094,12 +5321,21 @@ export async function applyPendingAiPlan(options?: {
         backupPath,
         mode: "ai",
         providerLabel: provLabel,
+        excludedCount,
+        remainingCount,
+        appliedItemIds: appliedIds,
       });
     });
     await refreshBackupRecords();
 
     showToast(
-      t("toast.applied", { name: provLabel, count: plan.items.length }),
+      remainingCount > 0
+        ? t("toast.appliedBatch", {
+            name: provLabel,
+            count: plan.items.length,
+            remaining: remainingCount,
+          })
+        : t("toast.applied", { name: provLabel, count: plan.items.length }),
     );
     return true;
   } finally {
@@ -5290,13 +5526,16 @@ export async function undoLastOrganize(): Promise<boolean> {
 
   const currentUserData = cloneUserData(untracked(() => _userData()));
   let restored: UserData;
+  let undoneCount = 0;
   if (kind === "ai") {
     const plan = untracked(() => _lastAiPlan());
     if (!plan) return false;
+    undoneCount = plan.items.length;
     restored = revertAiOrganizePlan(currentUserData, plan);
   } else {
     const plan = untracked(() => _lastOrganizePlan());
     if (!plan) return false;
+    undoneCount = plan.summary.totalAffectedItems;
     restored = revertOrganizePlan(currentUserData, plan);
   }
 
@@ -5323,17 +5562,36 @@ export async function undoLastOrganize(): Promise<boolean> {
     _pendingSuccessToast = null;
     batch(() => {
       _userData.set(restored);
+      if (kind === "ai") {
+        const snap = untracked(() => _lastAiHealthSnapshot());
+        const keys = Object.keys(snap);
+        if (keys.length > 0) {
+          _healthMap.update((prev) => {
+            const next = { ...prev };
+            for (const canon of keys) {
+              if (snap[canon] === undefined) delete next[canon];
+              else next[canon] = snap[canon]!;
+            }
+            return next;
+          });
+        }
+      }
       _unsavedItemRevisions.set({});
       _saveState.set("saved");
       _saveError.set(null);
       _lastSavedAt.set(Date.now());
       _ruleOrganizeError.set(null);
       _lastAiPlan.set(null);
+      _lastAiHealthSnapshot.set({});
       _lastOrganizePlan.set(null);
       _lastUndoKind.set(null);
       _lastOrganizeReport.set(null);
     });
-    showToast(kind === "ai" ? t("toast.undoAI") : t("toast.undo"));
+    showToast(
+      kind === "ai"
+        ? t("toast.undoAIBatch", { count: undoneCount })
+        : t("toast.undoBatch", { count: undoneCount }),
+    );
     return true;
   } finally {
     finishBatch();
