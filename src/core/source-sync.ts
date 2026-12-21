@@ -199,7 +199,7 @@ export function reconcileSources(input: ReconcileInput): ReconcileResult {
       continue;
     }
     const successAt = s.lastSyncedAt ?? prev?.lastSyncedAt ?? now;
-    injectedOut.push(buildSuccessRecord({ ...s, origin: "extension" }, prev, successAt));
+    injectedOut.push(buildSuccessRecord({ ...s, origin: s.origin === "x" ? "x" : "extension" }, prev, successAt));
     rawOut.push(...(injectedBmBySource.get(s.id) ?? []));
     succeededCount += 1;
   }
@@ -238,6 +238,7 @@ export function reconcileSources(input: ReconcileInput): ReconcileResult {
             ...s,
             origin: "local",
             enabled: true,
+            lastReadAt: undefined,
             lastSyncedAt: undefined,
             mtimeMs: undefined,
             syncStatus: {

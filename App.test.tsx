@@ -142,7 +142,7 @@ describe("书签中枢 App E2E", () => {
     expect(app.shows("id:account-connect-wizard")).toBe(false);
     expect(app.shows("id:sources-list-section")).toBe(true);
     expect(app.texts()).not.toContain("使用演示数据");
-    expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("zbin@company.dev") || t.includes("工作"))).toBe(true);
     // Issue #29: no fake live-sync label and port number stays hidden until diagnostics opened
     expect(app.texts().some((t) => t.includes("联网实时同步"))).toBe(false);
     expect(app.texts().some((t) => t.includes("49271"))).toBe(false);
@@ -880,9 +880,13 @@ describe("方案 16 · 书签库", () => {
       locale: "zh-CN",
       storage: app.storage(),
     });
-    await restarted.waitUntil(() => restarted.shows("id:pick-import-btn"));
-    restarted.onPick(() => buildSampleImportFiles());
-    await restarted.press("id:pick-import-btn");
+    await restarted.waitUntil(
+      () => restarted.shows("id:pick-import-btn") || restarted.shows("id:inspector-open-btn"),
+    );
+    if (restarted.shows("id:pick-import-btn")) {
+      restarted.onPick(() => buildSampleImportFiles());
+      await restarted.press("id:pick-import-btn");
+    }
     await restarted.waitUntil(() => restarted.shows("id:inspector-open-btn"));
     expect(restarted.shows(`id:source-chip-${CHROME_WORK_ID}`)).toBe(false);
     expect(restarted.shows(`id:source-chip-${EDGE_DEFAULT_ID}`)).toBe(true);

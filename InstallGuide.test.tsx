@@ -158,8 +158,13 @@ describe("Issue #26 (S02) browser-guided install & failure recovery", () => {
       { timeout: 5000 },
     );
 
-    // Return to Sources page -> metrics show completed trial import with elapsed time
+    // Return to Sources page -> expand wizard if collapsed after trial import
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    } else if (app.shows("id:first-sync-add-btn")) {
+      await app.press("id:first-sync-add-btn");
+    }
     await app.waitUntil(() => app.shows("id:onboarding-metrics-bar"), {
       timeout: 5000,
     });

@@ -365,7 +365,7 @@ export function SourcesPage() {
   return (
     <View testID="sources-page" class="flex-1 bg-mist">
       {/* Compact Header: single add entry (when collapsed & no banner) + single refresh entry */}
-      <View class="flex-row items-center justify-between gap-3 border-b border-border bg-card px-5 py-3">
+      <View class="flex-row items-center justify-between gap-2 border-b border-border bg-card px-4 py-2">
         <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
           <Text class="text-base font-semibold text-foreground">
             {t("nav.manageSources")}
@@ -431,7 +431,7 @@ export function SourcesPage() {
       <Scroll
         testID="sources-scroll"
         class="flex-1"
-        contentClass="gap-3 p-4"
+        contentClass="gap-2 px-3 py-2"
       >
         <FirstSyncBanner />
         <MetadataImportBanner />
@@ -1008,175 +1008,29 @@ export function SourcesPage() {
           </View>
         </If>
 
-        <View testID="sources-x-guide" class="gap-2 rounded-(--radius) border border-border bg-card p-4">
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="flex-1 text-sm font-semibold text-foreground">{t("x.heading")}</Text>
-            <Button size="sm" variant="ghost" label={t("x.view")} onPress={() => setActiveView("x")} />
-            <Button size="sm" label={t("x.open")} onPress={() => void openX()} />
-          </View>
-          <Text class="text-xs leading-5 text-sidebar-foreground">{t("x.how")}</Text>
-          <Text class="text-xs leading-5 text-muted-foreground">{t("x.reload")}</Text>
-        </View>
-
-        {/* Subtle permission hint if local scan had EPERM */}
-        <If when={discoveryErrors().length > 0}>
-          <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card px-4 py-2.5">
-            <Text class="flex-1 text-xs text-muted-foreground">
-              {t("sources.blocked", { count: discoveryErrors().length })}
-            </Text>
-            <Button
-              size="sm"
-              variant="ghost"
-              label={t("sources.openSettings")}
-              onPress={() => {
-                void openSystemPrivacySettings();
-              }}
-            />
-          </View>
-        </If>
-
-        {/* Pending legacy snapshot migration review (only shown when ambiguous matches exist) */}
-        <If when={pendingMigrations().length > 0}>
-          <View
-            testID="legacy-migration-panel"
-            class="gap-3 rounded-(--radius) border border-warning/50 bg-card p-4"
-          >
-            <View class="gap-1">
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Text class="text-xs font-semibold text-foreground">
-                  {t("sources.migrationHeading", { count: pendingMigrations().length })}
-                </Text>
-                <Badge label={t("sources.migrationBadge")} variant="warning" />
-              </View>
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {t("sources.migrationDesc")}
-              </Text>
-            </View>
-
-            <View class="gap-2.5">
-              <Each of={pendingMigrations()}>
-                {(review) => {
-                  const meta = () => getBrowserMeta(review().browser);
-                  const shortId = () => formatShortProfileId(review().targetProfileId);
-                  return (
-                    <View
-                      testID={`migration-review-${review().id}`}
-                      class="gap-2.5 rounded-(--radius) border border-border bg-background p-3"
-                    >
-                      <View class="flex-row flex-wrap items-center justify-between gap-2">
-                        <View class="min-w-0 flex-1 flex-row items-center gap-2">
-                          <SourceDot browser={review().browser} size="sm" />
-                          <Text class="text-xs font-semibold text-foreground">
-                            {meta().label} · {review().targetProfileName}
-                          </Text>
-                          <If when={shortId().length > 0}>
-                            <Badge
-                              label={t("sources.profileIdTag", { id: shortId() })}
-                              variant="accent"
-                            />
-                          </If>
-                        </View>
-                        <Text class="font-mono text-xs text-muted-foreground">
-                          {t("status.total", { count: review().targetBookmarkCount })}
-                        </Text>
-                      </View>
-
-                      <Text class="text-xs leading-5 text-muted-foreground">
-                        {migrationReasonText(review().reason)}
-                      </Text>
-
-                      <View class="gap-2">
-                        <Each of={review().candidates}>
-                          {(cand) => (
-                            <View
-                              testID={`migration-candidate-${cand().storageKey}`}
-                              class="gap-2 rounded-(--radius) border border-border bg-card p-2.5"
-                            >
-                              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                <View class="min-w-0 flex-1 gap-0.5">
-                                  <Text class="text-xs font-medium text-foreground">
-                                    {t("sources.migrationCandidate", { name: cand().profileName })}
-                                  </Text>
-                                  <Text class="text-xs text-muted-foreground">
-                                    {cand().accountEmail
-                                      ? `${cand().accountEmail} · ${t("sources.migrationBackupSaved")}`
-                                      : t("sources.migrationBackupSaved")}
-                                  </Text>
-                                </View>
-                                <Text class="font-mono text-xs text-muted-foreground">
-                                  {t("status.total", { count: cand().bookmarkCount })}
-                                </Text>
-                              </View>
-                              <View class="flex-row flex-wrap items-center gap-2">
-                                <Button
-                                  testID={`migration-claim-${review().id}-${cand().storageKey}`}
-                                  size="sm"
-                                  variant="primary"
-                                  label={t("sources.migrationClaim")}
-                                  onPress={() => {
-                                    void resolveLegacyMigration(
-                                      review().id,
-                                      cand().sourceId,
-                                      "claim",
-                                    );
-                                  }}
-                                />
-                                <Button
-                                  testID={`migration-keep-${review().id}-${cand().storageKey}`}
-                                  size="sm"
-                                  variant="secondary"
-                                  label={t("sources.migrationKeep")}
-                                  onPress={() => {
-                                    void resolveLegacyMigration(
-                                      review().id,
-                                      cand().sourceId,
-                                      "keep_separate",
-                                    );
-                                  }}
-                                />
-                              </View>
-                            </View>
-                          )}
-                        </Each>
-                      </View>
-                    </View>
-                  );
-                }}
-              </Each>
-            </View>
-          </View>
-        </If>
-
-        {/* Connected sources list */}
-        <View class="gap-2.5">
+        {/* Connected sources list (only rendered when >=1 source, keeping zero-source screen clean) */}
+        <If when={hasSources()}>
+        <View testID="sources-list-section" class="gap-2">
           <View class="flex-row flex-wrap items-center justify-between gap-2">
-            <View class="gap-1">
+            <View class="flex-row items-center gap-2">
               <Text class="text-xs font-semibold text-primary">
                 {t("sources.connected", { count: sources().length })}
               </Text>
-              <View class="h-px w-5 bg-primary/45" />
-            </View>
-            <View class="flex-row flex-wrap items-center gap-3">
-              <If when={hasSources()}>
-                <Text class="text-xs text-muted-foreground">
-                  {t("sources.enabledSummary", { enabled: enabledCount() })}
-                </Text>
-              </If>
-              <Text
-                testID="library-refreshed-at"
-                class="text-xs text-muted-foreground"
-              >
-                {lastRefreshedAt()
-                  ? t("sources.libraryRefreshed", {
-                      time: formatRelativeTime(lastRefreshedAt()!),
-                    })
-                  : t("sources.libraryNeverRefreshed")}
+              <Text class="text-xs text-muted-foreground">
+                · {t("sources.enabledSummary", { enabled: enabledCount() })}
               </Text>
             </View>
+            <Text
+              testID="library-refreshed-at"
+              class="text-xs text-muted-foreground"
+            >
+              {lastRefreshedAt()
+                ? t("sources.libraryRefreshed", {
+                    time: formatRelativeTime(lastRefreshedAt()!),
+                  })
+                : t("sources.libraryNeverRefreshed")}
+            </Text>
           </View>
-          <Text class="text-xs text-muted-foreground">
-            {t("sources.refreshHint")}
-          </Text>
 
           <If
             when={sources().length > 0}
@@ -1192,57 +1046,7 @@ export function SourcesPage() {
               </View>
             }
           >
-            <View
-              testID="library-count-summary"
-              class="gap-2 rounded-(--radius) border border-border bg-card px-4 py-3"
-            >
-              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="text-xs font-semibold text-primary">
-                  {t("sources.summaryTitle")}
-                </Text>
-                <Text class="font-mono text-xs font-semibold text-foreground">
-                  {t("sources.libraryTotal", {
-                    count: summary().libraryVisibleCount,
-                  })}
-                </Text>
-              </View>
-              <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1">
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t("sources.summaryRaw", { count: summary().totalRawCount })}
-                </Text>
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t("sources.summarySourceSum", {
-                    count: summary().sourceVisibleSum,
-                  })}
-                </Text>
-                <If when={summary().crossSourceDedupReducedCount > 0}>
-                  <Text class="font-mono text-xs text-primary">
-                    {t("sources.summaryCrossDedup", {
-                      count: summary().crossSourceDedupReducedCount,
-                      shared: summary().sharedVisibleItemCount,
-                    })}
-                  </Text>
-                </If>
-                <If when={summary().disabledSourceCount > 0}>
-                  <Text class="font-mono text-xs text-muted-foreground">
-                    {t("sources.summaryDisabled", {
-                      count: summary().disabledSourceCount,
-                    })}
-                  </Text>
-                </If>
-              </View>
-              <Text class="text-xs leading-5 text-muted-foreground">
-                {summary().crossSourceDedupReducedCount > 0
-                  ? t("sources.summaryExplainShared", {
-                      sum: summary().sourceVisibleSum,
-                      total: summary().libraryVisibleCount,
-                      reduced: summary().crossSourceDedupReducedCount,
-                    })
-                  : t("sources.summaryExplain")}
-              </Text>
-            </View>
-
-            <View class="gap-3">
+            <View class="gap-1.5">
               <Each of={sources()}>
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
@@ -1287,12 +1091,12 @@ export function SourcesPage() {
                         }}
                       />
 
-                      <View class="gap-2.5 p-4">
-                        <View class="flex-row items-center justify-between gap-3">
-                          <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+                      <View class="gap-1 px-3 py-2">
+                        <View class="flex-row flex-wrap items-center justify-between gap-1.5">
+                          <View class="min-w-0 flex-1 flex-row items-center gap-2">
                             <SourceDot browser={src().browser} size="md" />
-                            <View class="min-w-0 flex-1 gap-1">
-                              <View class="flex-row flex-wrap items-center gap-2">
+                            <View class="min-w-0 flex-1 gap-0.5">
+                              <View class="flex-row flex-wrap items-center gap-1.5">
                                 <Text
                                   testID={`source-title-${src().id}`}
                                   class="text-sm font-semibold text-foreground"
@@ -1360,7 +1164,7 @@ export function SourcesPage() {
                             </View>
                           </View>
 
-                          <View class="flex-row items-center gap-3">
+                          <View class="flex-row flex-wrap items-center gap-1.5">
                             <If when={src().origin === "x" && src().enabled}>
                               <Button size="sm" variant="ghost" label={t("x.view")} onPress={() => {
                                 setSourceFilter(src().id);
@@ -1563,16 +1367,21 @@ export function SourcesPage() {
                                 {t("sources.batchTime", { time: batchTime() })}
                               </Text>
                             </If>
+                            <If when={src().origin !== "x"}>
+                              <Text class="text-xs text-muted-foreground">
+                                {sourceOriginHint(src().origin)}
+                              </Text>
+                            </If>
                           </View>
                         </If>
 
-                        <View class="gap-1 border-t border-border pt-2">
+                        <View class="gap-0.5 border-t border-border pt-1">
                           <View class="flex-row items-center justify-between gap-2">
                             <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">
                               {src().bookmarksPath}
                             </Text>
                             <Text
-                              testID={`source-timestamp-${src().id}`}
+                              testID={`source-status-${src().id}`}
                               class="shrink-0 text-xs"
                               classList={{
                                 "text-warning": info().retainingSnapshot,
@@ -1594,11 +1403,6 @@ export function SourcesPage() {
                               </Text>
                             )}
                           </If>
-                          <If when={src().origin !== "x"}>
-                            <Text class="text-xs text-muted-foreground">
-                              {sourceOriginHint(src().origin)}
-                            </Text>
-                          </If>
                         </View>
                       </View>
                     </View>
@@ -1608,7 +1412,7 @@ export function SourcesPage() {
             </View>
             <View
               testID="sources-next-step"
-              class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-card/70 px-3.5 py-2"
+              class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-card/70 px-3 py-1.5"
             >
               <Text class="min-w-0 flex-1 text-xs text-muted-foreground">
                 {sources().length === 1
@@ -1625,8 +1429,200 @@ export function SourcesPage() {
                 />
               </If>
             </View>
+            <Text class="text-xs text-muted-foreground">
+              {t("sources.refreshHint")}
+            </Text>
+            <View
+              testID="library-count-summary"
+              class="gap-2 rounded-(--radius) border border-border bg-card px-4 py-3"
+            >
+              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                <Text class="text-xs font-semibold text-primary">
+                  {t("sources.summaryTitle")}
+                </Text>
+                <Text class="font-mono text-xs font-semibold text-foreground">
+                  {t("sources.libraryTotal", {
+                    count: summary().libraryVisibleCount,
+                  })}
+                </Text>
+              </View>
+              <View class="flex-row flex-wrap items-center gap-x-4 gap-y-1">
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.summaryRaw", { count: summary().totalRawCount })}
+                </Text>
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("sources.summarySourceSum", {
+                    count: summary().sourceVisibleSum,
+                  })}
+                </Text>
+                <If when={summary().crossSourceDedupReducedCount > 0}>
+                  <Text class="font-mono text-xs text-primary">
+                    {t("sources.summaryCrossDedup", {
+                      count: summary().crossSourceDedupReducedCount,
+                      shared: summary().sharedVisibleItemCount,
+                    })}
+                  </Text>
+                </If>
+                <If when={summary().disabledSourceCount > 0}>
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {t("sources.summaryDisabled", {
+                      count: summary().disabledSourceCount,
+                    })}
+                  </Text>
+                </If>
+              </View>
+              <Text class="text-xs leading-5 text-muted-foreground">
+                {summary().crossSourceDedupReducedCount > 0
+                  ? t("sources.summaryExplainShared", {
+                      sum: summary().sourceVisibleSum,
+                      total: summary().libraryVisibleCount,
+                      reduced: summary().crossSourceDedupReducedCount,
+                    })
+                  : t("sources.summaryExplain")}
+              </Text>
+            </View>
           </If>
         </View>
+        </If>
+
+        <View testID="sources-x-guide" class="gap-2 rounded-(--radius) border border-border bg-card p-4">
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="flex-1 text-sm font-semibold text-foreground">{t("x.heading")}</Text>
+            <Button size="sm" variant="ghost" label={t("x.view")} onPress={() => setActiveView("x")} />
+            <Button size="sm" label={t("x.open")} onPress={() => void openX()} />
+          </View>
+          <Text class="text-xs leading-5 text-sidebar-foreground">{t("x.how")}</Text>
+          <Text class="text-xs leading-5 text-muted-foreground">{t("x.reload")}</Text>
+        </View>
+
+        {/* Subtle permission hint if local scan had EPERM */}
+        <If when={discoveryErrors().length > 0}>
+          <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card px-4 py-2.5">
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {t("sources.blocked", { count: discoveryErrors().length })}
+            </Text>
+            <Button
+              size="sm"
+              variant="ghost"
+              label={t("sources.openSettings")}
+              onPress={() => {
+                void openSystemPrivacySettings();
+              }}
+            />
+          </View>
+        </If>
+
+        {/* Pending legacy snapshot migration review (only shown when ambiguous matches exist) */}
+        <If when={pendingMigrations().length > 0}>
+          <View
+            testID="legacy-migration-panel"
+            class="gap-3 rounded-(--radius) border border-warning/50 bg-card p-4"
+          >
+            <View class="gap-1">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="text-xs font-semibold text-foreground">
+                  {t("sources.migrationHeading", { count: pendingMigrations().length })}
+                </Text>
+                <Badge label={t("sources.migrationBadge")} variant="warning" />
+              </View>
+              <Text class="text-xs leading-5 text-muted-foreground">
+                {t("sources.migrationDesc")}
+              </Text>
+            </View>
+
+            <View class="gap-2.5">
+              <Each of={pendingMigrations()}>
+                {(review) => {
+                  const meta = () => getBrowserMeta(review().browser);
+                  const shortId = () => formatShortProfileId(review().targetProfileId);
+                  return (
+                    <View
+                      testID={`migration-review-${review().id}`}
+                      class="gap-2.5 rounded-(--radius) border border-border bg-background p-3"
+                    >
+                      <View class="flex-row flex-wrap items-center justify-between gap-2">
+                        <View class="min-w-0 flex-1 flex-row items-center gap-2">
+                          <SourceDot browser={review().browser} size="sm" />
+                          <Text class="text-xs font-semibold text-foreground">
+                            {meta().label} · {review().targetProfileName}
+                          </Text>
+                          <If when={shortId().length > 0}>
+                            <Badge
+                              label={t("sources.profileIdTag", { id: shortId() })}
+                              variant="accent"
+                            />
+                          </If>
+                        </View>
+                        <Text class="font-mono text-xs text-muted-foreground">
+                          {t("status.total", { count: review().targetBookmarkCount })}
+                        </Text>
+                      </View>
+
+                      <Text class="text-xs leading-5 text-muted-foreground">
+                        {migrationReasonText(review().reason)}
+                      </Text>
+
+                      <View class="gap-2">
+                        <Each of={review().candidates}>
+                          {(cand) => (
+                            <View
+                              testID={`migration-candidate-${cand().storageKey}`}
+                              class="gap-2 rounded-(--radius) border border-border bg-card p-2.5"
+                            >
+                              <View class="flex-row flex-wrap items-center justify-between gap-2">
+                                <View class="min-w-0 flex-1 gap-0.5">
+                                  <Text class="text-xs font-medium text-foreground">
+                                    {t("sources.migrationCandidate", { name: cand().profileName })}
+                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">
+                                    {cand().accountEmail
+                                      ? `${cand().accountEmail} · ${t("sources.migrationBackupSaved")}`
+                                      : t("sources.migrationBackupSaved")}
+                                  </Text>
+                                </View>
+                                <Text class="font-mono text-xs text-muted-foreground">
+                                  {t("status.total", { count: cand().bookmarkCount })}
+                                </Text>
+                              </View>
+                              <View class="flex-row flex-wrap items-center gap-2">
+                                <Button
+                                  testID={`migration-claim-${review().id}-${cand().storageKey}`}
+                                  size="sm"
+                                  variant="primary"
+                                  label={t("sources.migrationClaim")}
+                                  onPress={() => {
+                                    void resolveLegacyMigration(
+                                      review().id,
+                                      cand().sourceId,
+                                      "claim",
+                                    );
+                                  }}
+                                />
+                                <Button
+                                  testID={`migration-keep-${review().id}-${cand().storageKey}`}
+                                  size="sm"
+                                  variant="secondary"
+                                  label={t("sources.migrationKeep")}
+                                  onPress={() => {
+                                    void resolveLegacyMigration(
+                                      review().id,
+                                      cand().sourceId,
+                                      "keep_separate",
+                                    );
+                                  }}
+                                />
+                              </View>
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
 
         <If when={disconnectedSources().length > 0}>
           <View testID="disconnected-sources-section" class="gap-2.5">

@@ -64,6 +64,11 @@ describe("Issue #21 (D02): 同名书签文件导入冲突与批量回报 E2E", (
 
     // 2. Import personal/bookmarks.html (same name & same >128-char header, different body)
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    } else if (app.shows("id:first-sync-add-btn")) {
+      await app.press("id:first-sync-add-btn");
+    }
     await app.waitUntil(() => app.shows("id:sources-pick-file-btn"), {
       timeout: 5000,
     });
@@ -169,6 +174,11 @@ describe("Issue #21 (D02): 同名书签文件导入冲突与批量回报 E2E", (
 
     // 2. Re-import exact same content -> explicit duplicate skipped notification
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    } else if (app.shows("id:first-sync-add-btn")) {
+      await app.press("id:first-sync-add-btn");
+    }
     app.onPick(() => [
       { name: "bookmarks.html", type: "text/html", data: baseBytes },
     ]);
@@ -247,6 +257,11 @@ describe("Issue #21 (D02): 同名书签文件导入冲突与批量回报 E2E", (
 
     // 2. Import v2 -> switch to Replace -> inspect +/- diff preview -> Cancel!
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    } else if (app.shows("id:first-sync-add-btn")) {
+      await app.press("id:first-sync-add-btn");
+    }
     app.onPick(() => [
       { name: "bookmarks.html", type: "text/html", data: v2Bytes },
     ]);
@@ -278,6 +293,11 @@ describe("Issue #21 (D02): 同名书签文件导入冲突与批量回报 E2E", (
 
     // 3. Re-try v2 -> Replace -> Confirm -> creates recovery point -> one-click Restore!
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    } else if (app.shows("id:first-sync-add-btn")) {
+      await app.press("id:first-sync-add-btn");
+    }
     app.onPick(() => [
       { name: "bookmarks.html", type: "text/html", data: v2Bytes },
     ]);

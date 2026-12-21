@@ -381,7 +381,7 @@ export function createIndex(
       postLower,
       sourceLabelsLower,
       allSearchText: `${titleLower} ${titlePinyin} ${occTitlesJoined} ${hostLower} ${Array.from(occUrlsSet).join(" ")} ${tagsJoined} ${foldersJoined} ${noteLower} ${postLower}`,
-      matchBlob: `${titleLower}\0${occTitlesJoined}\0${tagsJoined}\0${hostLower}\0${foldersJoined}\0${urlPathsJoined}\0${noteLower}\0${titlePinyin}\0${foldersPinyinJoined}`,
+      matchBlob: `${titleLower}\0${occTitlesJoined}\0${tagsJoined}\0${hostLower}\0${foldersJoined}\0${urlLower}\0${urlPathsJoined}\0${noteLower}\0${titlePinyin}\0${foldersPinyinJoined}`,
     };
   });
 

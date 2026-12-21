@@ -517,11 +517,19 @@ export function buildInjectedSource(
   const bookmarks = flattenExtensionTree(payload.bookmarks, sourceId);
   const receivedAt = payload.receivedAt ?? payload.syncedAt;
 
+  const trimmedProfile = payload.profileName.trim();
+  const profileEqualsEmail =
+    Boolean(payload.accountEmail) &&
+    trimmedProfile.toLowerCase() === payload.accountEmail!.toLowerCase();
+  const profileDir =
+    identity.profileId ??
+    payload.accountId?.trim() ??
+    (!profileEqualsEmail && trimmedProfile ? trimmedProfile : "extension");
+
   const source: Source = {
     id: sourceId,
     browser: payload.browser,
-    profileDir:
-      identity.profileId ?? payload.accountEmail ?? payload.profileName,
+    profileDir,
     profileId: identity.profileId,
     accountId: payload.accountId,
     identityKind: identity.kind,
@@ -531,7 +539,7 @@ export function buildInjectedSource(
     name: payload.profileName,
     account: payload.accountEmail,
     origin: "extension",
-    bookmarksPath: `sync://${payload.browser}/${identity.profileId ?? payload.accountEmail ?? key}`,
+    bookmarksPath: `sync://${payload.browser}/${key}`,
     enabled: true,
     syncedAt: payload.syncedAt,
     receivedAt,
@@ -2365,13 +2373,13 @@ from urllib.parse import parse_qs, urlparse
 
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
-_EXTRA_ARGS = [a for a in sys.argv[3:] if not a.startswith("--")]
+_EXTRA_ARGS = [a for a in sys.argv[3:] if not a.startswith("--") and a.strip().lower().endswith(".json")]
 DISCONNECTED_FILE = next(
     (a for a in _EXTRA_ARGS if "disconnected" in os.path.basename(a).lower()),
     os.path.join(os.path.dirname(INJECTED_DIR), "disconnected-sources.json"),
 )
 CONNECTION_FILE = next(
-    (a for a in _EXTRA_ARGS if "disconnected" not in os.path.basename(a).lower() and a.strip()),
+    (a for a in _EXTRA_ARGS if "disconnected" not in os.path.basename(a).lower()),
     os.path.join(os.path.dirname(INJECTED_DIR), "extension-connection.json"),
 )
 BRIDGE_CONFIG_FILE = os.path.join(os.path.dirname(INJECTED_DIR), "bridge-config.json")
@@ -2386,7 +2394,7 @@ VALID_BROWSERS = {"chrome", "edge", "brave", "arc", "vivaldi", "chromium"}
 STORAGE_LOCK = threading.Lock()
 
 os.makedirs(INJECTED_DIR, exist_ok=True)
-if CONNECTION_FILE:
+if CONNECTION_FILE and os.path.dirname(CONNECTION_FILE):
     os.makedirs(os.path.dirname(CONNECTION_FILE), exist_ok=True)
 
 def load_bridge_config():

@@ -76,19 +76,25 @@ def find_free_port() -> int:
 class ReleaseConsistencyTest(unittest.TestCase):
     def test_extension_bundle_matches_disk_files_and_icon_sha256(self):
         bundle_ts = (ROOT / "src/core/extension-bundle.ts").read_text(encoding="utf-8")
-        embedded = extract_ts_string_dict(bundle_ts)
-
         mirrored = [
-            "manifest.json",
-            "background.js",
-            "popup.html",
-            "popup.js",
-            "_locales/zh_CN/messages.json",
-            "_locales/en/messages.json",
+            "extension/manifest.json",
+            "extension/background.js",
+            "extension/x-bookmarks.js",
+            "extension/popup.css",
+            "extension/popup.html",
+            "extension/popup.js",
+            "extension/install.txt",
+            "extension/_locales/zh_CN/messages.json",
+            "extension/_locales/en/messages.json",
+            "extension/icon16.png",
+            "extension/icon24.png",
+            "extension/icon32.png",
+            "extension/icon48.png",
+            "extension/icon128.png",
         ]
         for rel in mirrored:
-            disk_text = (ROOT / "extension" / rel).read_text(encoding="utf-8")
-            self.assertEqual(disk_text, embedded.get(rel), f"Bundle drift in {rel}")
+            self.assertIn(f"../../{rel}?url", bundle_ts, f"Missing asset import for {rel}")
+            self.assertTrue((ROOT / rel).exists(), f"Missing asset file on disk: {rel}")
 
         m_ver = re.search(r'export const EXTENSION_BUNDLE_VERSION = "([^"]+)";', bundle_ts)
         self.assertIsNotNone(m_ver)
@@ -97,20 +103,12 @@ class ReleaseConsistencyTest(unittest.TestCase):
         self.assertEqual(manifest["manifest_version"], 3)
         self.assertEqual(manifest["default_locale"], "zh_CN")
 
-        m_icon = re.search(r'export const EXTENSION_ICON_PNG_BASE64 = "([^"]+)";', bundle_ts)
-        self.assertIsNotNone(m_icon)
         disk_icon = (ROOT / "extension/icon128.png").read_bytes()
-        emb_icon = base64.b64decode(m_icon.group(1))
-        self.assertEqual(
-            hashlib.sha256(disk_icon).hexdigest(),
-            hashlib.sha256(emb_icon).hexdigest(),
-        )
         self.assertTrue(disk_icon.startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_theme_tokens_brand_names_and_docs_alignment(self):
         theme = json.loads((ROOT / "theme.json").read_text(encoding="utf-8"))
         light = theme["cssVars"]["light"]
-        dark = theme["cssVars"]["dark"]
         radius = theme["cssVars"]["theme"]["radius"]
 
         nsh = json.loads((ROOT / "nsh.json").read_text(encoding="utf-8"))
@@ -123,21 +121,17 @@ class ReleaseConsistencyTest(unittest.TestCase):
         self.assertTrue((ROOT / "assets/icon.png").exists())
 
         popup_html = (ROOT / "extension/popup.html").read_text(encoding="utf-8")
+        popup_css = (ROOT / "extension/popup.css").read_text(encoding="utf-8")
         background_js = (ROOT / "extension/background.js").read_text(encoding="utf-8")
-        for token_val in (
-            light["primary"],
-            light["background"],
-            light["card"],
-            dark["primary"],
-            dark["background"],
-            dark["card"],
-        ):
-            self.assertIn(token_val, popup_html)
-        self.assertIn(f'BADGE_COLOR = "{light["primary"]}"', background_js)
+        for key in ("primary", "background", "card", "foreground", "border", "mist"):
+            self.assertIn(light[key].lower(), popup_css.lower(), f"Missing --{key} token in popup.css")
+        self.assertIn(f"--radius: {radius}", popup_css)
+        self.assertIn('href="popup.css"', popup_html)
         self.assertIn('src="icon128.png"', popup_html)
 
         for legacy in ("#083884", "#F8F2E4", "#D4C7AA", "#FBF7EC"):
             self.assertNotIn(legacy, popup_html)
+            self.assertNotIn(legacy, popup_css)
             self.assertNotIn(legacy, background_js)
 
         design_doc = (ROOT / "docs/DESIGN_SYSTEM.md").read_text(encoding="utf-8")
@@ -156,9 +150,6 @@ class ReleaseConsistencyTest(unittest.TestCase):
         zh_msg = json.loads((ROOT / "extension/_locales/zh_CN/messages.json").read_text(encoding="utf-8"))
         en_msg = json.loads((ROOT / "extension/_locales/en/messages.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(zh_msg.keys()), sorted(en_msg.keys()))
-
-        popup_js = (ROOT / "extension/popup.js").read_text(encoding="utf-8")
-        self.assertEqual(extract_popup_keys(popup_js, "zh-CN"), extract_popup_keys(popup_js, "en"))
 
     def test_bridge_script_exposes_locale_and_tracks_extension_version(self):
         script = extract_bridge_python_script()

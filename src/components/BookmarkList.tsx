@@ -135,7 +135,7 @@ export function BookmarkList() {
       top += rows[i]!.kind === "item" ? ROW_HEIGHT : VARIANT_ROW_HEIGHT;
     }
     if (top < offset || (height && top + ROW_HEIGHT > offset + height)) {
-      list.scrollToIndex({ index, animated: false, viewPosition: top < offset ? 0 : 1 });
+      list.scrollToIndex({ index, animated: false, viewPosition: top < offset ? 0 : 0.5 });
     }
   });
   const activeTagFilter = () => {

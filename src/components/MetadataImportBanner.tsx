@@ -34,6 +34,36 @@ export function MetadataImportBanner() {
               : t("migration.nextStepComplete");
 
         return (
+          <If
+            when={isPending() || isEmpty()}
+            else={
+              <View
+                testID="metadata-import-banner"
+                class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-card px-3 py-1.5"
+              >
+                <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-2">
+                  <Text class="text-xs font-semibold text-primary">
+                    {title()}
+                  </Text>
+                  <View testID="metadata-match-counts" class="flex-row items-center gap-1.5">
+                    <Badge
+                      label={t("migration.matchedCount", {
+                        count: report().matchedCount,
+                      })}
+                      variant="accent"
+                    />
+                  </View>
+                </View>
+                <Button
+                  testID="metadata-dismiss-banner-btn"
+                  size="sm"
+                  variant="ghost"
+                  label={t("migration.dismiss")}
+                  onPress={() => dismissMetadataImportReport()}
+                />
+              </View>
+            }
+          >
           <View
             testID="metadata-import-banner"
             class="gap-2.5 rounded-(--radius) border p-3.5"
@@ -120,6 +150,7 @@ export function MetadataImportBanner() {
               />
             </View>
           </View>
+          </If>
         );
       }}
     </If>

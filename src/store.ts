@@ -6625,7 +6625,7 @@ export async function applyPendingAiPlan(options?: {
     let backupPath: string;
     if (
       _pendingAiBackup &&
-      _pendingAiBackup.plan === plan &&
+      _pendingAiBackup.plan === fullPlan &&
       _pendingAiBackup.revision === baseRevision &&
       (await persistencePathExists(_pendingAiBackup.path))
     ) {
@@ -6644,7 +6644,7 @@ export async function applyPendingAiPlan(options?: {
           kind: "ai-organize",
           now,
         });
-        _pendingAiBackup = { plan, revision: baseRevision, path: backupPath };
+        _pendingAiBackup = { plan: fullPlan, revision: baseRevision, path: backupPath };
       } catch (err) {
         const errInfo = classifyPersistenceError(err);
         _aiApplyError.set({

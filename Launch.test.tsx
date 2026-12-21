@@ -361,6 +361,9 @@ describe("Issues #18 / #44 · 自动打开、目标定位与失败提示", () =>
       },
     ]);
     await app.press("id:nav-sources-page");
+    if (app.shows("id:sources-add-source-btn")) {
+      await app.press("id:sources-add-source-btn");
+    }
     await app.press("id:sources-pick-file-btn");
     await app.waitUntil(
       () => app.texts().some((t) => t.includes("Python 官方文档")),
