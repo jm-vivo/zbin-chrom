@@ -210,8 +210,15 @@ function refreshStatus(afterSync = false) {
     }
 
     renderAccounts(res.bridge.accounts || [], res);
+    const isDisconnected = Boolean(res.accountDisconnected);
+    syncLabel.textContent = isDisconnected
+      ? "重新连接并同步书签"
+      : "同步当前账号书签";
+    syncBtn.dataset.reconnect = isDisconnected ? "1" : "0";
     if (!afterSync) {
-      if (res.prefs?.lastError) {
+      if (isDisconnected) {
+        showMsg("warn", "此账号已在桌面端断开，不会自动同步。点击上方按钮可重新连接并同步书签。");
+      } else if (res.prefs?.lastError) {
         const when = res.prefs.lastErrorAt
           ? `（${formatSyncTime(res.prefs.lastErrorAt)}）`
           : "";
@@ -225,12 +232,17 @@ function refreshStatus(afterSync = false) {
 }
 
 syncBtn.addEventListener("click", () => {
+  const manualReconnect = syncBtn.dataset.reconnect === "1";
   syncBtn.disabled = true;
   syncBtn.setAttribute("aria-busy", "true");
-  syncLabel.textContent = "正在同步…";
+  syncLabel.textContent = manualReconnect ? "正在重新连接…" : "正在同步…";
   showMsg("", "");
   chrome.runtime.sendMessage(
-    { type: "SYNC_NOW", customLabel: profileInput.value.trim() },
+    {
+      type: "SYNC_NOW",
+      customLabel: profileInput.value.trim(),
+      manualReconnect,
+    },
     (res) => {
       syncBtn.disabled = false;
       syncBtn.removeAttribute("aria-busy");
@@ -238,6 +250,9 @@ syncBtn.addEventListener("click", () => {
       if (res?.ok) {
         if (res.migration?.status === "needs_review") showMsg("err", "同步成功，请在桌面端「来源」确认旧配置归属。");
         else showMsg("ok", `已同步 ${res.bookmarkCount} 条书签`);
+        refreshStatus(true);
+      } else if (res?.disconnected) {
+        showMsg("warn", "此账号已在桌面端断开，未自动同步。如需恢复请点击「重新连接并同步书签」。");
         refreshStatus(true);
       } else {
         showMsg("err", `同步失败：${res?.error || "请确认桌面端已打开"}`);

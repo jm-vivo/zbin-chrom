@@ -78,6 +78,22 @@ export interface AccountInjectPayload {
   bookmarks: ChromeExtBookmarkNode[];
 }
 
+export interface DisconnectedSourceRecord {
+  sourceId: string;
+  browser?: BrowserKind;
+  accountEmail?: string;
+  accountId?: string;
+  profileName?: string;
+  disconnectedAt: number;
+}
+
+interface DisconnectedSourcesFile {
+  schemaVersion: 1;
+  sources: DisconnectedSourceRecord[];
+}
+
+const DISCONNECTED_FILE_NAME = "disconnected-sources.json";
+
 export interface SourceIdentityInput {
   browser?: string;
   profileId?: string;
@@ -575,6 +591,109 @@ function resolveExtensionConnectionPath(
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
   return join(base, "extension-connection.json");
+}
+
+function resolveDisconnectedFile(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, DISCONNECTED_FILE_NAME);
+}
+
+export function isPayloadDisconnected(
+  sourceId: string,
+  browser: BrowserKind | string | undefined,
+  accountEmail: string | undefined,
+  accountId: string | undefined,
+  disconnected: readonly DisconnectedSourceRecord[],
+): boolean {
+  const normBrowser = (browser ?? "").trim().toLowerCase();
+  const normEmail = (accountEmail ?? "").trim().toLowerCase();
+  const normAccId = (accountId ?? "").trim();
+
+  for (const entry of disconnected) {
+    if (!entry || typeof entry !== "object") continue;
+    if (entry.sourceId === sourceId) return true;
+    const entryBrowser = (entry.browser ?? "").trim().toLowerCase();
+    if (!normBrowser || !entryBrowser || entryBrowser !== normBrowser) continue;
+    const entryEmail = (entry.accountEmail ?? "").trim().toLowerCase();
+    if (normEmail && entryEmail && entryEmail === normEmail) return true;
+    const entryAccId = (entry.accountId ?? "").trim();
+    if (normAccId && entryAccId && entryAccId === normAccId) return true;
+  }
+  return false;
+}
+
+export async function loadDisconnectedSources(
+  dataDirOverride?: string | null,
+): Promise<DisconnectedSourceRecord[]> {
+  const filePath = resolveDisconnectedFile(dataDirOverride);
+  if (!filePath) return [];
+  try {
+    if (!(await fs.exists(filePath))) return [];
+    const text = await fs.readFile(filePath, "utf8");
+    const raw = JSON.parse(text) as unknown;
+    const list =
+      raw &&
+      typeof raw === "object" &&
+      !Array.isArray(raw) &&
+      Array.isArray((raw as DisconnectedSourcesFile).sources)
+        ? (raw as DisconnectedSourcesFile).sources
+        : Array.isArray(raw)
+          ? raw
+          : [];
+    return list.filter(
+      (item): item is DisconnectedSourceRecord =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as DisconnectedSourceRecord).sourceId === "string" &&
+        (item as DisconnectedSourceRecord).sourceId.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveDisconnectedSources(
+  records: readonly DisconnectedSourceRecord[],
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveDisconnectedFile(dataDirOverride);
+  if (!filePath) return false;
+  try {
+    const parent = dirname(filePath);
+    if (parent) {
+      await fs.mkdir(parent, { recursive: true });
+    }
+    const payload: DisconnectedSourcesFile = {
+      schemaVersion: 1,
+      sources: [...records],
+    };
+    await fs.writeFile(filePath, JSON.stringify(payload, null, 2));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function addDisconnectedSource(
+  record: DisconnectedSourceRecord,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const current = await loadDisconnectedSources(dataDirOverride);
+  const next = [
+    ...current.filter((r) => r.sourceId !== record.sourceId),
+    record,
+  ];
+  return await saveDisconnectedSources(next, dataDirOverride);
+}
+
+export async function removeDisconnectedSource(
+  sourceId: string,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const current = await loadDisconnectedSources(dataDirOverride);
+  const next = current.filter((r) => r.sourceId !== sourceId);
+  return await saveDisconnectedSources(next, dataDirOverride);
 }
 
 function resolveBridgeSummaryPath(dataDirOverride?: string | null): string | null {
@@ -2067,6 +2186,7 @@ export async function loadInjectedAccounts(
   const loaded = new Map<string, ReturnType<typeof buildInjectedSource>>();
   const sigParts: string[] = [];
   const errors: SourceLoadError[] = [];
+  const disconnected = await loadDisconnectedSources(dataDir);
 
   for (const file of files) {
     const fullPath = join(dir, file);
@@ -2134,6 +2254,17 @@ export async function loadInjectedAccounts(
   const rawBookmarks: RawBookmark[] = [];
   const loadedKeys = new Set<string>();
   for (const [key, built] of loaded) {
+    if (
+      isPayloadDisconnected(
+        built.source.id,
+        built.source.browser,
+        built.source.account,
+        built.source.accountId,
+        disconnected,
+      )
+    ) {
+      continue;
+    }
     loadedKeys.add(key);
     loadedKeys.add(built.source.id.slice("ext:".length));
     sources.push(built.source);
@@ -2164,7 +2295,14 @@ from urllib.parse import parse_qs, urlparse
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
 _EXTRA_ARGS = [a for a in sys.argv[3:] if not a.startswith("--")]
-CONNECTION_FILE = _EXTRA_ARGS[0] if _EXTRA_ARGS and _EXTRA_ARGS[0].strip() else None
+DISCONNECTED_FILE = next(
+    (a for a in _EXTRA_ARGS if "disconnected" in os.path.basename(a).lower()),
+    os.path.join(os.path.dirname(INJECTED_DIR), "disconnected-sources.json"),
+)
+CONNECTION_FILE = next(
+    (a for a in _EXTRA_ARGS if "disconnected" not in os.path.basename(a).lower() and a.strip()),
+    os.path.join(os.path.dirname(INJECTED_DIR), "extension-connection.json"),
+)
 MAX_BYTES = 32 * 1024 * 1024
 BROWSERS = ("chrome", "edge", "brave", "arc", "vivaldi", "chromium")
 X_WRITE_LOCK = threading.Lock()
@@ -2257,6 +2395,51 @@ def resolve_identity(browser, profile_id, account_id, account_email, profile_nam
         "accountId": aid,
         "accountEmail": email,
     }
+
+def load_disconnected():
+    try:
+        if not os.path.exists(DISCONNECTED_FILE):
+            return []
+        with open(DISCONNECTED_FILE, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict) and isinstance(raw.get("sources"), list):
+            return [r for r in raw["sources"] if isinstance(r, dict) and isinstance(r.get("sourceId"), str)]
+        if isinstance(raw, list):
+            return [r for r in raw if isinstance(r, dict) and isinstance(r.get("sourceId"), str)]
+    except Exception:
+        pass
+    return []
+
+def save_disconnected(records):
+    parent = os.path.dirname(DISCONNECTED_FILE)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    payload = {"schemaVersion": 1, "sources": records}
+    fd, tmp = tempfile.mkstemp(dir=parent or ".", prefix=".tmp_disc_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, DISCONNECTED_FILE)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+
+def matches_disconnected(entry, source_id, browser, email, acc_id):
+    if entry.get("sourceId") == source_id:
+        return True
+    e_browser = str(entry.get("browser") or "").strip().lower()
+    if not e_browser or e_browser != browser:
+        return False
+    e_email = str(entry.get("accountEmail") or "").strip().lower()
+    if email and e_email and e_email == email.lower():
+        return True
+    e_acc_id = str(entry.get("accountId") or "").strip()
+    if acc_id and e_acc_id and e_acc_id == acc_id:
+        return True
+    return False
 
 def count_urls(nodes):
     total = 0
@@ -2917,12 +3100,15 @@ class Handler(BaseHTTPRequestHandler):
                 record_connection(browser=browser)
             with STORAGE_LOCK:
                 accs, pending, x_accounts = list_accounts_and_migrations(include_x=True)
+            disc = load_disconnected()
+            accs = [a for a in accs if not any(matches_disconnected(r, a.get("sourceId", ""), str(a.get("browser", "")).lower(), a.get("accountEmail", ""), a.get("accountId", "")) for r in disc)]
             self._send_json(200, {
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
                 "accountsCount": len(accs),
                 "accounts": accs,
+                "disconnectedSources": disc,
                 "xBookmarks": True, "xIncremental": True,
                 "xAccounts": x_accounts,
                 "pendingMigrationsCount": len(pending),
@@ -2946,9 +3132,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/accounts":
             with STORAGE_LOCK:
                 accs, pending = list_accounts_and_migrations()
+            disc = load_disconnected()
+            accs = [a for a in accs if not any(matches_disconnected(r, a.get("sourceId", ""), str(a.get("browser", "")).lower(), a.get("accountEmail", ""), a.get("accountId", "")) for r in disc)]
             self._send_json(200, {
                 "ok": True,
                 "accounts": accs,
+                "disconnectedSources": disc,
                 "pendingMigrationsCount": len(pending),
                 "pendingMigrations": pending,
             })
@@ -3020,6 +3209,25 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             with STORAGE_LOCK:
+                _p_browser = normalize_browser(data.get("browser"))
+                _p_profile_id = normalize_profile_id(data.get("profileId"))
+                _p_email = str(data.get("accountEmail") or "").strip()
+                _p_acc_id = str(data.get("accountId") or "").strip()
+                _p_profile = str(data.get("profileName") or "").strip() or (_p_email.split("@")[0] if _p_email else "默认账号")
+                _p_ident = resolve_identity(_p_browser, _p_profile_id, _p_acc_id, _p_email, _p_profile)
+                _manual_reconnect = data.get("manualReconnect") is True
+                _disc_records = load_disconnected()
+                _was_disconnected = any(matches_disconnected(r, _p_ident["sourceId"], _p_browser, _p_email, _p_acc_id) for r in _disc_records)
+                if _was_disconnected and not _manual_reconnect:
+                    self._send_json(409, {
+                        "ok": False,
+                        "disconnected": True,
+                        "error": "source_disconnected",
+                        "sourceId": _p_ident["sourceId"],
+                    })
+                    return
+                if _was_disconnected and _manual_reconnect:
+                    save_disconnected([r for r in _disc_records if not matches_disconnected(r, _p_ident["sourceId"], _p_browser, _p_email, _p_acc_id)])
                 ident, payload, migration = ingest_payload(data)
                 accs, pending = list_accounts_and_migrations()
         except OSError:
@@ -3039,6 +3247,7 @@ class Handler(BaseHTTPRequestHandler):
             "accountsCount": len(accs),
             "pendingMigrationsCount": len(pending),
             "migration": migration,
+            "reconnected": bool(_was_disconnected and _manual_reconnect),
             "syncedAt": payload.get("syncedAt"),
             "receivedAt": payload.get("receivedAt") or payload.get("syncedAt"),
         })
@@ -3268,6 +3477,7 @@ export async function startLocalBridge(
     return false;
   }
   const connectionFile = resolveExtensionConnectionPath(dataDirOverride);
+  const disconnectedFile = resolveDisconnectedFile(dataDirOverride);
 
   const runId = ++_bridgeRunId;
   _bridgeStopping = false;
@@ -3311,6 +3521,7 @@ export async function startLocalBridge(
     if (runId !== _bridgeRunId) return false;
 
     const args = ["-c", BRIDGE_PYTHON_SCRIPT, injectedDir, String(port)];
+    if (disconnectedFile) args.push(disconnectedFile);
     if (connectionFile) args.push(connectionFile);
     const child = spawnFn("python3", args, { cwd: injectedDir, lines: true });
     _bridgeChild = child;

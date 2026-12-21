@@ -7,21 +7,26 @@ import { fileURLToPath } from "url";
 import {
   BRIDGE_PORT,
   getBridgeDiagnostics,
+  isPayloadDisconnected,
+  loadDisconnectedSources,
   loadImportRecoveryPoints,
   loadImportedSources,
   loadInjectedAccounts,
   readExtensionConnection,
   readInjectedSignature,
+  removeDisconnectedSource,
   removeImportRecoveryPoint,
   removeImportedSource,
   removeInjectedAccount,
   resolveLegacyMigrationReview,
   saveBridgeCountSummary,
+  saveDisconnectedSources,
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
   type BridgeDiagnostics,
   type BridgeStatus,
+  type DisconnectedSourceRecord,
   type LegacyMigrationReview,
   saveImportRecoveryPoint,
   type ImportRecoveryPoint,
@@ -411,6 +416,7 @@ export function formatBackupKindLabel(kind: BackupKind): string {
 const RECENT_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
 const _sources = signal<Source[]>([]);
+const _disconnectedSources = signal<DisconnectedSourceRecord[]>([]);
 const _rawBookmarks = signal<RawBookmark[]>([]);
 const _userData = signal<UserData>({});
 const _healthMap = signal<Record<string, HealthState>>({});
@@ -564,6 +570,18 @@ const _appliedAiPlans = new WeakSet<AiOrganizePlan>();
 
 export function sources(): Source[] {
   return _sources();
+}
+
+export function disconnectedSources(): DisconnectedSourceRecord[] {
+  return _disconnectedSources();
+}
+
+export function sourceRawBookmarkCount(sourceId: string): number {
+  let count = 0;
+  for (const b of _rawBookmarks()) {
+    if (b.sourceId === sourceId) count += 1;
+  }
+  return count;
 }
 
 export function bridgeStatus(): BridgeStatus {
@@ -3202,12 +3220,13 @@ export async function refreshLibrary(
     const discoverFn = options?.discover ?? discoverSources;
     const loadInjectedFn = options?.loadInjected ?? loadInjectedAccounts;
     const loadImportedFn = options?.loadImported ?? loadImportedSources;
-    const [discovered, injected, imported, recoveryPoints, extConn] = await Promise.all([
+    const [discovered, injected, imported, recoveryPoints, extConn, disconnected] = await Promise.all([
       discoverFn(),
       loadInjectedFn(options?.dataDirOverride),
       loadImportedFn(options?.dataDirOverride),
       loadImportRecoveryPoints(options?.dataDirOverride),
       readExtensionConnection(options?.dataDirOverride),
+      loadDisconnectedSources(options?.dataDirOverride),
     ]);
 
     const now = options?.now ?? Date.now();
@@ -3242,11 +3261,17 @@ export async function refreshLibrary(
       importedErrors: "errors" in imported && Array.isArray(imported.errors) ? imported.errors : [],
     });
 
-    const mergedSources = reconciled.sources.map((s) => ({
-      ...s,
-      enabled: resolveSourceEnabled(s.id, _sourcePrefs, new Map([[s.id, s.enabled]])),
-    }));
-    const allRaw = reconciled.rawBookmarks;
+    const mergedSources = reconciled.sources
+      .filter((s) =>
+        s.origin !== "extension" ||
+        !isPayloadDisconnected(s.id, s.browser, s.account, s.accountId, disconnected),
+      )
+      .map((s) => ({
+        ...s,
+        enabled: resolveSourceEnabled(s.id, _sourcePrefs, new Map([[s.id, s.enabled]])),
+      }));
+    const activeSourceIds = new Set(mergedSources.map((s) => s.id));
+    const allRaw = reconciled.rawBookmarks.filter((b) => activeSourceIds.has(b.sourceId));
     const injectedSources = mergedSources.filter((s) => s.origin === "extension" || s.origin === "x");
     const overallStatus = deriveOverallSyncStatus(
       mergedSources,
@@ -3261,6 +3286,7 @@ export async function refreshLibrary(
     const prevSourceCount = prevSources.length;
     const prevItemCount = untracked(() => _items().length);
     batch(() => {
+      _disconnectedSources.set(disconnected);
       _sources.set(mergedSources);
       if (!sourceFilter()) setSourceFilter(null);
       _rawBookmarks.set(allRaw);
@@ -4599,23 +4625,48 @@ export async function importDroppedFiles(payload: {
 /**
  * Removes an extension-synced or manually imported source from disk and the current library.
  */
-export async function removeSavedSource(sourceId: string): Promise<void> {
+export async function removeSavedSource(
+  sourceId: string,
+  options?: {
+    removeInjected?: (id: string) => Promise<boolean>;
+    removeImported?: (id: string) => Promise<boolean>;
+  },
+): Promise<boolean> {
   const src = untracked(() => sourceById(sourceId));
-  if (!src) return;
+  if (!src) return false;
+  const label = src.account ?? src.name;
 
   if (src.origin === "extension" || src.origin === "x") {
     if (src.origin === "x") xAssistant.configure(sourceId);
-    if (!await removeInjectedAccount(sourceId)) {
-      showToast(t("x.removeFailed"));
-      return;
+    const remover = options?.removeInjected ?? removeInjectedAccount;
+    let removed = false;
+    try {
+      removed = await remover(sourceId);
+    } catch {
+      removed = false;
+    }
+    if (!removed) {
+      showToast(src.origin === "x" ? t("x.removeFailed") : t("toast.removeFailed", { source: label }));
+      return false;
     }
     _lastInjectedSignature = await readInjectedSignature();
   } else if (src.origin === "imported") {
-    await removeImportedSource(sourceId);
+    const remover = options?.removeImported ?? removeImportedSource;
+    let removed = false;
+    try {
+      await remover(sourceId);
+      removed = true;
+    } catch {
+      removed = false;
+    }
+    if (!removed) {
+      showToast(t("toast.removeFailed", { source: label }));
+      return false;
+    }
   } else {
     const ok = await setSourceEnabled(sourceId, false);
     if (ok) showToast(t("toast.disabled"));
-    return;
+    return ok;
   }
 
   batch(() => {
@@ -4640,7 +4691,114 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
       _firstSyncNotice.set(null);
     }
   });
-  showToast(t("toast.removed", { source: src.account ?? src.name }));
+  schedulePersistBridgeCounts();
+  showToast(t("toast.removed", { source: label }));
+  return true;
+}
+
+export async function disconnectSavedSource(
+  sourceId: string,
+  options?: {
+    removeInjected?: (id: string) => Promise<boolean>;
+    saveDisconnected?: (records: readonly DisconnectedSourceRecord[]) => Promise<boolean>;
+  },
+): Promise<boolean> {
+  const src = untracked(() => sourceById(sourceId));
+  if (!src) return false;
+  if (src.origin !== "extension") {
+    return await removeSavedSource(sourceId);
+  }
+
+  const label = src.account ?? src.name;
+  const prevDisconnected = untracked(() => _disconnectedSources());
+  const record: DisconnectedSourceRecord = {
+    sourceId: src.id,
+    browser: src.browser,
+    accountEmail: src.account,
+    accountId: src.accountId,
+    profileName: src.name,
+    disconnectedAt: Date.now(),
+  };
+  const nextDisconnected = [
+    ...prevDisconnected.filter((r) => r.sourceId !== src.id),
+    record,
+  ];
+
+  const saver = options?.saveDisconnected ?? saveDisconnectedSources;
+  let saved = false;
+  try {
+    saved = await saver(nextDisconnected);
+  } catch {
+    saved = false;
+  }
+  if (!saved) {
+    showToast(t("toast.disconnectFailed", { source: label }));
+    return false;
+  }
+
+  const remover = options?.removeInjected ?? removeInjectedAccount;
+  let removed = false;
+  try {
+    removed = await remover(sourceId);
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    try {
+      await saver(prevDisconnected);
+    } catch {
+      // Best-effort rollback
+    }
+    showToast(t("toast.disconnectFailed", { source: label }));
+    return false;
+  }
+
+  _lastInjectedSignature = await readInjectedSignature();
+  batch(() => {
+    _disconnectedSources.set(nextDisconnected);
+    _sources.update((prev) => prev.filter((s) => s.id !== sourceId));
+    _rawBookmarks.update((prev) => prev.filter((b) => b.sourceId !== sourceId));
+    if (_sourceFilter() === sourceId) setSourceFilter(null);
+    updateSummaryFromSources(
+      untracked(() => _sources()),
+      untracked(() => _syncSummary()?.unmappedErrors ?? []),
+    );
+    if (_sources().length === 0) {
+      _addSourceOpen.set(false);
+      _firstSyncNotice.set(null);
+    }
+  });
+  schedulePersistBridgeCounts();
+  showToast(t("toast.disconnected", { source: label }));
+  return true;
+}
+
+export async function reconnectDisconnectedSource(
+  sourceId: string,
+  options?: {
+    removeRecord?: (id: string) => Promise<boolean>;
+  },
+): Promise<boolean> {
+  const prev = untracked(() => _disconnectedSources());
+  const target = prev.find((r) => r.sourceId === sourceId);
+  if (!target) return false;
+  const label = target.accountEmail ?? target.profileName ?? sourceId;
+
+  const remover = options?.removeRecord ?? removeDisconnectedSource;
+  let removed = false;
+  try {
+    removed = await remover(sourceId);
+  } catch {
+    removed = false;
+  }
+  if (!removed) {
+    showToast(t("toast.reconnectFailed", { source: label }));
+    return false;
+  }
+
+  _disconnectedSources.set(prev.filter((r) => r.sourceId !== sourceId));
+  showToast(t("toast.reconnected", { source: label }));
+  return true;
 }
 
 /**

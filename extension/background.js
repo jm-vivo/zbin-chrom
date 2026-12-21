@@ -121,6 +121,9 @@ async function getStoredPrefs() {
     "lastMigrationStatus",
     "lastError",
     "lastErrorAt",
+    "disconnected",
+    "disconnectedSourceId",
+    "disconnectedAt",
   ]);
   return {
     profileId: normalizeProfileId(data.profileId),
@@ -135,7 +138,30 @@ async function getStoredPrefs() {
         : "none",
     lastError: typeof data.lastError === "string" ? data.lastError : "",
     lastErrorAt: typeof data.lastErrorAt === "number" ? data.lastErrorAt : 0,
+    disconnected: data.disconnected === true,
+    disconnectedSourceId:
+      typeof data.disconnectedSourceId === "string"
+        ? data.disconnectedSourceId
+        : "",
+    disconnectedAt:
+      typeof data.disconnectedAt === "number" ? data.disconnectedAt : 0,
   };
+}
+
+function matchesDisconnectedEntry(entry, sourceId, browser, account) {
+  if (!entry || typeof entry !== "object") return false;
+  if (entry.sourceId === sourceId) return true;
+  const entryBrowser = String(entry.browser || "").trim().toLowerCase();
+  if (!entryBrowser || entryBrowser !== browser) return false;
+  const entryEmail = String(entry.accountEmail || "").trim().toLowerCase();
+  if (account.email && entryEmail && entryEmail === account.email.toLowerCase()) {
+    return true;
+  }
+  const entryAccId = String(entry.accountId || "").trim();
+  if (account.id && entryAccId && entryAccId === account.id) {
+    return true;
+  }
+  return false;
 }
 
 async function recordSyncError(err) {
@@ -151,7 +177,8 @@ async function recordSyncError(err) {
   return message;
 }
 
-async function syncCurrentAccount(overrideLabel, trigger) {
+async function syncCurrentAccount(overrideLabel, trigger, options) {
+  const manualReconnect = Boolean(options && options.manualReconnect);
   const [profileId, account, tree, prefs] = await Promise.all([
     getOrCreateProfileId(),
     getProfileAccountInfo(),
@@ -168,6 +195,20 @@ async function syncCurrentAccount(overrideLabel, trigger) {
     effectiveCustomLabel ||
     (account.email ? account.email.split("@")[0] : "") ||
     "默认账号";
+  const sourceId = `ext:${browser}_p_${profileId}`;
+
+  if (
+    !manualReconnect &&
+    prefs.disconnected &&
+    (!prefs.disconnectedSourceId || prefs.disconnectedSourceId === sourceId)
+  ) {
+    return {
+      ok: false,
+      disconnected: true,
+      skipped: true,
+      sourceId,
+    };
+  }
 
   const payload = {
     schemaVersion: 2,
@@ -179,6 +220,7 @@ async function syncCurrentAccount(overrideLabel, trigger) {
     syncedAt: Date.now(),
     autoSync: Boolean(prefs.autoSync),
     trigger: trigger || "manual",
+    manualReconnect,
     bookmarks: tree,
   };
 
@@ -195,6 +237,27 @@ async function syncCurrentAccount(overrideLabel, trigger) {
     throw err;
   }
 
+  if (resp.status === 409) {
+    let errBody = null;
+    try {
+      errBody = await resp.json();
+    } catch {
+      errBody = null;
+    }
+    if (errBody && errBody.disconnected) {
+      await chrome.storage.local.set({
+        disconnected: true,
+        disconnectedSourceId: errBody.sourceId || sourceId,
+        disconnectedAt: Date.now(),
+      });
+      return {
+        ok: false,
+        disconnected: true,
+        error: "source_disconnected",
+        sourceId: errBody.sourceId || sourceId,
+      };
+    }
+  }
   if (resp.status === 404) {
     const err = new Error("请先升级并重启「书签中枢」桌面端，以支持独立配置同步。");
     await recordSyncError(err);
@@ -224,6 +287,9 @@ async function syncCurrentAccount(overrideLabel, trigger) {
     lastMigrationStatus: migrationStatus,
     lastError: "",
     lastErrorAt: 0,
+    disconnected: false,
+    disconnectedSourceId: "",
+    disconnectedAt: 0,
   };
   if (hasExplicitOverride) {
     storageUpdate.customLabel = effectiveCustomLabel;
@@ -333,14 +399,37 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         getStoredPrefs(),
       ]);
       const bridge = await pingBridgeConnected();
+      const browser = detectBrowserKind();
+      const currentSourceId = `ext:${browser}_p_${profileId}`;
+      const accountDisconnected = Boolean(
+        bridge &&
+          Array.isArray(bridge.disconnectedSources) &&
+          bridge.disconnectedSources.some((entry) =>
+            matchesDisconnectedEntry(entry, currentSourceId, browser, account),
+          ),
+      );
+      if (accountDisconnected) {
+        await chrome.storage.local.set({
+          disconnected: true,
+          disconnectedSourceId: currentSourceId,
+          disconnectedAt: Date.now(),
+        });
+      } else if (bridge && prefs.disconnected) {
+        await chrome.storage.local.set({
+          disconnected: false,
+          disconnectedSourceId: "",
+          disconnectedAt: 0,
+        });
+      }
       sendResponse({
         ok: true,
-        browser: detectBrowserKind(),
+        browser,
         profileId,
         accountEmail: account.email,
         accountId: account.id,
         bookmarkCount: countTreeBookmarks(tree),
         prefs: { ...prefs, profileId },
+        accountDisconnected,
         bridge,
         x: await getXStatus().catch(() => null),
       });
@@ -349,7 +438,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "SYNC_NOW") {
-    syncCurrentAccount(msg.customLabel)
+    syncCurrentAccount(msg.customLabel, "manual", {
+      manualReconnect: Boolean(msg.manualReconnect),
+    })
       .then((res) => sendResponse(res))
       .catch((err) =>
         sendResponse({

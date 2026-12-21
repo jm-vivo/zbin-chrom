@@ -125,4 +125,19 @@ describe("extension-bundle", () => {
     expect(backgroundJs).toContain("SET_AUTO_SYNC");
     expect(backgroundJs).toContain(".catch((err) =>");
   });
+
+  test("bundles disconnect and manual reconnect protocol", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const text = (name: string) => new TextDecoder().decode(files[name]);
+    const bg = text("background.js");
+    expect(bg).toContain("disconnectedSources");
+    expect(bg).toContain("manualReconnect");
+    expect(bg).toContain("resp.status === 409");
+    expect(bg).toContain("source_disconnected");
+
+    const popup = text("popup.js");
+    expect(popup).toContain("accountDisconnected");
+    expect(popup).toContain("manualReconnect");
+    expect(popup).toContain("重新连接并同步书签");
+  });
 });

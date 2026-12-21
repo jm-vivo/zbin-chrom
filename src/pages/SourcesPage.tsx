@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Switch } from "nsh/base";
+import { Dialog, Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { FirstSyncBanner } from "../components/FirstSyncBanner";
 import { formatBatchTimestamp, formatRelativeTime } from "../components/format";
@@ -30,6 +30,8 @@ import {
   copyExtensionPath,
   copyExtensionsUrl,
   countSummary,
+  disconnectSavedSource,
+  disconnectedSources,
   discoveryErrors,
   ensureBridgeStarted,
   extensionDir,
@@ -47,6 +49,7 @@ import {
   pickAndImportFiles,
   pickAndUpdateImportedSource,
   prepareExtensionInstall,
+  reconnectDisconnectedSource,
   refreshLibrary,
   refreshStatus,
   removeSavedSource,
@@ -59,6 +62,7 @@ import {
   setSourceEnabled,
   setSourceFilter,
   sourceCountBreakdown,
+  sourceRawBookmarkCount,
   sourceToggleError,
   sources,
   startSearchingFromNotice,
@@ -244,6 +248,51 @@ function sourceTimeLabel(info: DescribedSourceStatus): string {
 export function SourcesPage() {
   const showDiagnostics = signal(false);
   const expandedMap = signal<Record<string, boolean>>({});
+  const pendingSourceId = signal<string | null>(null);
+  const busyAction = signal(false);
+  const dialogError = signal<string | null>(null);
+  const pendingSource = (): Source | undefined => {
+    const id = pendingSourceId();
+    if (!id) return undefined;
+    return sources().find((s) => s.id === id);
+  };
+  const closeDialog = () => {
+    pendingSourceId.set(null);
+    dialogError.set(null);
+  };
+  const runDialogAction = async (
+    action: "hide" | "removeCopy" | "disconnect",
+  ) => {
+    const src = pendingSource();
+    if (!src || busyAction()) return;
+    if (action === "hide") {
+      if (src.enabled) {
+        await setSourceEnabled(src.id, false);
+      }
+      closeDialog();
+      return;
+    }
+    busyAction.set(true);
+    dialogError.set(null);
+    try {
+      const ok =
+        action === "disconnect"
+          ? await disconnectSavedSource(src.id)
+          : await removeSavedSource(src.id);
+      if (ok) {
+        closeDialog();
+      } else {
+        const label = src.account ?? src.name;
+        dialogError.set(
+          action === "disconnect"
+            ? t("toast.disconnectFailed", { source: label })
+            : t("toast.removeFailed", { source: label }),
+        );
+      }
+    } finally {
+      busyAction.set(false);
+    }
+  };
   const summary = () => countSummary();
   const isExpanded = (id: string) => Boolean(expandedMap()[id]);
   const toggleExpanded = (id: string) => {
@@ -1291,11 +1340,17 @@ export function SourcesPage() {
                             </If>
                             <If when={canRemove()}>
                               <Button
+                                testID={`source-remove-${src().id}`}
                                 size="sm"
                                 variant="ghost"
-                                label={t("actions.remove")}
+                                label={
+                                  src().origin === "extension"
+                                    ? t("sources.manageAction")
+                                    : t("actions.remove")
+                                }
                                 onPress={() => {
-                                  void removeSavedSource(src().id);
+                                  dialogError.set(null);
+                                  pendingSourceId.set(src().id);
                                 }}
                               />
                             </If>
@@ -1439,8 +1494,218 @@ export function SourcesPage() {
           </If>
         </View>
 
+        <If when={disconnectedSources().length > 0}>
+          <View testID="disconnected-sources-section" class="gap-2.5">
+            <View class="gap-1">
+              <Text class="text-xs font-semibold text-muted-foreground">
+                {t("sources.disconnectedHeading", {
+                  count: disconnectedSources().length,
+                })}
+              </Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("sources.disconnectedHint")}
+              </Text>
+            </View>
+            <View class="gap-2">
+              <Each of={disconnectedSources()}>
+                {(rec) => {
+                  const meta = () => getBrowserMeta(rec().browser ?? "chrome");
+                  const label = () =>
+                    rec().accountEmail || rec().profileName || rec().sourceId;
+                  return (
+                    <View
+                      testID={`disconnected-source-${rec().sourceId}`}
+                      class="flex-row flex-wrap items-center justify-between gap-3 rounded-(--radius) border border-border bg-card/75 px-4 py-3"
+                    >
+                      <View class="min-w-0 flex-1 flex-row items-center gap-2.5">
+                        <SourceDot browser={rec().browser ?? "chrome"} size="sm" />
+                        <View class="min-w-0 flex-1 gap-0.5">
+                          <Text class="line-clamp-1 text-xs font-semibold text-foreground">
+                            {meta().label} · {label()}
+                          </Text>
+                          <Text class="text-xs text-muted-foreground">
+                            {t("sources.disconnectedAt", {
+                              time: formatRelativeTime(rec().disconnectedAt),
+                            })}
+                          </Text>
+                        </View>
+                      </View>
+                      <Button
+                        testID={`source-reconnect-${rec().sourceId}`}
+                        size="sm"
+                        variant="secondary"
+                        label={t("sources.reconnect")}
+                        onPress={() => {
+                          void reconnectDisconnectedSource(rec().sourceId);
+                        }}
+                      />
+                    </View>
+                  );
+                }}
+              </Each>
+            </View>
+          </View>
+        </If>
+
         <ImportReportSection />
       </Scroll>
+
+      <Dialog
+        open={Boolean(pendingSource())}
+        role="alertdialog"
+        animation="fade"
+        closeOnEscape
+        closeOnBackdropPress
+        accessibilityLabel={
+          pendingSource()?.origin === "extension"
+            ? t("sources.dialogTitleExt")
+            : t("sources.dialogTitleFile")
+        }
+        onOpenChange={(e) => {
+          if (!e.open && !busyAction()) closeDialog();
+        }}
+        backdropClass="bg-foreground/35"
+        class="w-full max-w-lg self-center rounded-(--radius) border border-border bg-card p-5 shadow-xl"
+      >
+        <If when={pendingSource()}>
+          {(src) => {
+            const meta = () => getBrowserMeta(src().browser);
+            const isExt = () => src().origin === "extension";
+            const affectedCount = () => sourceRawBookmarkCount(src().id);
+            const accountLabel = () =>
+              src().account ? `${src().account} (${src().name})` : src().name;
+            return (
+              <View testID="source-action-dialog" class="gap-3.5">
+                <View class="gap-1">
+                  <View class="flex-row flex-wrap items-center gap-2">
+                    <SourceDot browser={src().browser} size="sm" />
+                    <Text class="text-sm font-semibold text-foreground">
+                      {isExt()
+                        ? t("sources.dialogTitleExt")
+                        : t("sources.dialogTitleFile")}
+                    </Text>
+                    <Badge
+                      label={originBadgeLabel(src().origin)}
+                      variant={originBadgeVariant(src().origin)}
+                    />
+                  </View>
+                  <Text class="text-xs text-muted-foreground">
+                    {meta().label} · {accountLabel()}
+                  </Text>
+                </View>
+
+                <View class="gap-1.5 rounded-(--radius) border border-border bg-background p-3">
+                  <Text class="text-xs text-foreground">
+                    {t("sources.dialogAffected", { count: affectedCount() })}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {isExt()
+                      ? t("sources.dialogKeptExt")
+                      : t("sources.dialogKeptFile")}
+                  </Text>
+                  <Text class="text-xs text-muted-foreground">
+                    {isExt()
+                      ? t("sources.dialogReconnectExt")
+                      : t("sources.dialogReconnectFile")}
+                  </Text>
+                  <Text class="text-xs font-medium text-primary">
+                    {t("sources.dialogBrowserSafe")}
+                  </Text>
+                </View>
+
+                <View class="gap-2">
+                  <View class="gap-1 rounded-(--radius) border border-border bg-card px-3 py-2">
+                    <Text class="text-xs font-semibold text-foreground">
+                      {t("sources.optionHideTitle")}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {t("sources.optionHideDesc")}
+                    </Text>
+                  </View>
+                  <View class="gap-1 rounded-(--radius) border border-border bg-card px-3 py-2">
+                    <Text class="text-xs font-semibold text-foreground">
+                      {t("sources.optionRemoveTitle")}
+                    </Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {isExt()
+                        ? t("sources.optionRemoveExtDesc")
+                        : t("sources.optionRemoveFileDesc")}
+                    </Text>
+                  </View>
+                  <If when={isExt()}>
+                    <View class="gap-1 rounded-(--radius) border border-destructive/30 bg-destructive/5 px-3 py-2">
+                      <Text class="text-xs font-semibold text-destructive">
+                        {t("sources.optionDisconnectTitle")}
+                      </Text>
+                      <Text class="text-xs text-muted-foreground">
+                        {t("sources.optionDisconnectDesc")}
+                      </Text>
+                    </View>
+                  </If>
+                </View>
+
+                <If when={dialogError()}>
+                  {(err) => (
+                    <View
+                      testID="source-dialog-error"
+                      class="rounded-(--radius) border border-destructive/40 bg-destructive/10 px-3 py-2"
+                    >
+                      <Text class="text-xs font-medium text-destructive">
+                        {err()}
+                      </Text>
+                    </View>
+                  )}
+                </If>
+
+                <View class="flex-row flex-wrap items-center justify-end gap-2 pt-1">
+                  <Button
+                    testID="source-dialog-cancel"
+                    size="sm"
+                    variant="ghost"
+                    label={t("tags.cancel")}
+                    disabled={busyAction()}
+                    onPress={closeDialog}
+                  />
+                  <If when={src().enabled}>
+                    <Button
+                      testID="source-dialog-hide"
+                      size="sm"
+                      variant="secondary"
+                      label={t("sources.dialogHideBtn")}
+                      disabled={busyAction()}
+                      onPress={() => {
+                        void runDialogAction("hide");
+                      }}
+                    />
+                  </If>
+                  <Button
+                    testID="source-dialog-remove-copy"
+                    size="sm"
+                    variant={isExt() ? "secondary" : "destructive"}
+                    label={t("sources.dialogRemoveBtn")}
+                    disabled={busyAction()}
+                    onPress={() => {
+                      void runDialogAction("removeCopy");
+                    }}
+                  />
+                  <If when={isExt()}>
+                    <Button
+                      testID="source-dialog-disconnect"
+                      size="sm"
+                      variant="destructive"
+                      label={t("sources.dialogDisconnectBtn")}
+                      disabled={busyAction()}
+                      onPress={() => {
+                        void runDialogAction("disconnect");
+                      }}
+                    />
+                  </If>
+                </View>
+              </View>
+            );
+          }}
+        </If>
+      </Dialog>
     </View>
   );
 }
