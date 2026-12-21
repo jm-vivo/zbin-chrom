@@ -28,6 +28,32 @@ const AI_PROVIDERS_FILE = "ai-providers.json";
 const EXPORTS_DIR = "exports";
 const SETTINGS_FILE = "settings.json";
 const DEDUPE_ROLLBACK_FILE = "dedupe-rollback.json";
+const SOURCE_PREFS_FILE = "source-prefs.json";
+export const SOURCE_PREFS_STORAGE_KEY = "source-prefs";
+
+export type SourceVisibilityPrefs = Record<string, boolean>;
+
+export interface SourcePrefsPersistResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface SourcePrefsFs {
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
+  readFile(path: string, encoding: "utf8"): Promise<string>;
+  writeFile(path: string, data: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  unlink(path: string): Promise<void>;
+}
+
+function formatPersistError(err: unknown): string {
+  const code = getErrorCode(err);
+  const message = err instanceof Error ? err.message : String(err);
+  if (code && message && !message.includes(code)) {
+    return `${code}: ${message}`;
+  }
+  return code || message || "UNKNOWN";
+}
 const MAX_DEDUPE_ROLLBACKS = 10;
 
 export interface AppSettings {
@@ -1082,5 +1108,91 @@ export async function saveDedupeRollbackHistory(
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function loadSourcePrefs(
+  dataDirOverride?: string | null,
+  fsImpl: Pick<SourcePrefsFs, "readFile"> = fs,
+): Promise<SourceVisibilityPrefs> {
+  const dir = dataDirOverride ?? process.dataDir;
+  let text: string | null = null;
+
+  if (dir && dir.trim()) {
+    const filePath = join(dir, SOURCE_PREFS_FILE);
+    try {
+      text = await fsImpl.readFile(filePath, "utf8");
+    } catch {
+      return {};
+    }
+  } else if (dataDirOverride === undefined) {
+    try {
+      text = await Storage.getItem(SOURCE_PREFS_STORAGE_KEY);
+    } catch {
+      return {};
+    }
+  } else {
+    return {};
+  }
+
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: SourceVisibilityPrefs = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (key && typeof value === "boolean") {
+        clean[key] = value;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveSourcePrefs(
+  prefs: SourceVisibilityPrefs,
+  dataDirOverride?: string | null,
+  fsImpl: SourcePrefsFs = fs,
+): Promise<SourcePrefsPersistResult> {
+  const clean: SourceVisibilityPrefs = {};
+  for (const [key, value] of Object.entries(prefs)) {
+    if (key && typeof value === "boolean") {
+      clean[key] = value;
+    }
+  }
+  const serialized = JSON.stringify(clean, null, 2);
+  const dir = dataDirOverride ?? process.dataDir;
+
+  if (!dir || !dir.trim()) {
+    if (dataDirOverride === undefined) {
+      try {
+        await Storage.setItem(SOURCE_PREFS_STORAGE_KEY, serialized);
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: formatPersistError(err) };
+      }
+    }
+    return { ok: false, error: "no-data-dir" };
+  }
+
+  const filePath = join(dir, SOURCE_PREFS_FILE);
+  const tmpPath = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+
+  try {
+    await fsImpl.mkdir(dir, { recursive: true });
+    await fsImpl.writeFile(tmpPath, serialized);
+    await fsImpl.rename(tmpPath, filePath);
+    return { ok: true };
+  } catch (err) {
+    try {
+      await fsImpl.unlink(tmpPath);
+    } catch {
+      // Ignore cleanup failure for temp file
+    }
+    return { ok: false, error: formatPersistError(err) };
   }
 }

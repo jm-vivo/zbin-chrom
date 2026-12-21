@@ -56,12 +56,13 @@ import {
   setActiveView,
   setAddSourceOpen,
   setInstallBrowser,
+  setSourceEnabled,
   setSourceFilter,
   sourceCountBreakdown,
+  sourceToggleError,
   sources,
   startSearchingFromNotice,
   syncSummary,
-  toggleSource,
   viewCounts,
 } from "../store";
 import { Badge } from "../ui/Badge";
@@ -1258,13 +1259,25 @@ export function SourcesPage() {
                                 }}
                               />
                             </If>
-                            <Switch
-                              testID={`source-enabled-${src().id}`}
-                              checked={src().enabled}
-                              onChange={() => toggleSource(src().id)}
-                              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-                              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-                            />
+                            <View class="flex-row items-center gap-2">
+                              <Text
+                                testID={`source-enabled-label-${src().id}`}
+                                class="text-xs text-muted-foreground"
+                              >
+                                {t("sources.showInLibrary")}
+                              </Text>
+                              <Switch
+                                testID={`source-enabled-${src().id}`}
+                                checked={src().enabled}
+                                accessibilityLabel={t("sources.showInLibrary")}
+                                accessibilityHint={t("sources.showInLibraryHint")}
+                                onChange={(e) => {
+                                  void setSourceEnabled(src().id, e.checked);
+                                }}
+                                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                                thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+                              />
+                            </View>
                             <If when={src().origin === "imported"}>
                               <Button
                                 testID={`source-update-${src().id}`}
@@ -1288,6 +1301,35 @@ export function SourcesPage() {
                             </If>
                           </View>
                         </View>
+
+                        <If when={!src().enabled}>
+                          <View
+                            testID={`source-hidden-note-${src().id}`}
+                            class="rounded-(--radius) border border-border bg-background px-3 py-2"
+                          >
+                            <Text class="text-xs leading-5 text-muted-foreground">
+                              {t("sources.hiddenNote")}
+                            </Text>
+                          </View>
+                        </If>
+
+                        <If when={sourceToggleError(src().id)}>
+                          {(code) => (
+                            <View
+                              testID={`source-toggle-error-${src().id}`}
+                              class="rounded-(--radius) border border-destructive/40 bg-destructive/10 px-3 py-2"
+                            >
+                              <Text class="text-xs leading-5 text-destructive">
+                                {t("sources.toggleFailed", {
+                                  reason:
+                                    code() === "no-data-dir"
+                                      ? t("sources.noDataDir")
+                                      : code(),
+                                })}
+                              </Text>
+                            </View>
+                          )}
+                        </If>
 
                         <If when={isExpanded(src().id)}>
                           <View

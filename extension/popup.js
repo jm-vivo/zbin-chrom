@@ -247,10 +247,33 @@ syncBtn.addEventListener("click", () => {
 });
 
 autoSyncCheck.addEventListener("change", () => {
-  chrome.runtime.sendMessage({
-    type: "SET_AUTO_SYNC",
-    enabled: autoSyncCheck.checked,
-  });
+  const nextEnabled = autoSyncCheck.checked;
+  const prevEnabled = !nextEnabled;
+  autoSyncCheck.disabled = true;
+  chrome.runtime.sendMessage(
+    {
+      type: "SET_AUTO_SYNC",
+      enabled: nextEnabled,
+    },
+    (res) => {
+      autoSyncCheck.disabled = false;
+      if (chrome.runtime.lastError || !res || !res.ok) {
+        autoSyncCheck.checked = prevEnabled;
+        const reason =
+          (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
+          (res && res.error) ||
+          "保存失败";
+        showMsg("err", `切换「自动发送更新」失败，已恢复原状态：${reason}`);
+        return;
+      }
+      showMsg(
+        "ok",
+        nextEnabled
+          ? "已开启「自动发送更新」。桌面端是否展示仍由「在书签库中显示」控制。"
+          : "已关闭「自动发送更新」，不再自动推送新快照；已发送内容仍可在桌面端管理。",
+      );
+    },
+  );
 });
 
 if (chrome.action?.setIcon) {

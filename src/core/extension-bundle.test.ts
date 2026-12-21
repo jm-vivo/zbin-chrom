@@ -106,4 +106,23 @@ describe("extension-bundle", () => {
     expect(bg).toContain("recordSyncError");
     expect(bg).toContain('"lastError"');
   });
+
+  test("clearly labels extension auto-send separately from desktop library visibility with failure rollback", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const text = (name: string) => new TextDecoder().decode(files[name]);
+    const popupHtml = text("popup.html");
+    const popupJs = text("popup.js");
+    const backgroundJs = text("background.js");
+
+    expect(popupHtml).toContain("自动发送更新");
+    expect(popupHtml).toContain("在书签库中显示");
+    expect(popupHtml).not.toContain("书签变动自动联网同步");
+
+    expect(popupJs).toContain("SET_AUTO_SYNC");
+    expect(popupJs).toContain("autoSyncCheck.checked = prevEnabled");
+    expect(popupJs).toContain("切换「自动发送更新」失败");
+
+    expect(backgroundJs).toContain("SET_AUTO_SYNC");
+    expect(backgroundJs).toContain(".catch((err) =>");
+  });
 });

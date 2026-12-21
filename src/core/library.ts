@@ -675,3 +675,64 @@ export function summarizeLibraryCounts(
     disabledSourceCount,
   };
 }
+
+/**
+ * Resolves whether a source should be shown in the library, honoring saved preferences first,
+ * then an optional in-memory fallback map, defaulting to `true`.
+ */
+export function resolveSourceEnabled(
+  sourceId: string,
+  prefs: Readonly<Record<string, boolean>>,
+  fallback?: ReadonlyMap<string, boolean>,
+): boolean {
+  if (Object.prototype.hasOwnProperty.call(prefs, sourceId)) {
+    return prefs[sourceId]!;
+  }
+  return fallback?.get(sourceId) ?? true;
+}
+
+/**
+ * Filters default backup export data to exclude disabled sources and metadata for items
+ * that belong exclusively to disabled sources. Shared items and unrelated restored metadata are preserved.
+ */
+export function filterDefaultExportData(
+  sources: readonly Source[],
+  rawBookmarks: readonly RawBookmark[],
+  userData: UserData,
+  normalizeOpts?: Partial<NormalizeOptions>,
+): {
+  sources: Source[];
+  userData: UserData;
+} {
+  const enabledIds = new Set(
+    sources.filter((s) => s.enabled).map((s) => s.id),
+  );
+  const enabledSources = sources.filter((s) => s.enabled);
+
+  const visibleItemIds = new Set<string>();
+  const disabledItemIds = new Set<string>();
+  for (const bm of rawBookmarks) {
+    const trimmedUrl = bm.url.trim();
+    if (!trimmedUrl) continue;
+    const canonical = normalizeUrl(trimmedUrl, normalizeOpts) || trimmedUrl;
+    const id = fnv1aHex(canonical);
+    if (enabledIds.has(bm.sourceId)) {
+      visibleItemIds.add(id);
+    } else {
+      disabledItemIds.add(id);
+    }
+  }
+
+  const filteredUserData: UserData = {};
+  for (const [id, meta] of Object.entries(userData)) {
+    if (disabledItemIds.has(id) && !visibleItemIds.has(id)) {
+      continue;
+    }
+    filteredUserData[id] = meta;
+  }
+
+  return {
+    sources: enabledSources,
+    userData: filteredUserData,
+  };
+}

@@ -152,9 +152,11 @@ import {
 import {
   buildLibrary,
   collectCanonicalBookmarkIds,
+  filterDefaultExportData,
   findDuplicates,
   partitionLibrary,
   resolveItemOccurrence,
+  resolveSourceEnabled,
   summarizeLibraryCounts,
   type OccurrenceRef,
   type ResolveOccurrenceOptions,
@@ -177,18 +179,21 @@ import {
   loadAndMigrateProviderInstances,
   loadAppSettings,
   loadDedupeRollbackHistory,
+  loadSourcePrefs,
   loadUserData,
   persistencePathExists,
   readBackupRecord,
   saveAppSettings,
   saveDedupeRollbackHistory,
   saveProviderInstances,
+  saveSourcePrefs,
   saveUserDataResult,
   writeBackupFile,
   writeExportFile,
   type BackupRecord,
   type PersistenceErrorInfo,
   type PersistResult,
+  type SourceVisibilityPrefs,
 } from "./core/persistence";
 import {
   analyzeOrganizePlan,
@@ -432,6 +437,7 @@ const _syncStatus = signal<SyncStatus>("idle");
 const _lastSyncedAt = signal<number | null>(null);
 const _syncSummary = signal<SourceSyncSummary | null>(null);
 const _retryingSourceIds = signal<Record<string, boolean>>({});
+const _sourceToggleErrors = signal<Record<string, string>>({});
 const _discoveryErrors = signal<DiscoveryError[]>([]);
 const _toast = signal<ToastNotice | null>(null);
 const _lastHidden = signal<{ id: string; title: string; sourceCount: number } | null>(null);
@@ -528,6 +534,10 @@ let _credentialManager: CredentialManager = defaultCredentialManager;
 let _initializedUserData = false;
 let _initializedProviders = false;
 let _initializedOnboarding = false;
+let _initializedSourcePrefs = false;
+let _sourcePrefs: SourceVisibilityPrefs = {};
+let _sourcePrefsWriteQueue: Promise<void> = Promise.resolve();
+const _sourceToggleSeq = new Map<string, number>();
 let _hasCompletedInitialSync = false;
 let _initializedSettings = false;
 let _initializedDedupeRollback = false;
@@ -574,6 +584,10 @@ export function syncSummary(): SourceSyncSummary | null {
 
 export function isRetryingSource(sourceId: string): boolean {
   return Boolean(_retryingSourceIds()[sourceId]);
+}
+
+export function sourceToggleError(sourceId: string): string | undefined {
+  return _sourceToggleErrors()[sourceId];
 }
 
 export function extensionDir(): string | null {
@@ -1759,7 +1773,7 @@ export function aiTargetCount(): number {
 const _organizePlan = computed<OrganizePlan>(() =>
   analyzeOrganizePlan(
     _offlineScopeResolution().items,
-    _sources(),
+    _sources().filter((s) => s.enabled),
     _userData(),
     _organizeOptions(),
     {
@@ -2528,9 +2542,32 @@ export function moveSelection(delta: number): void {
   setSelectedId(nextId);
 }
 
-export function toggleSource(sourceId: string): void {
+export async function setSourceEnabled(
+  sourceId: string,
+  nextEnabled: boolean,
+): Promise<boolean> {
+  const current = untracked(() => _sources()).find((s) => s.id === sourceId);
+  if (!current) return false;
+  const prevEnabled = current.enabled;
+  if (nextEnabled === prevEnabled) {
+    _sourceToggleErrors.update((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
+    return true;
+  }
+
+  const hadPrevPref = Object.prototype.hasOwnProperty.call(_sourcePrefs, sourceId);
+  const prevPrefValue = _sourcePrefs[sourceId];
+  const prevFilter = untracked(() => _sourceFilter());
+  const seq = (_sourceToggleSeq.get(sourceId) ?? 0) + 1;
+  _sourceToggleSeq.set(sourceId, seq);
+
+  _sourcePrefs = { ..._sourcePrefs, [sourceId]: nextEnabled };
   batch(() => {
-    if (_sourceFilter() === sourceId) setSourceFilter(null);
+    if (!nextEnabled && prevFilter === sourceId) setSourceFilter(null);
     _sources.update((list) =>
       list.map((s) => {
         if (s.id !== sourceId) return s;
@@ -2539,14 +2576,64 @@ export function toggleSource(sourceId: string): void {
         );
         return {
           ...s,
-          enabled: !s.enabled,
+          enabled: nextEnabled,
           lastRawCount: currentRaw ?? s.lastRawCount,
         };
       }),
     );
+    _sourceToggleErrors.update((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
   });
   schedulePersistBridgeCounts();
-  if (xAssistant.bindings()[sourceId] && !sourceById(sourceId)?.enabled) xAssistant.configure(sourceId);
+  if (xAssistant.bindings()[sourceId] && !nextEnabled) xAssistant.configure(sourceId);
+
+  const runWrite = async (): Promise<boolean> => {
+    const res = await saveSourcePrefs({ ..._sourcePrefs });
+    if (res.ok) return true;
+
+    const reason =
+      res.error === "no-data-dir"
+        ? t("sources.noDataDir")
+        : (res.error || t("sources.unknownError"));
+    if ((_sourceToggleSeq.get(sourceId) ?? 0) === seq) {
+      if (hadPrevPref && prevPrefValue !== undefined) {
+        _sourcePrefs = { ..._sourcePrefs, [sourceId]: prevPrefValue };
+      } else {
+        const next = { ..._sourcePrefs };
+        delete next[sourceId];
+        _sourcePrefs = next;
+      }
+      batch(() => {
+        _sources.update((list) =>
+          list.map((s) => (s.id === sourceId ? { ...s, enabled: prevEnabled } : s)),
+        );
+        if (!nextEnabled && prevFilter === sourceId && untracked(() => _sourceFilter()) === null) {
+          setSourceFilter(prevFilter);
+        }
+        _sourceToggleErrors.update((prev) => ({
+          ...prev,
+          [sourceId]: res.error || "unknown",
+        }));
+      });
+      schedulePersistBridgeCounts();
+      showToast(t("sources.toggleFailed", { reason }));
+    }
+    return false;
+  };
+
+  const resultPromise = _sourcePrefsWriteQueue.then(runWrite, runWrite);
+  _sourcePrefsWriteQueue = resultPromise.then(() => undefined, () => undefined);
+  return await resultPromise;
+}
+
+export function toggleSource(sourceId: string): Promise<boolean> {
+  const current = untracked(() => _sources()).find((s) => s.id === sourceId);
+  if (!current) return Promise.resolve(false);
+  return setSourceEnabled(sourceId, !current.enabled);
 }
 
 export function toggleStar(id: string): void {
@@ -3104,6 +3191,11 @@ export async function refreshLibrary(
         _installBrowser.set(loadedSession.browser);
       }
     }
+    if (!_initializedSourcePrefs) {
+      const loadedPrefs = await loadSourcePrefs(options?.dataDirOverride);
+      _initializedSourcePrefs = true;
+      _sourcePrefs = { ...loadedPrefs, ..._sourcePrefs };
+    }
 
     const prevSources = untracked(() => _sources());
     const prevRawBookmarks = untracked(() => _rawBookmarks());
@@ -3150,7 +3242,10 @@ export async function refreshLibrary(
       importedErrors: "errors" in imported && Array.isArray(imported.errors) ? imported.errors : [],
     });
 
-    const mergedSources = reconciled.sources;
+    const mergedSources = reconciled.sources.map((s) => ({
+      ...s,
+      enabled: resolveSourceEnabled(s.id, _sourcePrefs, new Map([[s.id, s.enabled]])),
+    }));
     const allRaw = reconciled.rawBookmarks;
     const injectedSources = mergedSources.filter((s) => s.origin === "extension" || s.origin === "x");
     const overallStatus = deriveOverallSyncStatus(
@@ -4518,8 +4613,8 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
   } else if (src.origin === "imported") {
     await removeImportedSource(sourceId);
   } else {
-    toggleSource(sourceId);
-    showToast(t("toast.disabled"));
+    const ok = await setSourceEnabled(sourceId, false);
+    if (ok) showToast(t("toast.disabled"));
     return;
   }
 
@@ -5014,12 +5109,18 @@ export async function exportBackup(options?: {
 }): Promise<BackupWriteResult> {
   const now = options?.now ?? new Date();
   try {
+    const scoped = filterDefaultExportData(
+      untracked(() => _sources()),
+      untracked(() => _rawBookmarks()),
+      untracked(() => _userData()),
+      untracked(() => _normalizeOptions()),
+    );
     const json = exportBackupJson({
       kind: "manual",
       label: options?.label,
       exportedAt: now.getTime(),
-      sources: untracked(() => _sources()),
-      userData: untracked(() => _userData()),
+      sources: scoped.sources,
+      userData: scoped.userData,
       rules: [...DEFAULT_AUTO_TAG_RULES],
     });
     const outPath = await writeBackupFile(json, { kind: "manual", now });
@@ -5071,7 +5172,7 @@ export async function runAutoTagRules(options?: {
     untracked(() => _webItems()),
     DEFAULT_AUTO_TAG_RULES,
     currentUserData,
-    untracked(() => _sources()),
+    untracked(() => _sources().filter((s) => s.enabled)),
   );
   if (res.tagsAdded === 0) {
     _autoTagError.set(null);
