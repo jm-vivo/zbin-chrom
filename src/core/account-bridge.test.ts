@@ -70,6 +70,7 @@ describe("account-bridge", () => {
   test("parses injected payload and builds stable Source keyed by Google account email", () => {
     const raw = JSON.stringify({
       schemaVersion: 1,
+      extensionVersion: "0.2.3",
       browser: "chrome",
       profileName: "工作账号",
       accountEmail: "alice@company.dev",
@@ -80,10 +81,12 @@ describe("account-bridge", () => {
     const payload = parseInjectedPayload(raw);
     const { source, bookmarks } = buildInjectedSource(payload);
 
+    expect(payload.extensionVersion).toBe("0.2.3");
     expect(source.browser).toBe("chrome");
     expect(source.account).toBe("alice@company.dev");
     expect(source.name).toBe("工作账号");
     expect(source.origin).toBe("extension");
+    expect(source.extensionVersion).toBe("0.2.3");
     expect(bookmarks).toHaveLength(3);
 
     // Same Google email produces identical deterministic key even if profile label changes

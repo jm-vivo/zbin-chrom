@@ -29,12 +29,27 @@ export interface ChromeExtBookmarkNode {
 
 export interface AccountInjectPayload {
   schemaVersion: 1;
+  extensionVersion?: string;
   browser: BrowserKind;
   profileName: string;
   accountEmail?: string;
   accountId?: string;
   syncedAt: number;
   bookmarks: ChromeExtBookmarkNode[];
+}
+
+export interface BridgeConfig {
+  locale: "zh-CN" | "en";
+  desktopVersion: string;
+  diskExtensionVersion: string;
+  minExtensionVersion: string;
+  schemaVersion: number;
+}
+
+export interface ExtensionRuntimeReport {
+  version: string;
+  browser?: string;
+  reportedAt: number;
 }
 
 const ROOT_FOLDER_ALIASES: Record<string, string> = {
@@ -183,12 +198,17 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
     typeof obj.syncedAt === "number" && Number.isFinite(obj.syncedAt)
       ? obj.syncedAt
       : Date.now();
+  const extensionVersion =
+    typeof obj.extensionVersion === "string" && obj.extensionVersion.trim()
+      ? obj.extensionVersion.trim()
+      : undefined;
   const bookmarks = Array.isArray(obj.bookmarks)
     ? (obj.bookmarks as ChromeExtBookmarkNode[])
     : [];
 
   return {
     schemaVersion: 1,
+    extensionVersion,
     browser,
     profileName,
     accountEmail,
@@ -225,6 +245,7 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
     enabled: true,
     lastSyncedAt: payload.syncedAt,
     mtimeMs: payload.syncedAt,
+    extensionVersion: payload.extensionVersion,
   };
 
   return { source, bookmarks };
@@ -240,6 +261,66 @@ function resolveImportedDir(dataDirOverride?: string | null): string | null {
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
   return join(base, "imported");
+}
+
+function resolveBridgeConfigPath(
+  dataDirOverride?: string | null,
+): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "bridge-config.json");
+}
+
+function resolveExtensionRuntimePath(
+  dataDirOverride?: string | null,
+): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "extension-runtime.json");
+}
+
+/**
+ * Persists desktop bridge metadata (active locale, desktop/extension versions)
+ * into `${dataDir}/bridge-config.json` so `/health` serves live settings to the extension.
+ */
+export async function writeBridgeConfig(
+  config: BridgeConfig,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const path = resolveBridgeConfigPath(dataDirOverride);
+  if (!path) return false;
+  try {
+    const dir = join(path, "..");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path, JSON.stringify(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads the last runtime extension version reported by the browser via `/health` or `/api/inject`.
+ */
+export async function loadExtensionRuntimeReport(
+  dataDirOverride?: string | null,
+): Promise<ExtensionRuntimeReport | null> {
+  const path = resolveExtensionRuntimePath(dataDirOverride);
+  if (!path) return null;
+  try {
+    if (!(await fs.exists(path))) return null;
+    const raw = JSON.parse(await fs.readFile(path, "utf8")) as Partial<ExtensionRuntimeReport>;
+    if (typeof raw?.version === "string" && raw.version.trim()) {
+      return {
+        version: raw.version.trim(),
+        browser: typeof raw.browser === "string" ? raw.browser : undefined,
+        reportedAt: typeof raw.reportedAt === "number" ? raw.reportedAt : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -466,11 +547,46 @@ export async function loadInjectedAccounts(
 export const BRIDGE_PYTHON_SCRIPT = `
 import hashlib, json, os, signal, sys, tempfile, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 INJECTED_DIR = sys.argv[1]
 PORT = int(sys.argv[2])
+DATA_DIR = os.path.dirname(INJECTED_DIR)
+BRIDGE_CONFIG_PATH = os.path.join(DATA_DIR, "bridge-config.json")
+RUNTIME_REPORT_PATH = os.path.join(DATA_DIR, "extension-runtime.json")
 MAX_BYTES = 32 * 1024 * 1024
 os.makedirs(INJECTED_DIR, exist_ok=True)
+
+def read_bridge_config():
+    try:
+        with open(BRIDGE_CONFIG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
+    return {}
+
+def write_runtime_report(version, browser=None):
+    ver = str(version or "").strip()
+    if not ver:
+        return
+    report = {
+        "version": ver,
+        "browser": str(browser or "").strip() or None,
+        "reportedAt": int(time.time() * 1000),
+    }
+    fd, tmp = tempfile.mkstemp(dir=DATA_DIR, prefix=".tmp_rt_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False)
+        os.replace(tmp, RUNTIME_REPORT_PATH)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
 
 def fnv1a(s):
     h = 0x811c9dc5
@@ -508,6 +624,7 @@ def list_accounts():
                     "profileName": d.get("profileName", ""),
                     "accountEmail": d.get("accountEmail", ""),
                     "syncedAt": d.get("syncedAt", 0),
+                    "extensionVersion": d.get("extensionVersion"),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
             except Exception:
@@ -541,17 +658,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path == "/health" or self.path == "/api/health":
+        parsed = urlparse(self.path)
+        if parsed.path == "/health" or parsed.path == "/api/health":
+            qs = parse_qs(parsed.query)
+            ext_ver = (qs.get("extVersion") or [""])[0].strip()
+            ext_browser = (qs.get("browser") or [""])[0].strip()
+            if ext_ver:
+                try:
+                    write_runtime_report(ext_ver, ext_browser)
+                except Exception:
+                    pass
+            cfg = read_bridge_config()
             accs = list_accounts()
-            self._send_json(200, {
+            resp_obj = {
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
+                "schemaVersion": cfg.get("schemaVersion", 1),
+                "desktopVersion": cfg.get("desktopVersion"),
+                "diskExtensionVersion": cfg.get("diskExtensionVersion"),
+                "minExtensionVersion": cfg.get("minExtensionVersion"),
                 "accountsCount": len(accs),
                 "accounts": accs,
-            })
+            }
+            if cfg.get("locale") in ("zh-CN", "en"):
+                resp_obj["locale"] = cfg["locale"]
+            self._send_json(200, resp_obj)
             return
-        if self.path == "/api/accounts":
+        if parsed.path == "/api/accounts":
             self._send_json(200, {"ok": True, "accounts": list_accounts()})
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
@@ -583,8 +717,10 @@ class Handler(BaseHTTPRequestHandler):
         profile = str(data.get("profileName") or "").strip() or (email.split("@")[0] if email else "默认账号")
         identity = (email.lower() or acc_id or profile)
         key = f"{browser}_{fnv1a(identity)}"
+        ext_version = str(data.get("extensionVersion") or "").strip() or None
         payload = {
             "schemaVersion": 1,
+            "extensionVersion": ext_version,
             "browser": browser,
             "profileName": profile,
             "accountEmail": email or None,
@@ -592,6 +728,11 @@ class Handler(BaseHTTPRequestHandler):
             "syncedAt": int(data.get("syncedAt") or time.time() * 1000),
             "bookmarks": data["bookmarks"],
         }
+        if ext_version:
+            try:
+                write_runtime_report(ext_version, browser)
+            except Exception:
+                pass
         target = os.path.join(INJECTED_DIR, f"{key}.json")
         fd, tmp = tempfile.mkstemp(dir=INJECTED_DIR, prefix=".tmp_", suffix=".json")
         try:

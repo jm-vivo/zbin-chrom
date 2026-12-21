@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "Bookmark Hub · Multi-Account Sync"
+  },
+  "extDescription": {
+    "message": "Sync bookmarks from your signed-in Chrome, Edge, Brave, or Arc profile into Bookmark Hub desktop."
+  },
+  "actionTitle": {
+    "message": "Bookmark Hub · Sync Current Account"
+  }
+}

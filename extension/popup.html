@@ -4,133 +4,207 @@
 <meta charset="utf-8" />
 <title>书签中枢 · 一键同步</title>
 <style>
+  :root {
+    --bg: #EAF1FC;
+    --card: #FFFFFF;
+    --fg: #162030;
+    --muted-fg: #64748B;
+    --primary: #2F66F6;
+    --brand-end: #60A5FA;
+    --primary-fg: #FFFFFF;
+    --secondary: #F2F6FC;
+    --muted: #E6EEF9;
+    --border: #DCE5F4;
+    --input: #D4E0F2;
+    --success: #16A34A;
+    --warning: #D97706;
+    --destructive: #DC2626;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111827;
+      --card: #1E293B;
+      --fg: #F1F5F9;
+      --muted-fg: #94A3B8;
+      --primary: #60A5FA;
+      --brand-end: #93C5FD;
+      --primary-fg: #0F172A;
+      --secondary: #243247;
+      --muted: #1E2A3D;
+      --border: #2E3E57;
+      --input: #3A4E6C;
+      --success: #4ADE80;
+      --warning: #FBBF24;
+      --destructive: #F87171;
+    }
+  }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    width: 348px;
-    background: #F8F2E4;
-    color: #0A2B63;
+    width: 356px;
+    background: var(--bg);
+    color: var(--fg);
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
     font-size: 13px;
     line-height: 1.45;
   }
-  .serif { font-family: "New York", "Iowan Old Style", Georgia, "Songti SC", serif; }
   .mono { font-family: "SF Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
   .header {
-    background: #083884;
-    color: #F4E8D0;
-    padding: 14px 16px;
+    background: linear-gradient(135deg, var(--primary), var(--brand-end));
+    color: #FFFFFF;
+    padding: 13px 16px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    border-bottom: 1px solid #1C4EA3;
+    gap: 10px;
   }
-  .brand { display: flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 600; }
+  .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; min-width: 0; }
+  .brand-icon {
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    flex-shrink: 0;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22);
+  }
   .pill {
     font-size: 11px;
-    padding: 2px 8px;
-    border-radius: 2px;
-    border: 1px solid rgba(244, 232, 208, 0.38);
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.34);
     display: flex;
     align-items: center;
     gap: 5px;
+    white-space: nowrap;
   }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: #9FB5DA; }
-  .dot.on { background: #6EE7B7; }
-  .main { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.7); }
+  .dot.on { background: #4ADE80; }
+  .main { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
   .card {
-    background: #FBF7EC;
-    border: 1px solid #D4C7AA;
-    border-radius: 3px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
     padding: 12px;
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
-  .eyebrow { font-size: 10px; letter-spacing: 0.14em; color: #083884; text-transform: uppercase; }
-  .rule { width: 18px; height: 1px; background: rgba(8, 56, 132, 0.45); margin-top: 2px; }
-  .acc-email { font-size: 14px; font-weight: 600; color: #0A2B63; word-break: break-all; }
-  .meta { font-size: 11.5px; color: #4A6594; display: flex; gap: 8px; align-items: center; }
+  .eyebrow {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--primary);
+    text-transform: uppercase;
+  }
+  .rule { width: 18px; height: 2px; border-radius: 2px; background: var(--primary); opacity: 0.45; margin-top: 3px; }
+  .acc-email { font-size: 14px; font-weight: 600; color: var(--fg); word-break: break-all; }
+  .meta { font-size: 11.5px; color: var(--muted-fg); display: flex; gap: 8px; align-items: center; }
   .label-row { display: flex; flex-direction: column; gap: 4px; }
-  .label-row label { font-size: 11px; color: #4A6594; }
+  .label-row label { font-size: 11px; color: var(--muted-fg); }
   .label-row input {
     width: 100%;
-    padding: 6px 8px;
-    border: 1px solid #B8CBE4;
-    border-radius: 2px;
-    background: #F8F2E4;
-    color: #0A2B63;
+    padding: 7px 10px;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--secondary);
+    color: var(--fg);
     font-size: 12.5px;
     outline: none;
   }
-  .label-row input:focus { border-color: #083884; }
+  .label-row input:focus { border-color: var(--primary); }
   .cta {
     width: 100%;
     padding: 10px 12px;
-    border: 1px solid #083884;
-    border-radius: 3px;
-    background: #083884;
-    color: #F6ECD8;
+    border: 1px solid var(--primary);
+    border-radius: 8px;
+    background: var(--primary);
+    color: var(--primary-fg);
     font-size: 13px;
     font-weight: 600;
     cursor: pointer;
   }
-  .cta:hover { background: #0C439E; }
+  .cta:hover { filter: brightness(0.95); }
   .cta:disabled { opacity: 0.45; cursor: not-allowed; }
   .toggle-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;
-    color: #0A2B63;
+    color: var(--fg);
     padding-top: 2px;
   }
   .status-msg {
     font-size: 12px;
     padding: 8px 10px;
-    border-radius: 2px;
-    border: 1px solid #D4C7AA;
-    background: #EFE5CE;
-    color: #0A2B63;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--muted);
+    color: var(--fg);
     display: none;
   }
-  .status-msg.ok { border-color: #166534; background: rgba(22, 101, 52, 0.08); color: #166534; display: block; }
-  .status-msg.err { border-color: #A61B1B; background: rgba(166, 27, 27, 0.08); color: #A61B1B; display: block; }
+  .status-msg.ok { border-color: var(--success); background: rgba(22, 163, 74, 0.1); color: var(--success); display: block; }
+  .status-msg.err { border-color: var(--destructive); background: rgba(220, 38, 38, 0.1); color: var(--destructive); display: block; }
+  .update-banner {
+    display: none;
+    font-size: 11.5px;
+    line-height: 1.45;
+    padding: 9px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--warning);
+    background: rgba(217, 119, 6, 0.1);
+    color: var(--warning);
+  }
+  .update-banner.show { display: block; }
   .synced-list { display: flex; flex-direction: column; gap: 5px; }
   .synced-item {
     display: flex;
     justify-content: space-between;
+    gap: 8px;
     font-size: 11.5px;
     padding: 4px 0;
-    border-bottom: 1px solid rgba(212, 199, 170, 0.6);
+    border-bottom: 1px solid var(--border);
   }
   .synced-item:last-child { border-bottom: none; }
-  .hint { font-size: 11px; color: #4A6594; font-style: italic; }
+  .hint { font-size: 11px; color: var(--muted-fg); }
+  .version-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--muted-fg);
+    padding: 0 2px;
+  }
 </style>
 </head>
 <body>
   <div class="header">
-    <div class="brand serif"><span>✦</span><span>书签中枢</span></div>
+    <div class="brand">
+      <img src="icon128.png" class="brand-icon" alt="" />
+      <span id="brandName">书签中枢</span>
+    </div>
     <div class="pill"><span id="connDot" class="dot"></span><span id="connText">检测连接…</span></div>
   </div>
   <div class="main">
+    <div id="updateBanner" class="update-banner"></div>
+
     <div class="card">
       <div>
-        <div class="eyebrow serif">CURRENT ACCOUNT · 当前浏览器账号</div>
+        <div id="currentEyebrow" class="eyebrow">CURRENT ACCOUNT · 当前浏览器账号</div>
         <div class="rule"></div>
       </div>
-      <div id="accountEmail" class="acc-email serif">正在识别 Google 账号…</div>
+      <div id="accountEmail" class="acc-email">正在识别 Google 账号…</div>
       <div class="meta">
         <span id="browserLabel">Google Chrome</span>
         <span>|</span>
         <span id="bookmarkCount" class="mono">0 条书签</span>
       </div>
       <div class="label-row">
-        <label for="profileInput">账号显示名称（例如：工作账号 / 个人账号）</label>
+        <label id="profileLabel" for="profileInput">账号显示名称（例如：工作账号 / 个人账号）</label>
         <input id="profileInput" type="text" placeholder="自动使用邮箱前缀" />
       </div>
       <button id="syncBtn" class="cta" disabled>✦ 一键注入当前账号书签 →</button>
       <label class="toggle-row">
-        <span>书签变动自动联网同步（推荐）</span>
+        <span id="autoSyncLabel">书签变动自动联网同步（推荐）</span>
         <input id="autoSyncCheck" type="checkbox" checked />
       </label>
       <div id="statusMsg" class="status-msg"></div>
@@ -138,13 +212,18 @@
 
     <div class="card">
       <div>
-        <div class="eyebrow serif">SYNCED ACCOUNTS · 已汇总账号</div>
+        <div id="syncedEyebrow" class="eyebrow">SYNCED ACCOUNTS · 已汇总账号</div>
         <div class="rule"></div>
       </div>
       <div id="syncedList" class="synced-list">
         <div class="hint">尚未同步账号，点击上方按钮即可一键注入。</div>
       </div>
-      <div class="hint">提示：切换到其他 Chrome / Edge 账号窗口，再点一次即可汇总全部 Google 账号书签。</div>
+      <div id="multiAccountHint" class="hint">提示：切换到其他 Chrome / Edge 账号窗口，再点一次即可汇总全部 Google 账号书签。</div>
+    </div>
+
+    <div class="version-meta mono">
+      <span id="loadedVersionText"></span>
+      <span id="langSourceText"></span>
     </div>
   </div>
   <script src="popup.js"></script>

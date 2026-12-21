@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "书签中枢 · 多账号一键同步",
-  "version": "0.2.0",
-  "description": "一键将当前 Chrome / Edge / Brave / Arc 登录账号的联网书签同步注入到「书签中枢」桌面应用。",
+  "name": "__MSG_extName__",
+  "version": "0.2.3",
+  "description": "__MSG_extDescription__",
+  "default_locale": "zh_CN",
   "permissions": [
     "bookmarks",
     "identity",
@@ -18,7 +19,10 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "书签中枢 · 一键注入当前账号书签"
+    "default_title": "__MSG_actionTitle__",
+    "default_icon": {
+      "128": "icon128.png"
+    }
   },
   "icons": {
     "128": "icon128.png"

@@ -1,5 +1,39 @@
 const BRIDGE_BASE = "http://127.0.0.1:49271";
 const ALARM_NAME = "zbin-chrom-periodic-sync";
+const BADGE_COLOR = "#2F66F6";
+
+function getExtensionVersion() {
+  try {
+    const manifest =
+      chrome.runtime && typeof chrome.runtime.getManifest === "function"
+        ? chrome.runtime.getManifest()
+        : null;
+    return manifest && typeof manifest.version === "string"
+      ? manifest.version.trim()
+      : "";
+  } catch {
+    return "";
+  }
+}
+
+function getBrowserLanguage() {
+  try {
+    if (chrome.i18n && typeof chrome.i18n.getUILanguage === "function") {
+      return chrome.i18n.getUILanguage() || "";
+    }
+  } catch {
+    // Ignore i18n lookup errors
+  }
+  return (typeof navigator !== "undefined" && navigator.language) || "";
+}
+
+function resolveLocale(bridgeLocale, browserLanguage) {
+  if (bridgeLocale === "zh-CN" || bridgeLocale === "en") {
+    return bridgeLocale;
+  }
+  const normalized = String(browserLanguage || "").trim().toLowerCase();
+  return normalized.startsWith("zh") ? "zh-CN" : "en";
+}
 
 function detectBrowserKind() {
   const ua = (navigator.userAgent || "").toLowerCase();
@@ -85,13 +119,19 @@ async function syncCurrentAccount(overrideLabel) {
   ]);
 
   const browser = detectBrowserKind();
+  const extensionVersion = getExtensionVersion();
+  const fallbackLabel =
+    resolveLocale(null, getBrowserLanguage()) === "zh-CN"
+      ? "默认账号"
+      : "Default Profile";
   const label =
     (overrideLabel !== undefined ? overrideLabel : prefs.customLabel).trim() ||
     (account.email ? account.email.split("@")[0] : "") ||
-    "默认账号";
+    fallbackLabel;
 
   const payload = {
     schemaVersion: 1,
+    extensionVersion: extensionVersion || undefined,
     browser,
     profileName: label,
     accountEmail: account.email || undefined,
@@ -120,7 +160,7 @@ async function syncCurrentAccount(overrideLabel) {
   });
 
   try {
-    await chrome.action.setBadgeBackgroundColor({ color: "#083884" });
+    await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
     await chrome.action.setBadgeText({ text: "✓" });
     setTimeout(() => {
       chrome.action.setBadgeText({ text: "" });
@@ -132,6 +172,7 @@ async function syncCurrentAccount(overrideLabel) {
   return {
     ok: true,
     browser,
+    extensionVersion,
     accountEmail: account.email,
     profileName: label,
     bookmarkCount,
@@ -195,16 +236,25 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         getBookmarkTree(),
         getStoredPrefs(),
       ]);
+      const browser = detectBrowserKind();
+      const extensionVersion = getExtensionVersion();
+      const browserLanguage = getBrowserLanguage();
       let bridge = null;
       try {
-        const resp = await fetch(`${BRIDGE_BASE}/health`);
+        const params = new URLSearchParams();
+        if (extensionVersion) params.set("extVersion", extensionVersion);
+        params.set("browser", browser);
+        const resp = await fetch(`${BRIDGE_BASE}/health?${params.toString()}`);
         if (resp.ok) bridge = await resp.json();
       } catch {
         bridge = null;
       }
       sendResponse({
         ok: true,
-        browser: detectBrowserKind(),
+        browser,
+        extensionVersion,
+        browserLanguage,
+        locale: resolveLocale(bridge && bridge.locale, browserLanguage),
         accountEmail: account.email,
         bookmarkCount: countTreeBookmarks(tree),
         prefs,

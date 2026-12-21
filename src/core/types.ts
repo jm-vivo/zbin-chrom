@@ -23,6 +23,7 @@ export interface Source {
   enabled: boolean;
   lastSyncedAt?: number;
   mtimeMs?: number;
+  extensionVersion?: string;
 }
 
 export interface RawBookmark {

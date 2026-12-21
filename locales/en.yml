@@ -224,6 +224,13 @@ sources:
   empty: "No browser accounts connected"
   emptyHint: "Open the extension folder above to connect your Google accounts, or drop an exported HTML file here."
   synced: "Synced %{time}"
+  extVersionFile: "Ext file v%{version}"
+  extVersionLoaded: "Loaded v%{version}"
+  extVersionUnknown: "Unreported (legacy)"
+  extLangPolicy: "Lang: follows desktop"
+  extReloadTitle: "Older extension loaded in browser"
+  extReloadHint: "Open chrome://extensions, enable Developer mode, and click Reload (↻) to apply the latest icon, theme, and language."
+  extOutdated: "Reload"
 tags:
   edit: "Rename or move to a category/subcategory. Matching tags will merge."
   example: "e.g. AI/Agents or Development/Frontend"

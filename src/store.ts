@@ -5,6 +5,7 @@ import { setLocale, t } from "nsh/i18n";
 import { fileURLToPath } from "url";
 import {
   BRIDGE_PORT,
+  loadExtensionRuntimeReport,
   loadImportedSources,
   loadInjectedAccounts,
   readInjectedSignature,
@@ -13,6 +14,8 @@ import {
   saveImportedSource,
   startLocalBridge,
   stopLocalBridge,
+  writeBridgeConfig,
+  type ExtensionRuntimeReport,
 } from "./core/account-bridge";
 import {
   applyAiOrganizePlan,
@@ -53,7 +56,18 @@ import {
 } from "./core/dedupe";
 import { discoverSources } from "./core/discovery";
 import { toNetscapeHtml } from "./core/exporter";
-import { materializeExtensionBundle } from "./core/extension-bundle";
+import {
+  EXTENSION_BUNDLE_VERSION,
+  materializeExtensionBundle,
+  readDiskExtensionVersion,
+} from "./core/extension-bundle";
+import {
+  DESKTOP_APP_VERSION,
+  evaluateExtensionCompatibility,
+  EXTENSION_SCHEMA_VERSION,
+  MIN_COMPATIBLE_EXTENSION_VERSION,
+  type ExtensionCompatibilityResult,
+} from "./core/extension-compat";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
@@ -145,6 +159,8 @@ const _normalizeOptions = signal<NormalizeOptions>({
 const _searchFocusTick = signal<number>(0);
 const _bridgeStatus = signal<"stopped" | "running">("stopped");
 const _extensionDir = signal<string | null>(null);
+const _extensionDiskVersion = signal<string>(EXTENSION_BUNDLE_VERSION);
+const _extensionRuntimeReport = signal<ExtensionRuntimeReport | null>(null);
 const _isDragOver = signal<boolean>(false);
 const _organizeOptions = signal<OrganizeOptions>({
   ...DEFAULT_ORGANIZE_OPTIONS,
@@ -195,6 +211,57 @@ export function bridgePort(): number {
 
 export function extensionDir(): string | null {
   return _extensionDir();
+}
+
+export function extensionDiskVersion(): string {
+  return _extensionDiskVersion();
+}
+
+export function extensionLoadedVersion(): string | null {
+  const report = _extensionRuntimeReport();
+  if (report?.version) return report.version;
+  const fromSources = _sources()
+    .filter((s) => s.origin === "extension" && s.extensionVersion)
+    .sort((a, b) => (b.lastSyncedAt ?? 0) - (a.lastSyncedAt ?? 0))[0];
+  return fromSources?.extensionVersion ?? null;
+}
+
+export function hasConnectedExtension(): boolean {
+  return (
+    _extensionRuntimeReport() !== null ||
+    _sources().some((s) => s.origin === "extension")
+  );
+}
+
+export function extensionCompatibility(): ExtensionCompatibilityResult {
+  return evaluateExtensionCompatibility({
+    diskVersion: _extensionDiskVersion(),
+    loadedVersion: extensionLoadedVersion(),
+    minVersion: MIN_COMPATIBLE_EXTENSION_VERSION,
+    desktopVersion: DESKTOP_APP_VERSION,
+    schemaVersion: EXTENSION_SCHEMA_VERSION,
+  });
+}
+
+export function isExtensionSourceOutdated(source: Source): boolean {
+  if (source.origin !== "extension") return false;
+  return evaluateExtensionCompatibility({
+    diskVersion: _extensionDiskVersion(),
+    loadedVersion: source.extensionVersion ?? null,
+    minVersion: MIN_COMPATIBLE_EXTENSION_VERSION,
+    desktopVersion: DESKTOP_APP_VERSION,
+    schemaVersion: EXTENSION_SCHEMA_VERSION,
+  }).needsReload;
+}
+
+async function syncBridgeConfig(): Promise<void> {
+  await writeBridgeConfig({
+    locale: appLocale(),
+    desktopVersion: DESKTOP_APP_VERSION,
+    diskExtensionVersion: _extensionDiskVersion(),
+    minExtensionVersion: MIN_COMPATIBLE_EXTENSION_VERSION,
+    schemaVersion: EXTENSION_SCHEMA_VERSION,
+  });
 }
 
 export function isDragOver(): boolean {
@@ -948,6 +1015,7 @@ export function setAppLocale(next: "zh-CN" | "en"): void {
   // A transient notification may describe a completed action in the previous language.
   if (next !== appLocale()) _toast.set(null);
   setLocale(next);
+  void syncBridgeConfig();
 }
 
 export async function syncAll(options?: {
@@ -976,11 +1044,17 @@ export async function syncAll(options?: {
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
     );
-    const [discovered, injected, imported] = await Promise.all([
-      discoverSources(),
-      loadInjectedAccounts(),
-      loadImportedSources(),
-    ]);
+    const [discovered, injected, imported, diskVer, runtimeReport] =
+      await Promise.all([
+        discoverSources(),
+        loadInjectedAccounts(),
+        loadImportedSources(),
+        readDiskExtensionVersion(),
+        loadExtensionRuntimeReport(),
+      ]);
+    _extensionDiskVersion.set(diskVer ?? EXTENSION_BUNDLE_VERSION);
+    _extensionRuntimeReport.set(runtimeReport);
+    void syncBridgeConfig();
 
     const now = Date.now();
     const localSources: Source[] = discovered.sources.map((s) => ({
@@ -1050,6 +1124,7 @@ export async function syncAll(options?: {
 }
 
 export async function ensureBridgeStarted(): Promise<void> {
+  await syncBridgeConfig();
   await startLocalBridge((status) => {
     _bridgeStatus.set(status);
   });
@@ -1119,6 +1194,9 @@ export async function prepareExtensionInstall(): Promise<void> {
   try {
     dir = await materializeExtensionBundle();
     _extensionDir.set(dir);
+    const diskVer = await readDiskExtensionVersion();
+    _extensionDiskVersion.set(diskVer ?? EXTENSION_BUNDLE_VERSION);
+    await syncBridgeConfig();
   } catch {
     showToast(t("toast.folderFailed"));
     return;
