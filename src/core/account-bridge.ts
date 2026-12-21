@@ -33,7 +33,10 @@ export interface AccountInjectPayload {
   profileName: string;
   accountEmail?: string;
   accountId?: string;
+  /** Timestamp (ms) when the browser extension sent this snapshot. */
   syncedAt: number;
+  /** Timestamp (ms) when the desktop local bridge received & stored this batch. */
+  receivedAt?: number;
   bookmarks: ChromeExtBookmarkNode[];
 }
 
@@ -144,7 +147,10 @@ export function sanitizeAccountKey(
 /**
  * Parses and validates an AccountInjectPayload JSON string from the companion extension.
  */
-export function parseInjectedPayload(text: string): AccountInjectPayload {
+export function parseInjectedPayload(
+  text: string,
+  fallbackSyncedAt?: number,
+): AccountInjectPayload {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -180,9 +186,17 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
         ? accountEmail.split("@")[0] ?? accountEmail
         : "浏览器账号";
   const syncedAt =
-    typeof obj.syncedAt === "number" && Number.isFinite(obj.syncedAt)
+    typeof obj.syncedAt === "number" &&
+    Number.isFinite(obj.syncedAt) &&
+    obj.syncedAt > 0
       ? obj.syncedAt
-      : Date.now();
+      : fallbackSyncedAt ?? Date.now();
+  const receivedAt =
+    typeof obj.receivedAt === "number" &&
+    Number.isFinite(obj.receivedAt) &&
+    obj.receivedAt > 0
+      ? obj.receivedAt
+      : syncedAt;
   const bookmarks = Array.isArray(obj.bookmarks)
     ? (obj.bookmarks as ChromeExtBookmarkNode[])
     : [];
@@ -194,6 +208,7 @@ export function parseInjectedPayload(text: string): AccountInjectPayload {
     accountEmail,
     accountId,
     syncedAt,
+    receivedAt,
     bookmarks,
   };
 }
@@ -213,6 +228,7 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
   );
   const sourceId = `ext:${key}`;
   const bookmarks = flattenExtensionTree(payload.bookmarks, sourceId);
+  const receivedAt = payload.receivedAt ?? payload.syncedAt;
 
   const source: Source = {
     id: sourceId,
@@ -223,8 +239,10 @@ export function buildInjectedSource(payload: AccountInjectPayload): {
     origin: "extension",
     bookmarksPath: `sync://${payload.browser}/${payload.accountEmail ?? payload.profileName}`,
     enabled: true,
-    lastSyncedAt: payload.syncedAt,
-    mtimeMs: payload.syncedAt,
+    syncedAt: payload.syncedAt,
+    receivedAt,
+    lastSyncedAt: receivedAt,
+    mtimeMs: receivedAt,
   };
 
   return { source, bookmarks };
@@ -259,7 +277,7 @@ export async function readInjectedSignature(
     const parts: string[] = [];
     for (const file of files) {
       const stats = await fs.stat(join(dir, file));
-      parts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+      parts.push(`${file}:${stats.mtimeMs}:${stats.size}`);
     }
     return parts.join("|");
   } catch {
@@ -292,6 +310,7 @@ export async function removeInjectedAccount(
 
 interface PersistedImportedFile {
   schemaVersion: 1;
+  importedAt?: number;
   source: Source;
   bookmarks: RawBookmark[];
 }
@@ -310,9 +329,16 @@ export async function saveImportedSource(
   await fs.mkdir(dir, { recursive: true });
   const key = fnv1aHex(source.id);
   const filePath = join(dir, `${key}.json`);
+  const importedAt = source.importedAt ?? source.lastSyncedAt ?? Date.now();
   const payload: PersistedImportedFile = {
     schemaVersion: 1,
-    source: { ...source, origin: "imported" },
+    importedAt,
+    source: {
+      ...source,
+      origin: "imported",
+      importedAt,
+      lastSyncedAt: importedAt,
+    },
     bookmarks,
   };
   await fs.writeFile(filePath, JSON.stringify(payload));
@@ -321,6 +347,7 @@ export async function saveImportedSource(
 
 /**
  * Loads all persisted manually imported bookmark sources from `${dataDir}/imported/`.
+ * Never advances `importedAt` on load or background refresh.
  */
 export async function loadImportedSources(
   dataDirOverride?: string | null,
@@ -342,8 +369,10 @@ export async function loadImportedSources(
   const rawBookmarks: RawBookmark[] = [];
 
   for (const file of files) {
+    const fullPath = join(dir, file);
     try {
-      const text = await fs.readFile(join(dir, file), "utf8");
+      const stats = await fs.stat(fullPath);
+      const text = await fs.readFile(fullPath, "utf8");
       const parsed = JSON.parse(text) as Partial<PersistedImportedFile>;
       if (
         parsed &&
@@ -351,7 +380,28 @@ export async function loadImportedSources(
         typeof parsed.source.id === "string" &&
         Array.isArray(parsed.bookmarks)
       ) {
-        sources.push({ ...parsed.source, origin: "imported" });
+        const importedAt =
+          (typeof parsed.source.importedAt === "number" &&
+          Number.isFinite(parsed.source.importedAt) &&
+          parsed.source.importedAt > 0
+            ? parsed.source.importedAt
+            : undefined) ??
+          (typeof parsed.importedAt === "number" &&
+          Number.isFinite(parsed.importedAt) &&
+          parsed.importedAt > 0
+            ? parsed.importedAt
+            : undefined) ??
+          (typeof parsed.source.lastSyncedAt === "number" &&
+          Number.isFinite(parsed.source.lastSyncedAt) &&
+          parsed.source.lastSyncedAt > 0
+            ? parsed.source.lastSyncedAt
+            : Math.floor(stats.mtimeMs));
+        sources.push({
+          ...parsed.source,
+          origin: "imported",
+          importedAt,
+          lastSyncedAt: importedAt,
+        });
         rawBookmarks.push(...parsed.bookmarks);
       }
     } catch {
@@ -441,9 +491,9 @@ export async function loadInjectedAccounts(
     const fullPath = join(dir, file);
     try {
       const stats = await fs.stat(fullPath);
-      sigParts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+      sigParts.push(`${file}:${stats.mtimeMs}:${stats.size}`);
       const text = await fs.readFile(fullPath, "utf8");
-      const payload = parseInjectedPayload(text);
+      const payload = parseInjectedPayload(text, Math.floor(stats.mtimeMs));
       const built = buildInjectedSource(payload);
       sources.push(built.source);
       rawBookmarks.push(...built.bookmarks);
@@ -508,6 +558,7 @@ def list_accounts():
                     "profileName": d.get("profileName", ""),
                     "accountEmail": d.get("accountEmail", ""),
                     "syncedAt": d.get("syncedAt", 0),
+                    "receivedAt": d.get("receivedAt") or d.get("syncedAt", 0),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
             except Exception:
@@ -583,13 +634,17 @@ class Handler(BaseHTTPRequestHandler):
         profile = str(data.get("profileName") or "").strip() or (email.split("@")[0] if email else "默认账号")
         identity = (email.lower() or acc_id or profile)
         key = f"{browser}_{fnv1a(identity)}"
+        now_ms = int(time.time() * 1000)
+        synced_at = int(data.get("syncedAt") or now_ms)
+        received_at = now_ms
         payload = {
             "schemaVersion": 1,
             "browser": browser,
             "profileName": profile,
             "accountEmail": email or None,
             "accountId": acc_id or None,
-            "syncedAt": int(data.get("syncedAt") or time.time() * 1000),
+            "syncedAt": synced_at,
+            "receivedAt": received_at,
             "bookmarks": data["bookmarks"],
         }
         target = os.path.join(INJECTED_DIR, f"{key}.json")
@@ -612,6 +667,8 @@ class Handler(BaseHTTPRequestHandler):
             "accountLabel": email or profile,
             "bookmarkCount": cnt,
             "accountsCount": len(list_accounts()),
+            "syncedAt": synced_at,
+            "receivedAt": received_at,
         })
 
 class ReusableServer(ThreadingHTTPServer):

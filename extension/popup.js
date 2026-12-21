@@ -26,7 +26,7 @@ function renderAccounts(accounts) {
   if (!Array.isArray(accounts) || accounts.length === 0) {
     const empty = document.createElement("div");
     empty.className = "hint";
-    empty.textContent = "尚未同步账号，点击上方按钮即可一键注入。";
+    empty.textContent = "桌面端尚未接收账号快照，点击上方按钮即可发送。";
     syncedList.appendChild(empty);
     return;
   }
@@ -41,7 +41,10 @@ function renderAccounts(accounts) {
 
     const right = document.createElement("span");
     right.className = "mono";
-    right.textContent = `${a.bookmarkCount || 0} 条`;
+    const receivedTs = a.receivedAt || a.syncedAt || 0;
+    right.textContent = receivedTs
+      ? `${a.bookmarkCount || 0} 条 · 接收于 ${formatSyncTime(receivedTs)}`
+      : `${a.bookmarkCount || 0} 条`;
 
     row.appendChild(left);
     row.appendChild(right);
@@ -111,9 +114,12 @@ function refreshStatus(silent) {
       if (wasDisconnected && silent) {
         clearMsg();
       } else if (!silent && res.prefs && res.prefs.lastSyncAt) {
+        const autoOff = res.prefs.autoSync === false;
         showMsg(
           "ok",
-          `已同步过本账号（上次同步：${formatSyncTime(res.prefs.lastSyncAt)}），可随时再次点击一键更新。`,
+          autoOff
+            ? `上次发送：${formatSyncTime(res.prefs.lastSyncAt)}（自动发送已关闭）。新增书签后请点击「同步当前账号书签」。`
+            : `上次发送：${formatSyncTime(res.prefs.lastSyncAt)}，可随时点击「同步当前账号书签」重新发送。`,
         );
       }
     } else {
@@ -129,23 +135,23 @@ function refreshStatus(silent) {
 
 syncBtn.addEventListener("click", () => {
   syncBtn.disabled = true;
-  syncBtn.textContent = "正在注入书签…";
+  syncBtn.textContent = "正在发送书签…";
   chrome.runtime.sendMessage(
     { type: "SYNC_NOW", customLabel: profileInput.value.trim() },
     (res) => {
       syncBtn.disabled = false;
-      syncBtn.textContent = "✦ 一键注入当前账号书签 →";
+      syncBtn.textContent = "✦ 同步当前账号书签 →";
       if (res && res.ok) {
         const who = res.accountEmail || res.profileName;
         showMsg(
           "ok",
-          `✓ 已成功注入 ${res.bookmarkCount} 条书签（${who}），书签中枢已自动更新！`,
+          `✓ 已发送 ${res.bookmarkCount} 条书签（${who}），桌面端已接收并更新搜索结果！`,
         );
         refreshStatus(true);
       } else {
         showMsg(
           "err",
-          `注入失败：${(res && res.error) || "请确认「书签中枢.app」正在运行"}`,
+          `发送失败：${(res && res.error) || "请确认「书签中枢.app」正在运行"}`,
         );
       }
     },
@@ -153,10 +159,23 @@ syncBtn.addEventListener("click", () => {
 });
 
 autoSyncCheck.addEventListener("change", () => {
-  chrome.runtime.sendMessage({
-    type: "SET_AUTO_SYNC",
-    enabled: autoSyncCheck.checked,
-  });
+  const enabled = autoSyncCheck.checked;
+  chrome.runtime.sendMessage(
+    {
+      type: "SET_AUTO_SYNC",
+      enabled,
+    },
+    () => {
+      if (isConnected) {
+        showMsg(
+          "ok",
+          enabled
+            ? "已开启书签变动自动发送到本机。"
+            : "已关闭自动发送。新增或修改书签后，请点击「同步当前账号书签」手动发送。",
+        );
+      }
+    },
+  );
 });
 
 refreshStatus(false);

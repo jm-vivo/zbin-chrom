@@ -131,8 +131,13 @@ describe("书签中枢 App E2E", () => {
     await app.press("id:nav-sources-page");
     await app.waitUntil(() => app.shows("id:sources-page"), { timeout: 5000 });
     expect(app.shows("id:account-connect-wizard")).toBe(true);
+    expect(app.shows("id:sources-refresh-btn")).toBe(true);
+    expect(app.shows("id:library-refreshed-at")).toBe(true);
     expect(app.texts()).not.toContain("使用演示数据");
     expect(app.texts().some((t) => t.includes("Google Chrome"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("刷新书签库"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("导入于"))).toBe(true);
+    expect(app.texts().some((t) => t.includes("单向、只读"))).toBe(true);
 
     // Test 1-click file picker import on SourcesPage
     const sampleHtml = `<!DOCTYPE NETSCAPE-Bookmark-file-1>

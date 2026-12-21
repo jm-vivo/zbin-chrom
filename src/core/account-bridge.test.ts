@@ -91,4 +91,37 @@ describe("account-bridge", () => {
     const k2 = sanitizeAccountKey("chrome", "alice@company.dev", undefined, "B");
     expect(k1).toBe(k2);
   });
+
+  test("preserves distinct syncedAt/receivedAt and uses fallbackSyncedAt for legacy payloads", () => {
+    const sentAt = 1797673200000;
+    const receivedAt = 1797673205000;
+    const payload = parseInjectedPayload(
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "工作账号",
+        accountEmail: "alice@company.dev",
+        syncedAt: sentAt,
+        receivedAt,
+        bookmarks: sampleTree,
+      }),
+    );
+    const { source } = buildInjectedSource(payload);
+    expect(source.syncedAt).toBe(sentAt);
+    expect(source.receivedAt).toBe(receivedAt);
+    expect(source.lastSyncedAt).toBe(receivedAt);
+
+    // Missing syncedAt falls back to provided fallbackSyncedAt instead of advancing to Date.now()
+    const legacy = parseInjectedPayload(
+      JSON.stringify({
+        schemaVersion: 1,
+        browser: "chrome",
+        profileName: "旧快照",
+        bookmarks: sampleTree,
+      }),
+      sentAt,
+    );
+    expect(legacy.syncedAt).toBe(sentAt);
+    expect(legacy.receivedAt).toBe(sentAt);
+  });
 });

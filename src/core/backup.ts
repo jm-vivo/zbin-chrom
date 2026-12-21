@@ -118,20 +118,24 @@ function validateSource(raw: unknown, index: number): Source {
     );
   }
   if (
-    raw.lastSyncedAt !== undefined &&
-    (typeof raw.lastSyncedAt !== "number" || !Number.isFinite(raw.lastSyncedAt))
+    raw.origin !== undefined &&
+    raw.origin !== "local" &&
+    raw.origin !== "extension" &&
+    raw.origin !== "imported"
   ) {
     throw new BackupParseError(
-      `Invalid source at index ${index}: lastSyncedAt must be a finite number`,
+      `Invalid source at index ${index}: unsupported origin "${String(raw.origin)}"`,
     );
   }
-  if (
-    raw.mtimeMs !== undefined &&
-    (typeof raw.mtimeMs !== "number" || !Number.isFinite(raw.mtimeMs))
-  ) {
-    throw new BackupParseError(
-      `Invalid source at index ${index}: mtimeMs must be a finite number`,
-    );
+  for (const field of ["syncedAt", "receivedAt", "importedAt", "lastReadAt", "lastSyncedAt", "mtimeMs"] as const) {
+    if (
+      raw[field] !== undefined &&
+      (typeof raw[field] !== "number" || !Number.isFinite(raw[field]))
+    ) {
+      throw new BackupParseError(
+        `Invalid source at index ${index}: ${field} must be a finite number`,
+      );
+    }
   }
 
   const source: Source = {
@@ -143,8 +147,13 @@ function validateSource(raw: unknown, index: number): Source {
     enabled: raw.enabled,
   };
   if (raw.account !== undefined) source.account = raw.account;
-  if (raw.lastSyncedAt !== undefined) source.lastSyncedAt = raw.lastSyncedAt;
-  if (raw.mtimeMs !== undefined) source.mtimeMs = raw.mtimeMs;
+  if (raw.origin !== undefined) source.origin = raw.origin;
+  if (typeof raw.syncedAt === "number") source.syncedAt = raw.syncedAt;
+  if (typeof raw.receivedAt === "number") source.receivedAt = raw.receivedAt;
+  if (typeof raw.importedAt === "number") source.importedAt = raw.importedAt;
+  if (typeof raw.lastReadAt === "number") source.lastReadAt = raw.lastReadAt;
+  if (typeof raw.lastSyncedAt === "number") source.lastSyncedAt = raw.lastSyncedAt;
+  if (typeof raw.mtimeMs === "number") source.mtimeMs = raw.mtimeMs;
   return source;
 }
 

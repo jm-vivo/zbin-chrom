@@ -136,6 +136,8 @@ async function syncCurrentAccount(overrideLabel) {
     profileName: label,
     bookmarkCount,
     accountsCount: result.accountsCount ?? 1,
+    syncedAt: result.syncedAt ?? payload.syncedAt,
+    receivedAt: result.receivedAt ?? payload.syncedAt,
   };
 }
 

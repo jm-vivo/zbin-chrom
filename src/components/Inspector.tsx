@@ -14,7 +14,7 @@ import { SourceDot } from "../ui/SourceDot";
 import { TagPill } from "../ui/TagPill";
 import { formatRelativeTime } from "./format";
 import { ExtensionGuide } from "./PermissionNotice";
-import { syncLabel } from "./StatusBar";
+import { refreshLabel } from "./StatusBar";
 
 // Imported and extension bookmarks can target the app, but have no local profile directory.
 function launchLabel(src: Source) {
@@ -91,7 +91,7 @@ export function Inspector() {
       style={{ boxShadow: `0 6px 20px ${token("soft-shadow")}` }}>
       <View class="flex-row items-center justify-between gap-2 px-4 pt-3">
         <Text class="min-w-0 flex-1 line-clamp-1 text-xs text-muted-foreground">
-          {t("app.name")} · {syncLabel()}
+          {t("app.name")} · {refreshLabel()}
         </Text>
         <If when={selectedItem()}>
           {(item) => (

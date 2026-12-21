@@ -33,6 +33,7 @@ export function detectAndImportFile(
   fileName: string,
   content: string,
   normalizeOpts?: Partial<NormalizeOptions>,
+  importedAt?: number,
 ): SmartImportResult {
   const trimmed = content.trim();
   if (!trimmed) {
@@ -40,7 +41,7 @@ export function detectAndImportFile(
   }
 
   const label = cleanFileLabel(fileName);
-  const now = Date.now();
+  const now = importedAt ?? Date.now();
 
   // 1. JSON formats (Chrome Bookmarks / Backup / Injected Account)
   if (trimmed.startsWith("{")) {
@@ -67,6 +68,7 @@ export function detectAndImportFile(
           origin: "imported",
           bookmarksPath: `imported://${fileName}`,
           enabled: true,
+          importedAt: now,
           lastSyncedAt: now,
         };
         return {
@@ -84,7 +86,10 @@ export function detectAndImportFile(
         const built = buildInjectedSource(payload);
         return {
           kind: "account-inject",
-          source: built.source,
+          source: {
+            ...built.source,
+            importedAt: now,
+          },
           bookmarks: built.bookmarks,
           tagsByCanonicalUrl: {},
           summary: t("importFile.account", { name: built.source.account ?? built.source.name, count: built.bookmarks.length }),
@@ -121,6 +126,7 @@ export function detectAndImportFile(
       origin: "imported",
       bookmarksPath: `imported://${fileName}`,
       enabled: true,
+      importedAt: now,
       lastSyncedAt: now,
     };
     return {

@@ -106,7 +106,9 @@ import type {
 
 export type AppPage = "library" | "tags" | "organize" | "sources" | "settings";
 export type SettingsSection = "providers" | "sync" | "general";
+export type RefreshStatus = "idle" | "refreshing" | "ready" | "error";
 export type SyncStatus = "idle" | "syncing" | "ready" | "error";
+export type RefreshReason = "manual" | "startup" | "extension-received" | "background";
 
 export interface OrganizeReport {
   summary: OrganizeSummary;
@@ -133,8 +135,8 @@ const _tagTreeSort = signal<TagTreeSortMode>("count");
 const _selectedId = signal<string | null>(null);
 const _mainOpen = signal<boolean>(true);
 const _quickOpen = signal<boolean>(false);
-const _syncStatus = signal<SyncStatus>("idle");
-const _lastSyncedAt = signal<number | null>(null);
+const _refreshStatus = signal<RefreshStatus>("idle");
+const _lastRefreshedAt = signal<number | null>(null);
 const _discoveryErrors = signal<DiscoveryError[]>([]);
 const _toast = signal<string | null>(null);
 const _recentOpenedIds = signal<string[]>([]);
@@ -356,12 +358,21 @@ export function quickOpen(): boolean {
   return _quickOpen();
 }
 
+export function refreshStatus(): RefreshStatus {
+  return _refreshStatus();
+}
+
 export function syncStatus(): SyncStatus {
-  return _syncStatus();
+  const status = _refreshStatus();
+  return status === "refreshing" ? "syncing" : status;
+}
+
+export function lastRefreshedAt(): number | null {
+  return _lastRefreshedAt();
 }
 
 export function lastSyncedAt(): number | null {
-  return _lastSyncedAt();
+  return _lastRefreshedAt();
 }
 
 export function discoveryErrors(): DiscoveryError[] {
@@ -456,7 +467,7 @@ export interface ViewCounts {
 
 const _viewCounts = computed<ViewCounts>(() => {
   const allItems = _items();
-  const now = _lastSyncedAt() ?? Date.now();
+  const now = _lastRefreshedAt() ?? Date.now();
   const cutoff = now - RECENT_DAYS_MS;
 
   let starred = 0;
@@ -545,10 +556,10 @@ const _results = computed<SearchHit[]>(() => {
   const qText = _query();
   const parsed = parseQuery(qText);
   const rawHits = search(_searchIndex(), parsed, {
-    now: _lastSyncedAt() ?? Date.now(),
+    now: _lastRefreshedAt() ?? Date.now(),
   });
   const view = _activeView();
-  const cutoff = (_lastSyncedAt() ?? Date.now()) - RECENT_DAYS_MS;
+  const cutoff = (_lastRefreshedAt() ?? Date.now()) - RECENT_DAYS_MS;
   const explicitPrimaryKeys = _tagTree().explicitPrimaryKeys;
   const sourceId = sourceFilter();
   const filtered = rawHits.filter((h) =>
@@ -592,7 +603,7 @@ const _quickResults = computed<SearchHit[]>(() => {
   if (qText) {
     return search(_searchIndex(), qText, {
       limit: 30,
-      now: _lastSyncedAt() ?? Date.now(),
+      now: _lastRefreshedAt() ?? Date.now(),
     });
   }
 
@@ -950,22 +961,43 @@ export function setAppLocale(next: "zh-CN" | "en"): void {
   setLocale(next);
 }
 
-export async function syncAll(options?: {
+export interface RefreshLibraryOptions {
   silent?: boolean;
-}): Promise<void> {
-  if (untracked(() => _syncStatus()) === "syncing") return;
-  _syncStatus.set("syncing");
+  reason?: RefreshReason;
+  dataDirOverride?: string | null;
+  now?: number;
+  discover?: typeof discoverSources;
+  loadInjected?: typeof loadInjectedAccounts;
+  loadImported?: typeof loadImportedSources;
+  readInjectedSig?: typeof readInjectedSignature;
+}
+
+/**
+ * Re-reads local direct-read browser Bookmarks files, already-received extension snapshots,
+ * and already-imported static file caches on this device (one-way, read-only).
+ *
+ * Strictly separates global library refresh time (`lastRefreshedAt`) from per-source
+ * timestamps: desktop refresh NEVER overwrites or advances an extension source's
+ * `syncedAt`/`receivedAt` or a file source's `importedAt`.
+ */
+export async function refreshLibrary(
+  options?: RefreshLibraryOptions,
+): Promise<void> {
+  if (untracked(() => _refreshStatus()) === "refreshing") return;
+  _refreshStatus.set("refreshing");
 
   try {
     if (!_initializedUserData) {
-      const loaded = await loadUserData();
+      const loaded = await loadUserData(options?.dataDirOverride);
       _initializedUserData = true;
       if (Object.keys(loaded).length > 0) {
         _userData.update((prev) => ({ ...loaded, ...prev }));
       }
     }
     if (!_initializedProviders) {
-      const loadedProviders = await loadProviderInstances();
+      const loadedProviders = await loadProviderInstances(
+        options?.dataDirOverride,
+      );
       _initializedProviders = true;
       _aiProviderInstances.set(loadedProviders);
       if (loadedProviders.length > 0) {
@@ -973,43 +1005,66 @@ export async function syncAll(options?: {
       }
     }
 
-    const prevEnabled = new Map(
-      untracked(() => _sources()).map((s) => [s.id, s.enabled]),
+    const prevById = new Map(
+      untracked(() => _sources()).map((s) => [s.id, s]),
     );
+    const discover = options?.discover ?? discoverSources;
+    const loadInjected = options?.loadInjected ?? loadInjectedAccounts;
+    const loadImported = options?.loadImported ?? loadImportedSources;
     const [discovered, injected, imported] = await Promise.all([
-      discoverSources(),
-      loadInjectedAccounts(),
-      loadImportedSources(),
+      discover(),
+      loadInjected(options?.dataDirOverride),
+      loadImported(options?.dataDirOverride),
     ]);
 
-    const now = Date.now();
-    const localSources: Source[] = discovered.sources.map((s) => ({
-      ...s,
-      origin: "local",
-      enabled: prevEnabled.get(s.id) ?? true,
-      lastSyncedAt: now,
-    }));
-
+    const now = options?.now ?? Date.now();
+    const localSources: Source[] = [];
     const localRaw: RawBookmark[] = [];
-    for (const src of localSources) {
+    for (const s of discovered.sources) {
+      const prev = prevById.get(s.id);
+      let readOk = false;
       try {
-        const text = await fs.readFile(src.bookmarksPath, "utf8");
-        localRaw.push(...parseBookmarksJson(text, src.id));
+        const text = await fs.readFile(s.bookmarksPath, "utf8");
+        localRaw.push(...parseBookmarksJson(text, s.id));
+        readOk = true;
       } catch {
-        // Keep other sources syncing cleanly
+        // Keep other sources refreshing cleanly; do not fabricate a new read timestamp on failure.
       }
+      const lastReadAt = readOk ? now : (prev?.lastReadAt ?? prev?.lastSyncedAt);
+      localSources.push({
+        ...s,
+        origin: "local",
+        enabled: prev?.enabled ?? true,
+        lastReadAt,
+        lastSyncedAt: lastReadAt,
+      });
     }
 
-    const injectedSources: Source[] = injected.sources.map((s) => ({
-      ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
-    }));
-    const importedSources: Source[] = imported.sources.map((s) => ({
-      ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
-    }));
+    const injectedSources: Source[] = injected.sources.map((s) => {
+      // Preserve the exact receivedAt/syncedAt from the extension batch; never advance on desktop refresh.
+      const receivedAt = s.receivedAt ?? s.syncedAt ?? s.lastSyncedAt;
+      return {
+        ...s,
+        origin: "extension",
+        enabled: prevById.get(s.id)?.enabled ?? true,
+        syncedAt: s.syncedAt ?? receivedAt,
+        receivedAt,
+        lastSyncedAt: receivedAt,
+      };
+    });
+    const importedSources: Source[] = imported.sources.map((s) => {
+      // Preserve the exact importedAt from when the file was imported; background refresh never acts as a new import.
+      const importedAt = s.importedAt ?? s.lastSyncedAt;
+      return {
+        ...s,
+        origin: "imported",
+        enabled: prevById.get(s.id)?.enabled ?? true,
+        importedAt,
+        lastSyncedAt: importedAt,
+      };
+    });
 
-    // Order: live extension accounts first, then local discovered profiles, then imported files
+    // Order: extension-pushed accounts first, then local direct-read profiles, then imported files
     const mergedSources: Source[] = [
       ...injectedSources,
       ...localSources,
@@ -1031,23 +1086,43 @@ export async function syncAll(options?: {
       if (!sourceFilter()) setSourceFilter(null);
       _rawBookmarks.set(allRaw);
       _discoveryErrors.set(discovered.errors);
-      _lastSyncedAt.set(now);
-      _syncStatus.set("ready");
+      _lastRefreshedAt.set(now);
+      _refreshStatus.set("ready");
     });
 
-    if (!options?.silent && mergedSources.length > 0) {
-      const extPart =
-        injectedSources.length > 0
-          ? t("toast.accounts", { count: injectedSources.length })
-          : "";
-      showToast(
-        t("toast.synced", { sources: mergedSources.length, accounts: extPart, count: untracked(() => _items()).length }),
-      );
+    const reason = options?.reason ?? "manual";
+    if (!options?.silent) {
+      const count = untracked(() => _items()).length;
+      if (reason === "extension-received") {
+        if (mergedSources.length > 0) {
+          showToast(
+            t("toast.extensionReceived", {
+              sources: injectedSources.length || mergedSources.length,
+              count,
+            }),
+          );
+        }
+      } else if (reason === "manual") {
+        if (injectedSources.length > 0) {
+          showToast(t("toast.refreshedWithExtensionHint", { count }));
+        } else if (mergedSources.length > 0) {
+          showToast(
+            t("toast.refreshed", {
+              sources: mergedSources.length,
+              count,
+            }),
+          );
+        } else {
+          showToast(t("toast.refreshedEmpty"));
+        }
+      }
     }
   } catch {
-    _syncStatus.set("error");
+    _refreshStatus.set("error");
   }
 }
+
+export const syncAll = refreshLibrary;
 
 export async function ensureBridgeStarted(): Promise<void> {
   await startLocalBridge((status) => {
@@ -1061,37 +1136,75 @@ export function shutdownBridge(): void {
 }
 
 /**
- * Lightweight 2.5s poller: detects new Google account injections from the companion Chrome extension
+ * Lightweight 2.5s poller: detects new account snapshots sent by the companion browser extension
  * and automatically detects when macOS Full Disk Access permission starts working.
  */
-export async function pollInjectedChanges(): Promise<void> {
-  if (untracked(() => _syncStatus() === "syncing")) return;
+export async function pollInjectedChanges(
+  options?: Pick<
+    RefreshLibraryOptions,
+    | "dataDirOverride"
+    | "now"
+    | "discover"
+    | "loadInjected"
+    | "loadImported"
+    | "readInjectedSig"
+  >,
+): Promise<boolean> {
+  if (untracked(() => _refreshStatus() === "refreshing")) return false;
 
-  const sig = await readInjectedSignature();
+  const readSig = options?.readInjectedSig ?? readInjectedSignature;
+  const sig = await readSig(options?.dataDirOverride);
   if (sig !== _lastInjectedSignature) {
     _lastInjectedSignature = sig;
     if (sig.length > 0) {
-      await syncAll();
-      return;
+      await refreshLibrary({
+        reason: "extension-received",
+        dataDirOverride: options?.dataDirOverride,
+        now: options?.now,
+        discover: options?.discover,
+        loadInjected: options?.loadInjected,
+        loadImported: options?.loadImported,
+      });
+      return true;
     }
-    await syncAll({ silent: true });
-    return;
+    await refreshLibrary({
+      silent: true,
+      reason: "background",
+      dataDirOverride: options?.dataDirOverride,
+      now: options?.now,
+      discover: options?.discover,
+      loadInjected: options?.loadInjected,
+      loadImported: options?.loadImported,
+    });
+    return true;
   }
 
   // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
   if (_waitingForPermission) {
-    const discovered = await discoverSources();
+    const discovered = await (options?.discover ?? discoverSources)();
     if (discovered.sources.length > 0) {
       _waitingForPermission = false;
-      await syncAll();
+      await refreshLibrary({
+        silent: true,
+        reason: "background",
+        dataDirOverride: options?.dataDirOverride,
+        now: options?.now,
+        discover: options?.discover,
+        loadInjected: options?.loadInjected,
+        loadImported: options?.loadImported,
+      });
+      return true;
     }
   }
+  return false;
 }
 
-export async function pollSourceChanges(): Promise<void> {
-  if (untracked(() => _syncStatus() === "syncing")) return;
+export async function pollSourceChanges(
+  options?: Pick<RefreshLibraryOptions, "dataDirOverride" | "now" | "discover">,
+): Promise<boolean> {
+  if (untracked(() => _refreshStatus() === "refreshing")) return false;
   const current = untracked(() => _sources());
-  if (current.length === 0) return;
+  if (current.length === 0) return false;
 
   for (const src of current) {
     if (!src.enabled) continue;
@@ -1099,13 +1212,20 @@ export async function pollSourceChanges(): Promise<void> {
     try {
       const stats = await fs.stat(src.bookmarksPath);
       if (src.mtimeMs !== undefined && stats.mtimeMs !== src.mtimeMs) {
-        await syncAll({ silent: true });
-        return;
+        await refreshLibrary({
+          silent: true,
+          reason: "background",
+          dataDirOverride: options?.dataDirOverride,
+          now: options?.now,
+          discover: options?.discover,
+        });
+        return true;
       }
     } catch {
       // Ignore transient stat failures during background polling
     }
   }
+  return false;
 }
 
 /**
@@ -1196,7 +1316,13 @@ async function applyImportedEntries(
       }
 
       if (res.source && res.bookmarks.length > 0) {
-        const persisted = { ...res.source, origin: "imported" as const };
+        const importedAt = res.source.importedAt ?? Date.now();
+        const persisted: Source = {
+          ...res.source,
+          origin: "imported",
+          importedAt,
+          lastSyncedAt: importedAt,
+        };
         await saveImportedSource(persisted, res.bookmarks);
         addedSources.push(persisted);
         addedRaw.push(...res.bookmarks);
@@ -1238,8 +1364,7 @@ async function applyImportedEntries(
         ...prev.filter((b) => !addedIds.has(b.sourceId)),
         ...addedRaw,
       ]);
-      _lastSyncedAt.set(Date.now());
-      _syncStatus.set("ready");
+      _refreshStatus.set("ready");
       _activePage.set("library");
       _activeView.set("all");
       setSourceFilter(null);
@@ -1976,8 +2101,10 @@ export function importNetscapeHtml(
     browser: "chrome",
     profileDir: sourceId,
     name: sourceName,
+    origin: "imported",
     bookmarksPath: `imported://${sourceName}`,
     enabled: true,
+    importedAt: now,
     lastSyncedAt: now,
   };
 

@@ -3,27 +3,53 @@ import { Switch } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatRelativeTime } from "../components/format";
 import { getBrowserMeta } from "../core/browsers";
-import type { SourceOrigin } from "../core/types";
+import type { Source, SourceOrigin } from "../core/types";
 import {
   bridgePort,
   bridgeStatus,
   copyExtensionsUrl,
   discoveryErrors,
   extensionDir,
+  lastRefreshedAt,
   openSystemPrivacySettings,
   pickAndImportFiles,
   prepareExtensionInstall,
+  refreshLibrary,
+  refreshStatus,
   removeSavedSource,
   setActivePage,
   sources,
-  syncAll,
-  syncStatus,
   toggleSource,
   viewCounts,
 } from "../store";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { SourceDot } from "../ui/SourceDot";
+
+function sourceTimestampLabel(src: Source): string {
+  if (src.origin === "imported") {
+    const ts = src.importedAt ?? src.lastSyncedAt;
+    return ts
+      ? t("sources.imported", { time: formatRelativeTime(ts) })
+      : t("sources.neverImported");
+  }
+  if (src.origin === "extension") {
+    const ts = src.receivedAt ?? src.syncedAt ?? src.lastSyncedAt;
+    return ts
+      ? t("sources.synced", { time: formatRelativeTime(ts) })
+      : t("sources.neverReceived");
+  }
+  const ts = src.lastReadAt ?? src.lastSyncedAt;
+  return ts
+    ? t("sources.readAt", { time: formatRelativeTime(ts) })
+    : t("sources.neverRead");
+}
+
+function sourceOriginHint(origin?: SourceOrigin): string {
+  if (origin === "extension") return t("sources.extensionManualHint");
+  if (origin === "imported") return t("sources.fileStaticHint");
+  return t("sources.localReadOnlyHint");
+}
 
 function originBadgeLabel(origin?: SourceOrigin): string {
   if (origin === "extension") return t("sources.live");
@@ -43,9 +69,9 @@ export function SourcesPage() {
   return (
     <View testID="sources-page" class="flex-1 bg-mist">
       {/* Header */}
-      <View class="flex-row flex-wrap items-center justify-between border-b border-border bg-card px-5 py-4">
-        <View class="gap-1">
-          <View class="flex-row items-center gap-2.5">
+      <View class="flex-row flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-5 py-4">
+        <View class="min-w-0 flex-1 gap-1">
+          <View class="flex-row flex-wrap items-center gap-2.5">
             <Text class="text-lg font-semibold text-foreground">
               {t("sources.heading", { section: t("nav.manageSources") })}
             </Text>
@@ -64,16 +90,17 @@ export function SourcesPage() {
         </View>
         <View class="flex-row items-center gap-2">
           <Button
+            testID="sources-refresh-btn"
             size="sm"
             variant="primary"
             label={
-              syncStatus() === "syncing"
+              refreshStatus() === "refreshing"
                 ? t("actions.syncing")
                 : `${t("actions.syncNow")} →`
             }
-            disabled={syncStatus() === "syncing"}
+            disabled={refreshStatus() === "refreshing"}
             onPress={() => {
-              void syncAll();
+              void refreshLibrary({ reason: "manual" });
             }}
           />
           <Button
@@ -208,14 +235,27 @@ export function SourcesPage() {
 
         {/* Connected sources list */}
         <View class="gap-2.5">
-          <View class="flex-row items-center justify-between">
+          <View class="flex-row flex-wrap items-center justify-between gap-2">
             <View class="gap-1">
               <Text class="text-xs font-semibold text-primary">
                 {t("sources.connected", { count: sources().length })}
               </Text>
               <View class="h-px w-5 bg-primary/45" />
             </View>
+            <Text
+              testID="library-refreshed-at"
+              class="text-xs text-muted-foreground"
+            >
+              {lastRefreshedAt()
+                ? t("sources.libraryRefreshed", {
+                    time: formatRelativeTime(lastRefreshedAt()!),
+                  })
+                : t("sources.libraryNeverRefreshed")}
+            </Text>
           </View>
+          <Text class="text-xs text-muted-foreground">
+            {t("sources.refreshHint")}
+          </Text>
 
           <If
             when={sources().length > 0}
@@ -299,14 +339,23 @@ export function SourcesPage() {
                           </View>
                         </View>
 
-                        <View class="flex-row items-center justify-between gap-2 border-t border-border pt-2">
-                          <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">
-                            {src().bookmarksPath}
-                          </Text>
-                          <Text class="shrink-0 text-xs text-muted-foreground">
-                            {src().lastSyncedAt
-                              ? t("sources.synced", { time: formatRelativeTime(src().lastSyncedAt!) })
-                              : t("status.neverSynced")}
+                        <View class="gap-1 border-t border-border pt-2">
+                          <View class="flex-row items-center justify-between gap-2">
+                            <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">
+                              {src().bookmarksPath}
+                            </Text>
+                            <Text
+                              testID={`source-timestamp-${src().id}`}
+                              class="shrink-0 text-xs text-muted-foreground"
+                            >
+                              {sourceTimestampLabel(src())}
+                            </Text>
+                          </View>
+                          <Text
+                            testID={`source-hint-${src().id}`}
+                            class="text-xs text-muted-foreground"
+                          >
+                            {sourceOriginHint(src().origin)}
                           </Text>
                         </View>
                       </View>

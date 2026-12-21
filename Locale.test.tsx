@@ -46,7 +46,7 @@ test("Issue #12: switching languages updates existing controls and newly opened 
   await general();
   await app.press("id:locale-zh");
   check("设置", "常规与备份", "界面语言", "返回书签", "快捷键与语言", "导出 JSON 备份",
-    "全部标签", "接入账号", "快速搜索", "接入/导入", "上次同步");
+    "全部标签", "接入账号", "快速搜索", "接入/导入", "刷新书签库", "书签库刷新于");
   expect(app.texts().join(" ")).not.toContain("General & Backup");
   await app.press("id:nav-organize-page");
   check("仅未分类", "按技术栈精细打标");

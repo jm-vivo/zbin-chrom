@@ -13,13 +13,13 @@ import {
   pollInjectedChanges,
   pollSourceChanges,
   quickOpen,
+  refreshLibrary,
   requestSearchFocus,
   selectedItem,
   setMainOpen,
   setQuickOpen,
   showMainWindow,
   shutdownBridge,
-  syncAll,
   syncIntervalSec,
   toggleQuickOpen,
   toggleStar,
@@ -29,7 +29,7 @@ function AppRoot() {
   effect(() => {
     untracked(() => {
       void ensureBridgeStarted();
-      void syncAll();
+      void refreshLibrary({ reason: "startup" });
     });
 
     // macOS Dock / Finder reopen & Windows/Linux second-instance relaunch:
@@ -118,7 +118,7 @@ function AppRoot() {
         {
           label: t("actions.syncNow"),
           onSelect: () => {
-            void syncAll();
+            void refreshLibrary({ reason: "manual" });
           },
         },
         { type: "separator" },

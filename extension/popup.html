@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
-<title>书签中枢 · 一键同步</title>
+<title>书签中枢 · 同步当前账号书签</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -128,23 +128,24 @@
         <label for="profileInput">账号显示名称（例如：工作账号 / 个人账号）</label>
         <input id="profileInput" type="text" placeholder="自动使用邮箱前缀" />
       </div>
-      <button id="syncBtn" class="cta" disabled>✦ 一键注入当前账号书签 →</button>
+      <button id="syncBtn" class="cta" disabled>✦ 同步当前账号书签 →</button>
       <label class="toggle-row">
-        <span>书签变动自动联网同步（推荐）</span>
+        <span>书签变动后自动发送到本机（可选）</span>
         <input id="autoSyncCheck" type="checkbox" checked />
       </label>
+      <div class="hint">单向只读 · 仅发送至本机 127.0.0.1:49271，不改动浏览器书签。</div>
       <div id="statusMsg" class="status-msg"></div>
     </div>
 
     <div class="card">
       <div>
-        <div class="eyebrow serif">SYNCED ACCOUNTS · 已汇总账号</div>
+        <div class="eyebrow serif">RECEIVED ACCOUNTS · 桌面端已接收账号</div>
         <div class="rule"></div>
       </div>
       <div id="syncedList" class="synced-list">
-        <div class="hint">尚未同步账号，点击上方按钮即可一键注入。</div>
+        <div class="hint">桌面端尚未接收账号快照，点击上方按钮即可发送。</div>
       </div>
-      <div class="hint">提示：切换到其他 Chrome / Edge 账号窗口，再点一次即可汇总全部 Google 账号书签。</div>
+      <div class="hint">提示：切换账号或关闭自动同步后新增书签，请点击「同步当前账号书签」发送更新。桌面端「刷新书签库」不会主动拉取浏览器新书签。</div>
     </div>
   </div>
   <script src="popup.js"></script>

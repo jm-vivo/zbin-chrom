@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "书签中枢 · 多账号一键同步",
+  "name": "书签中枢 · 账号书签发送",
   "version": "0.2.0",
-  "description": "一键将当前 Chrome / Edge / Brave / Arc 登录账号的联网书签同步注入到「书签中枢」桌面应用。",
+  "description": "单向、只读将当前 Chrome / Edge / Brave / Arc 登录账号的书签发送到本机「书签中枢」桌面应用。",
   "permissions": [
     "bookmarks",
     "identity",
@@ -18,7 +18,7 @@
   },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "书签中枢 · 一键注入当前账号书签"
+    "default_title": "书签中枢 · 同步当前账号书签"
   },
   "icons": {
     "128": "icon128.png"
