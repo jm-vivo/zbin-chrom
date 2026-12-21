@@ -63,6 +63,7 @@ export interface ChromeExtBookmarkNode {
 
 export interface AccountInjectPayload {
   schemaVersion: 1 | 2;
+  extensionVersion?: string;
   browser: BrowserKind;
   profileId?: string;
   profileName: string;
@@ -85,6 +86,20 @@ export interface DisconnectedSourceRecord {
   accountId?: string;
   profileName?: string;
   disconnectedAt: number;
+}
+
+export interface BridgeConfig {
+  locale: "zh-CN" | "en";
+  desktopVersion: string;
+  diskExtensionVersion: string;
+  minExtensionVersion: string;
+  schemaVersion: number;
+}
+
+export interface ExtensionRuntimeReport {
+  version: string;
+  browser?: string;
+  reportedAt: number;
 }
 
 interface DisconnectedSourcesFile {
@@ -452,11 +467,16 @@ export function parseInjectedPayload(
     : [];
   const migratedFrom = sanitizeStringList(obj.migratedFrom);
   const autoSync = typeof obj.autoSync === "boolean" ? obj.autoSync : undefined;
+  const extensionVersion =
+    typeof obj.extensionVersion === "string" && obj.extensionVersion.trim()
+      ? obj.extensionVersion.trim()
+      : undefined;
   const schemaVersion: 1 | 2 =
     obj.schemaVersion === 2 || profileId ? 2 : 1;
 
   return {
     schemaVersion,
+    extensionVersion,
     browser,
     profileId,
     profileName,
@@ -518,6 +538,9 @@ export function buildInjectedSource(
     lastSyncedAt: receivedAt,
     mtimeMs: receivedAt,
     lastRawCount: bookmarks.length,
+    ...(payload.extensionVersion
+      ? { extensionVersion: payload.extensionVersion }
+      : {}),
     ...(typeof payload.autoSync === "boolean"
       ? { autoSync: payload.autoSync }
       : {}),
@@ -700,6 +723,54 @@ function resolveBridgeSummaryPath(dataDirOverride?: string | null): string | nul
   const base = dataDirOverride ?? process.dataDir;
   if (!base || !base.trim()) return null;
   return join(base, "source-counts.json");
+}
+
+function resolveBridgeConfigPath(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "bridge-config.json");
+}
+
+function resolveExtensionRuntimePath(dataDirOverride?: string | null): string | null {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base || !base.trim()) return null;
+  return join(base, "extension-runtime.json");
+}
+
+export async function writeBridgeConfig(
+  config: BridgeConfig,
+  dataDirOverride?: string | null,
+): Promise<boolean> {
+  const filePath = resolveBridgeConfigPath(dataDirOverride);
+  if (!filePath) return false;
+  try {
+    await fs.mkdir(dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(config));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function loadExtensionRuntimeReport(
+  dataDirOverride?: string | null,
+): Promise<ExtensionRuntimeReport | null> {
+  const filePath = resolveExtensionRuntimePath(dataDirOverride);
+  if (!filePath) return null;
+  try {
+    if (!(await fs.exists(filePath))) return null;
+    const raw = JSON.parse(await fs.readFile(filePath, "utf8")) as Partial<ExtensionRuntimeReport>;
+    if (typeof raw?.version === "string" && raw.version.trim()) {
+      return {
+        version: raw.version.trim(),
+        browser: typeof raw.browser === "string" ? raw.browser : undefined,
+        reportedAt: typeof raw.reportedAt === "number" ? raw.reportedAt : 0,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export interface BridgeCountSummaryPayload {
@@ -2303,6 +2374,8 @@ CONNECTION_FILE = next(
     (a for a in _EXTRA_ARGS if "disconnected" not in os.path.basename(a).lower() and a.strip()),
     os.path.join(os.path.dirname(INJECTED_DIR), "extension-connection.json"),
 )
+BRIDGE_CONFIG_FILE = os.path.join(os.path.dirname(INJECTED_DIR), "bridge-config.json")
+EXT_RUNTIME_FILE = os.path.join(os.path.dirname(INJECTED_DIR), "extension-runtime.json")
 MAX_BYTES = 32 * 1024 * 1024
 BROWSERS = ("chrome", "edge", "brave", "arc", "vivaldi", "chromium")
 X_WRITE_LOCK = threading.Lock()
@@ -2315,6 +2388,42 @@ STORAGE_LOCK = threading.Lock()
 os.makedirs(INJECTED_DIR, exist_ok=True)
 if CONNECTION_FILE:
     os.makedirs(os.path.dirname(CONNECTION_FILE), exist_ok=True)
+
+def load_bridge_config():
+    try:
+        if os.path.exists(BRIDGE_CONFIG_FILE):
+            with open(BRIDGE_CONFIG_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+def record_ext_runtime(version, browser=None):
+    ver = str(version or "").strip()
+    if not ver:
+        return
+    try:
+        parent = os.path.dirname(EXT_RUNTIME_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        payload = {"version": ver, "reportedAt": int(time.time() * 1000)}
+        if browser:
+            payload["browser"] = str(browser).lower()
+        fd, tmp = tempfile.mkstemp(dir=parent or ".", prefix=".tmp_ext_", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f)
+            os.replace(tmp, EXT_RUNTIME_FILE)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
 def record_connection(browser=None, injected_count=None, source_id=None):
     if not CONNECTION_FILE:
@@ -2814,6 +2923,7 @@ def list_accounts_and_migrations(include_x=False):
                     "migratedFrom": d.get("migratedFrom") if isinstance(d.get("migratedFrom"), list) else [],
                     "syncedAt": int(d.get("syncedAt") or 0),
                     "receivedAt": int(d.get("receivedAt") or d.get("syncedAt") or 0),
+                    "extensionVersion": str(d.get("extensionVersion") or "").strip(),
                     "bookmarkCount": count_urls(d.get("bookmarks", [])),
                 })
                 snapshots[storage_key] = dict(items[-1], bookmarks=d["bookmarks"])
@@ -2882,6 +2992,8 @@ def ingest_payload(data):
         }
         if profile_id:
             obj["profileId"] = profile_id
+        if isinstance(data.get("extensionVersion"), str) and data.get("extensionVersion").strip():
+            obj["extensionVersion"] = data["extensionVersion"].strip()
         if isinstance(data.get("autoSync"), bool):
             obj["autoSync"] = data["autoSync"]
         if migrated_list:
@@ -3098,6 +3210,10 @@ class Handler(BaseHTTPRequestHandler):
             if client == "extension":
                 browser = (qs.get("browser") or [""])[0] or None
                 record_connection(browser=browser)
+            ext_ver = (qs.get("extVersion") or [""])[0].strip()
+            if ext_ver:
+                record_ext_runtime(ext_ver, (qs.get("browser") or [""])[0] or None)
+            bridge_cfg = load_bridge_config()
             with STORAGE_LOCK:
                 accs, pending, x_accounts = list_accounts_and_migrations(include_x=True)
             disc = load_disconnected()
@@ -3106,6 +3222,10 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": True,
                 "app": "zbin-chrom",
                 "port": PORT,
+                "locale": bridge_cfg.get("locale") or "zh-CN",
+                "desktopVersion": bridge_cfg.get("desktopVersion") or "0.1.0",
+                "diskExtensionVersion": bridge_cfg.get("diskExtensionVersion") or "",
+                "minExtensionVersion": bridge_cfg.get("minExtensionVersion") or "0.2.0",
                 "accountsCount": len(accs),
                 "accounts": accs,
                 "disconnectedSources": disc,
@@ -3236,6 +3356,8 @@ class Handler(BaseHTTPRequestHandler):
 
         cnt = count_urls(payload["bookmarks"])
         record_connection(browser=browser, injected_count=cnt, source_id=ident["sourceId"])
+        if payload.get("extensionVersion"):
+            record_ext_runtime(payload["extensionVersion"], browser)
         self._send_json(200, {
             "ok": True,
             "sourceId": ident["sourceId"],

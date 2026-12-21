@@ -13,6 +13,10 @@ import styles from "../../extension/popup.css?url";
 import popup from "../../extension/popup.html?url";
 import script from "../../extension/popup.js?url";
 import instructions from "../../extension/install.txt?url";
+import localeZh from "../../extension/_locales/zh_CN/messages.json?url";
+import localeEn from "../../extension/_locales/en/messages.json?url";
+
+export const EXTENSION_BUNDLE_VERSION = "0.4.0";
 
 // NSH ships these files as local assets, including in the standalone .app.
 // Write the manifest last so an interrupted upgrade can be retried.
@@ -27,6 +31,8 @@ const assets = {
   "popup.css": styles,
   "popup.html": popup,
   "popup.js": script,
+  "_locales/zh_CN/messages.json": localeZh,
+  "_locales/en/messages.json": localeEn,
   "使用说明.txt": instructions,
   "manifest.json": manifest,
 };
@@ -56,9 +62,31 @@ export async function materializeExtensionBundle(
   }
   await fs.mkdir(targetDir, { recursive: true });
   for (const [name, content] of files) {
-    await fs.writeFile(join(targetDir, name), content);
+    const dest = join(targetDir, name);
+    const parent = join(dest, "..");
+    await fs.mkdir(parent, { recursive: true });
+    await fs.writeFile(dest, content);
   }
   return targetDir;
+}
+
+export async function readDiskExtensionVersion(
+  dataDirOverride?: string | null,
+): Promise<string | null> {
+  const base = dataDirOverride ?? process.dataDir;
+  if (!base?.trim()) return null;
+  try {
+    const manifestPath = join(base, "chrome-extension", "manifest.json");
+    if (!(await fs.exists(manifestPath))) return null;
+    const parsed = JSON.parse(await fs.readFile(manifestPath, "utf8")) as {
+      version?: unknown;
+    };
+    return typeof parsed.version === "string" && parsed.version.trim()
+      ? parsed.version.trim()
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 interface ExtensionManifest {

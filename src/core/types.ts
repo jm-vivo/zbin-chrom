@@ -78,6 +78,8 @@ export interface Source {
   importFilePath?: string;
   /** Last received raw bookmark count for this source (preserved when disabled). */
   lastRawCount?: number;
+  /** Version of the companion extension that produced this snapshot (if reported). */
+  extensionVersion?: string;
 }
 
 export interface SourceCountBreakdown {

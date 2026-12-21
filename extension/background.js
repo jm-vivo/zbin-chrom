@@ -2,6 +2,14 @@ const BRIDGE_BASE = "http://127.0.0.1:49271";
 const BRIDGE_APP_ID = "zbin-chrom";
 const ALARM_NAME = "zbin-chrom-periodic-sync";
 
+function getExtensionVersion() {
+  try {
+    return (chrome.runtime.getManifest && chrome.runtime.getManifest().version) || "";
+  } catch {
+    return "";
+  }
+}
+
 importScripts("x-bookmarks.js");
 
 function detectBrowserKind() {
@@ -212,6 +220,7 @@ async function syncCurrentAccount(overrideLabel, trigger, options) {
 
   const payload = {
     schemaVersion: 2,
+    extensionVersion: getExtensionVersion(),
     browser,
     profileId,
     profileName: label,
@@ -349,7 +358,9 @@ chrome.bookmarks.onMoved.addListener(scheduleAutoSync);
 
 function pingBridgeConnected() {
   const browser = detectBrowserKind();
-  return fetch(`${BRIDGE_BASE}/health?client=extension&browser=${encodeURIComponent(browser)}`)
+  const extVer = getExtensionVersion();
+  const verQuery = extVer ? `&extVersion=${encodeURIComponent(extVer)}` : "";
+  return fetch(`${BRIDGE_BASE}/health?client=extension&browser=${encodeURIComponent(browser)}${verQuery}`)
     .then(async (resp) => {
       if (!resp.ok) return null;
       const data = await resp.json();

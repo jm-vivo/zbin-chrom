@@ -38,11 +38,16 @@ import {
   disconnectedSources,
   discoveryErrors,
   ensureBridgeStarted,
+  extensionCompatibility,
   extensionDir,
+  extensionDiskVersion,
+  extensionLoadedVersion,
   firstSyncNotice,
+  hasConnectedExtension,
   installBrowser,
   installChecks,
   installProgress,
+  isExtensionSourceOutdated,
   isRetryingSource,
   lastRefreshedAt,
   onboardingSession,
@@ -963,6 +968,40 @@ export function SourcesPage() {
               </View>
             </If>
 
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Text class="font-mono text-xs text-muted-foreground">
+                {t("sources.extVersionFile", { version: extensionDiskVersion() })}
+              </Text>
+              <If when={hasConnectedExtension()}>
+                <Text class="text-xs text-muted-foreground">·</Text>
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {extensionLoadedVersion()
+                    ? t("sources.extVersionLoaded", {
+                        version: extensionLoadedVersion()!,
+                      })
+                    : t("sources.extVersionUnknown")}
+                </Text>
+              </If>
+              <Text class="text-xs text-muted-foreground">·</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("sources.extLangPolicy")}
+              </Text>
+            </View>
+
+            <If when={hasConnectedExtension() && extensionCompatibility().needsReload}>
+              <View
+                testID="extension-reload-guide"
+                class="gap-1 rounded-(--radius) border border-warning/40 bg-warning/10 px-3 py-2.5"
+              >
+                <Text class="text-xs font-semibold text-warning">
+                  {t("sources.extReloadTitle")}
+                </Text>
+                <Text class="text-xs leading-5 text-foreground">
+                  {t("sources.extReloadHint")}
+                </Text>
+              </View>
+            </If>
+
             <Text class="text-xs text-muted-foreground">
               {t("sources.drop")}
             </Text>
@@ -1274,6 +1313,12 @@ export function SourcesPage() {
                                   label={originBadgeLabel(src().origin)}
                                   variant={originBadgeVariant(src().origin)}
                                 />
+                                <If when={isExtensionSourceOutdated(src())}>
+                                  <Badge
+                                    label={t("sources.extOutdated")}
+                                    variant="warning"
+                                  />
+                                </If>
                                 <If when={failed()}>
                                   <Badge
                                     label={t("sources.statusFailed")}

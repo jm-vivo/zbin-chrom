@@ -140,4 +140,26 @@ describe("extension-bundle", () => {
     expect(popup).toContain("manualReconnect");
     expect(popup).toContain("重新连接并同步书签");
   });
+
+  test("bundles MV3 _locales with key parity and reports extensionVersion", async () => {
+    const files = Object.fromEntries(await loadExtensionBundle());
+    const text = (name: string) => new TextDecoder().decode(files[name]);
+    const manifest = JSON.parse(text("manifest.json"));
+    expect(manifest.default_locale).toBe("zh_CN");
+
+    const zhMsg = JSON.parse(text("_locales/zh_CN/messages.json")) as Record<
+      string,
+      { message: string }
+    >;
+    const enMsg = JSON.parse(text("_locales/en/messages.json")) as Record<
+      string,
+      { message: string }
+    >;
+    expect(Object.keys(zhMsg).sort()).toEqual(Object.keys(enMsg).sort());
+
+    const bg = text("background.js");
+    expect(bg).toContain("getExtensionVersion()");
+    expect(bg).toContain("extVersion");
+    expect(bg).toContain("extensionVersion");
+  });
 });

@@ -1,143 +1,136 @@
-# 书签中枢（zbin-chrom）视觉风格重构方案：蓝晒藏书馆（Cyanotype Archive）
+# 书签中枢（Bookmark Hub / zbin-chrom）设计系统规范
 
-> **参考灵感**：[Inspora · Footer Section](https://www.inspora.design/posts/footer-section) / [@PranavOriginals · Sequel Footer](https://x.com/PranavOriginals/status/2105346116388868364)
-> **目标**：跳出同质化的通用 SaaS 灰白圆角卡片风格，以「**蓝晒普鲁士蓝 × 暖羊皮纸 × 古典衬线编目 × 锋利发丝线控件**」重构「书签中枢」，将多浏览器书签工具升级为兼具**阅读器静谧感**与**极客效率感**的现代数字藏书目录。
+> **唯一视觉事实源（Single Source of Truth）**：所有色值以 [theme.json](../theme.json) 为准，所有品牌图标以 [assets/icon.svg](../assets/icon.svg) 为源母版，桌面与插件共用的发布验收流程见 [RELEASE_CHECKLIST.md](./RELEASE_CHECKLIST.md)。
+>
+> **状态**：现行规范（浅蓝白 × 深蓝灰双主题；早期「蓝晒藏书馆 `#083884` / `#F8F2E4`」方案已废弃，禁止在新界面、弹窗、说明文案或图标中继续引用）。
 
 ---
 
-## 1. 参考设计视觉基因拆解
+## 1. 品牌标识与命名规范
 
-通过对参考作品（`sequel` 页脚）的高清像素采样与版式分析，提炼出 5 个核心视觉特征：
+### 1.1 中英文品牌名称
 
-| 维度 | 参考原图特征 | 实测 / 量化参数 | 转化为「书签中枢」的设计语言 |
+| 场景 | 简体中文（`zh-CN`） | English（`en`） | 配置 / 资产位置 |
 |---|---|---|---|
-| **双色调色板** | 上半部深邃普鲁士蓝晒夜空 + 下半部暖象牙羊皮纸 | 蓝墨主色 `#083884` / `#0C3884`；羊皮纸 `#F4E8D0` / `#F0E4CC` / `#ECE0C8` | 极度克制的双主色系统：**蓝晒深蓝**承载导航与聚焦，**暖羊皮纸**承载长列表高密度阅读，杜绝杂乱渐变与炫彩高饱和色 |
-| **字体与排版** | 高对比古典衬线体 + 宽字距全大写栏目头（`SHOP` / `ABOUT US`）+ 栏目下方 20px 短横线 + 斜体叙事副文案 | Tracking `+0.14em`；Short Rule `20px × 1px`；Italic 描述/占位符 | 品牌名、分区标题、空状态提示采用**编辑感衬线体**；中文书签标题与 URL 保持高清晰无衬线/等宽体，保证 13px 密度下无视疲劳 |
-| **几何与控件** | 邮箱输入框为**锋利直角 / 微圆角** + `1px` 细边框 + 右侧反相实色色块按钮（浅米底蓝箭头） | `border-radius: 2px~3px`；`border: 1px solid`；零模糊大阴影 | 用**建筑感锋利切角**与**1px 发丝线（Hairline）**取代臃肿的 `rounded-xl + shadow-md`；主 CTA 采用高对比反相色块（羊皮纸上用普鲁士蓝块，深蓝上用暖米色块） |
-| **肌理与氛围** | 蓝底带有细腻的 Risograph / 蓝晒颗粒纸纹；元数据以细竖线 `\|` 分隔 | Grain opacity `3%–6%`；Metadata divider `\|` | 在深蓝侧边栏、快搜面板和顶部标题区叠加极轻纸纹颗粒；用 `\|` 分隔书签路径、时间与来源元数据，自带「图书馆索引卡片」气质 |
-| **标识与插画** | 左侧不对称**四角罗盘星（✦）**标志 + 底部双色铜版画/木刻线条风景地平线 | 单色线描（仅使用 `#083884` 与 `#F4E8D0`） | 用**四角罗盘星 `✦`**作为「书签中枢」品牌与星标符号（象征定位与检索）；在侧边栏底部、首次引导与空状态克制点缀极简蓝白版画地平线，不侵占列表有效面积 |
+| 桌面应用名 | `书签中枢` | `Bookmark Hub` | [nsh.json](../nsh.json) `localizedNames`、`locales/zh-CN.yml`、`locales/en.yml` |
+| 桌面副标题 | `跨浏览器统一书签管理` | `Unified Chromium Bookmark Manager` | `locales/zh-CN.yml`、`locales/en.yml` |
+| 扩展名称 | `书签中枢 · 多账号一键同步` | `Bookmark Hub · Multi-Account Sync` | `extension/_locales/*/messages.json`、`extension/manifest.json` |
+| 工具栏悬停提示 | `书签中枢 · 一键注入当前账号书签` | `Bookmark Hub · Sync Current Account` | `extension/_locales/*/messages.json`（`action.default_title`） |
+| 弹窗标题 | `书签中枢` | `Bookmark Hub` | `extension/popup.html` + `extension/popup.js` |
 
----
+### 1.2 统一图标资产链路（Single Asset Pipeline）
 
-## 2. 核心设计理念：从「浏览器管理器」到「数字藏书索引（Archival Catalogue）」
+所有端必须使用同一款「蓝底渐变 + 折叠磨砂副书签 + 纯白主书签 + 中央钴蓝圆徽与白色四角星」图标，禁止维护两套独立图形：
 
-书签的本质是个人知识与网页资产的**私人图书馆目录**。原 v0.1 原型与骨架采用标准 macOS 灰白 + Chrome 亮蓝（`#1a73e8`），清爽但辨识度平庸。
-
-新风格 **Cyanotype Archive（蓝晒藏书馆）** 确立三条核心原则：
-
-1. **昼纸夜蓝 · 双极材质对比**：
-   - **浅色模式（Parchment & Ink，默认）**：采用**深蓝晒侧边栏（`#083884`）+ 暖羊皮纸主内容区（`#F7F0DF`）**的经典版式分割——直接复刻参考图「上半蓝天 / 下半暖纸」的视觉张力，同时让主列表阅读区保持明亮舒适。
-   - **深色模式（Midnight Cyanotype）**：全界面沉入**午夜普鲁士蓝（`#072559` / `#083884`）**，文字转为暖羊皮纸象牙白（`#F4E8D0`），边框为半透明羊皮纸发丝线，主按钮反相为暖米色块配深蓝文字——完整还原参考图上半部分的沉静夜空美学。
-2. **编辑级层次 · 克制留白**：
-   - 取消多余的外框嵌套与厚重卡片阴影，改用 **1px 发丝分割线**与清晰的留白节奏划分栏位。
-   - 侧边栏分组头（`智能视图 · VIEWS` / `来源 · SOURCES` / `标签 · TAGS`）下方统一配一条 `18px × 1px` 短横线，复现参考图标志性的书刊目录感。
-3. **效率零妥协 · 美学服务检索**：
-   - 任何书签行仍保持 1 秒扫读（主标题清晰对比度 ≥ 10:1、命中关键词以高对比反相底色或深蓝下划线高亮、键盘焦点框锋利明确）。
-   - 版画插画与纸纹肌理仅存在于**低干扰区域**（侧边栏页脚、引导页、空状态、快搜底栏），绝不叠加在书签文字后方影响可读性。
-
----
-
-## 3. 语义色彩系统（`theme.json` Token 映射）
-
-> 所有界面颜色必须通过语义 Token 引用，禁止在组件中硬编码色值。
-
-### 3.1 基础语义色板
-
-| Token | Light（羊皮纸蓝晒） | Dark（午夜蓝晒） | 用途 |
+| 层级 | 文件路径 | 规格 | 消费者 |
 |---|---|---|---|
-| `background` | `#F8F2E4` | `#06204D` | 主列表画布（暖羊皮纸 / 午夜蓝） |
-| `foreground` | `#0A2B63` | `#F4E8D0` | 主正文与标题（普鲁士墨蓝 / 象牙米白） |
-| `card` | `#FBF7EC` | `#082D6B` | 工具栏、详情面板、信息卡片 |
-| `card-foreground` | `#0A2B63` | `#F4E8D0` | 卡片内文字 |
-| `popover` | `#083884` | `#0B3A8A` | 快速搜索面板与弹出菜单（标志性蓝晒底） |
-| `popover-foreground` | `#F4E8D0` | `#F6ECD8` | 弹层内主文字 |
-| `primary` | `#083884` | `#F4E8D0` | 主操作块（浅色蓝块白字；深色反相米块蓝字） |
-| `primary-foreground` | `#F6ECD8` | `#082D6B` | 主按钮前景字 |
-| `secondary` | `#EFE5CE` | `#0E3B87` | 次级按钮、筛选 Chip |
-| `secondary-foreground` | `#0A2B63` | `#F4E8D0` | 次级按钮文字 |
-| `muted` | `#ECE1C8` | `#0B3478` | 弱底色、键盘按键 `Kbd` |
-| `muted-foreground` | `#4A6594` | `#9FB5DA` | URL、相对时间、辅助说明 |
-| `accent` | `#E3D7BC` | `#12469E` | 列表选中行、Hover 高亮 |
-| `accent-foreground` | `#083884` | `#FAF3E3` | 选中态强调文字 |
-| `border` | `#D4C7AA` | `#2352A1` | 1px 建筑感发丝边框 |
-| `input` | `#B8CBE4` | `#4E77BD` | 输入框边框 |
-| `ring` | `#083884` | `#F4E8D0` | 键盘焦点环 |
-| `sidebar` | `#083884` | `#051B42` | 左侧导航栏（浅色即采用经典普鲁士蓝） |
-| `sidebar-foreground` | `#F4E8D0` | `#EFE2C6` | 侧边栏文字 |
-| `sidebar-primary` | `#F4E8D0` | `#F4E8D0` | 侧边栏主强调 |
-| `sidebar-primary-foreground` | `#083884` | `#051B42` | 侧边栏反相文字 |
-| `sidebar-accent` | `#12469E` | `#0D3475` | 侧边栏选中项底色 |
-| `sidebar-accent-foreground` | `#FAF4E6` | `#FAF4E6` | 侧边栏选中项文字 |
-| `sidebar-border` | `#1C4EA3` | `#173E82` | 侧边栏分隔线 |
+| 矢量母版 | [assets/icon.svg](../assets/icon.svg) | `512 × 512` SVG（`#5696FF` → `#2F66F6` → `#1A42C6`） | 主窗口侧边栏（`src/components/Sidebar.tsx`） |
+| 桌面应用图标 | [assets/icon.png](../assets/icon.png) | `1024 × 1024` RGBA PNG | macOS Dock / Finder / 应用包（`nsh.json` `icon`） |
+| 浏览器扩展图标 | [extension/icon128.png](../extension/icon128.png) | `128 × 128` RGBA PNG | 工具栏固定图标、扩展管理页（`chrome://extensions`）、弹窗左上角（`<img>` 24×24，>5x 采样适配 Retina 2x） |
+| 独立打包内嵌图标 | `EXTENSION_ICON_PNG_BASE64` in [src/core/extension-bundle.ts](../src/core/extension-bundle.ts) | 与 `extension/icon128.png` 逐字节一致（SHA-256 自动化测试校验） | 桌面运行后写入 `${dataDir}/chrome-extension/icon128.png` |
 
-### 3.2 浏览器识别色（古典版画颜料系）
+---
 
-为避免高饱和霓虹色与「普鲁士蓝 + 羊皮纸」冲突，6 大浏览器色点统一调校为**低饱和古典矿物质/版画颜料色**，在深蓝侧边栏与暖纸列表上均保持高辨识度：
+## 2. 语义色彩系统（映射 [theme.json](../theme.json)）
 
-| Token | Light（暖纸上） | Dark（深蓝上） | 颜料意象 |
+> 桌面端组件必须通过 `theme.json` 语义 Token 引用；浏览器扩展弹窗（`extension/popup.html`）与徽章（`extension/background.js`）使用下方对应的 CSS 变量与精确色值。
+
+### 2.1 基础语义色板
+
+| Token | Light（浅蓝白，默认） | Dark（深蓝灰） | 用途 |
 |---|---|---|---|
-| `chrome` | `#1453B8` | `#6EA4FF` | 钴蓝 Cobalt |
-| `edge` | `#0F766E` | `#5EEAD4` | 铜绿 Verdigris |
-| `brave` | `#C2410C` | `#FB923C` | 朱砂赭 Vermilion Ochre |
-| `arc` | `#5B3FD3` | `#B59CFF` | 紫藤蓝 Wisteria |
-| `vivaldi` | `#B91C1C` | `#F87171` | 胭脂红 Carmine |
-| `chromium` | `#475569` | `#94A3B8` | 石板灰 Slate |
-| `star` | `#B7791F` | `#F2C96B` | 古铜金 Antique Gold |
-| `warning` | `#B45309` | `#F5B759` | 琥珀 Amber |
-| `destructive` | `#A61B1B` | `#F87171` | 印泥红 Seal Red |
-| `success` | `#166534` | `#6EE7B7` | 松石绿 Pine |
+| `background` | `#EAF1FC` | `#111827` | 应用主画布与扩展弹窗背景 |
+| `mist` | `#F4F7FC` | `#172033` | 渐变过渡底色、次级容器底 |
+| `sky` | `#EDF4F9` | `#111C30` | 主窗口背景渐变尾色 |
+| `brand-end` | `#60A5FA` | `#93C5FD` | 品牌渐变亮端（弹窗顶栏渐变） |
+| `foreground` | `#162030` | `#F1F5F9` | 主正文与标题 |
+| `card` | `#FFFFFF` | `#1E293B` | 卡片、工具栏、详情面板、扩展弹窗卡片 |
+| `card-foreground` | `#162030` | `#F1F5F9` | 卡片内文字 |
+| `popover` | `#FFFFFF` | `#1E293B` | 快速搜索面板、弹出菜单、Toast |
+| `popover-foreground` | `#162030` | `#F1F5F9` | 弹层内主文字 |
+| `primary` | `#2F66F6` | `#60A5FA` | 主操作按钮、焦点强调、扩展工具栏同步徽章底色 |
+| `primary-foreground` | `#FFFFFF` | `#0F172A` | 主按钮前景文字 |
+| `secondary` | `#F2F6FC` | `#243247` | 次级按钮、输入框浅底 |
+| `secondary-foreground` | `#334155` | `#E2E8F0` | 次级按钮文字 |
+| `muted` | `#E6EEF9` | `#1E2A3D` | 弱底色、状态提示默认底 |
+| `muted-foreground` | `#64748B` | `#94A3B8` | URL、时间、辅助说明 |
+| `accent` | `#E8F0FE` | `#25395A` | 选中态、Hover 高亮 |
+| `accent-foreground` | `#2563EB` | `#93C5FD` | 选中态文字 |
+| `border` | `#DCE5F4` | `#2E3E57` | 卡片与分区边框 |
+| `input` | `#D4E0F2` | `#3A4E6C` | 输入框边框 |
+| `ring` | `#2F66F6` | `#60A5FA` | 键盘焦点环 |
+| `sidebar` | `#F8FAFF` | `#172033` | 侧边栏与浮动面板底栏 |
+| `sidebar-foreground` | `#475569` | `#CBD5E1` | 侧边栏文字 |
+| `sidebar-border` | `#E1EAF8` | `#263650` | 侧边栏分隔线 |
+
+### 2.2 浏览器识别色与状态色
+
+| Token | Light | Dark | 用途 |
+|---|---|---|---|
+| `chrome` | `#3B82F6` | `#60A5FA` | Google Chrome 来源标识点 |
+| `edge` | `#14B8A6` | `#2DD4BF` | Microsoft Edge 来源标识点 |
+| `brave` | `#F97316` | `#FB923C` | Brave Browser 来源标识点 |
+| `arc` | `#7C3AED` | `#A78BFA` | Arc 来源标识点 |
+| `vivaldi` | `#EF4444` | `#F87171` | Vivaldi 来源标识点 |
+| `chromium` | `#64748B` | `#94A3B8` | Chromium 来源标识点 |
+| `star` | `#F59E0B` | `#FBBF24` | 星标收藏 |
+| `warning` | `#D97706` | `#FBBF24` | 警告、旧版插件重载提醒 |
+| `success` | `#16A34A` | `#4ADE80` | 同步成功、已连接状态点 |
+| `destructive` | `#DC2626` | `#F87171` | 错误、断开提示、危险操作 |
+
+### 2.3 领域标签语义色
+
+| Token | Light | Dark |
+|---|---|---|
+| `tag-ai` / `tag-dev` / `tag-docs` / `tag-design` | `#7C3AED` / `#2563EB` / `#0E7490` / `#DB2777` | `#C4B5FD` / `#93C5FD` / `#5EEAD4` / `#F9A8D4` |
+| `tag-work` / `tag-read` / `tag-media` / `tag-cleanup` | `#D97706` / `#16A34A` / `#EA580C` / `#DC2626` | `#FCD34D` / `#86EFAC` / `#FDBA74` / `#FCA5A5` |
 
 ---
 
-## 4. 排版、圆角与细节规范
+## 3. 排版与圆角规范
 
-### 4.1 字体栈（Editorial + Functional 双轨）
-
-- **展示 / 品牌 / 栏目衬线栈（`--font-serif`）**：
-  `"New York", "Iowan Old Style", "Georgia", "Songti SC", "Noto Serif SC", serif`
-  用于：应用标题（`✦ 书签中枢`）、页面大标题、侧边栏栏目头（配宽字距）、斜体搜索占位符与空状态文案、详情页主标题。
-- **高密度功能正文栈（`--font-sans`）**：
-  `-apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif`
-  用于：书签列表行、来源名、标签、按钮、设置项描述（确保 12px–13px 极高锐度）。
-- **索引数据等宽栈（`--font-mono`）**：
-  `"SF Mono", ui-monospace, "JetBrains Mono", monospace`
-  用于：URL、规范化路径、书签计数（`font-variant-numeric: tabular-nums`）、快捷键 `Kbd`、语法提示。
-
-### 4.2 几何与控件形态
-
-- **圆角收敛**：`radius` 从 `8px` 收敛至 **`3px`**（输入框、按钮、徽章、卡片统一 `2px–3px` 锋利切角；窗口外框维持 macOS 系统 `10px–12px`）。
-- **招牌组合输入条（复刻参考图 Newsletter 输入框）**：
-  - 主搜索栏与添加标签栏采用「**1px 边框输入区 + 紧贴右侧的反相实色方型操作块（`→` / `⌘K`）**」，视觉辨识度极强。
-- **栏目短横线（Short Rule）**：
-  - 所有分组头（侧边栏 `智能视图` / `来源` / `标签`、详情页 `出现来源` / `标签` / `备注`）下方加 `18px × 1px` 细横线，取代粗重灰色底条。
-- **元数据竖线分隔**：
-  - 书签行元信息、状态栏、快搜页脚采用精致细竖线 `|` 分隔，例如：`Chrome·工作 | /书签栏/开发 | 2 天前`。
-- **四角罗盘星（`✦`）**：
-  - 替换原纯文字 `ZC` 绿色方块图标，升级为**深普鲁士蓝底 + 暖象牙色不对称四角罗盘星 `✦`**（同步更新 `assets/icon.svg`）。
+- **基础圆角**：`--radius: 10px`（`theme.json` `cssVars.theme.radius`）；主窗口外框与卡片使用 `10px`–`16px` 柔和圆角，徽章与状态胶囊使用圆角胶囊（`999px`）。
+- **正文无衬线字体栈**：`-apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif`
+- **数据等宽字体栈**：`"SF Mono", ui-monospace, monospace`（配合 `font-variant-numeric: tabular-nums`，用于书签计数、版本号、端口、URL 与快捷键 `Kbd`）。
+- **最小窗口尺寸**：桌面主窗口支持 `860 × 520` 起无横向溢出、无截断（由 `Locale.test.tsx` 在中英文下自动校验）。
 
 ---
 
-## 5. 核心 6 屏重构思路
+## 4. 统一状态文案与语言策略
 
-| 屏幕 | 新风格视觉方案 |
-|---|---|
-| **1. 主窗口（三栏）** | **左栏**深普鲁士蓝晒底（`#083884`）+ 极轻纸纹 + 象牙白文字与短横线分组 + 左下角极简双色版画山丘轮廓；**中栏**暖羊皮纸画布（`#F8F2E4`）+ 顶部招牌直角搜索条（配右侧蓝块 `快搜 ⌥Space`）+ 1px 发丝线书签目录行 + 斜体路径提示；**右栏**象牙纸卡片详情区（衬线大标题、反相蓝块主按钮 `在 Chrome·工作 中打开 →`、竖线分隔元信息）。 |
-| **2. 快速搜索面板（`⌥Space`）** | **直接致敬参考图原片比例**：浮动窗口通体采用深普鲁士蓝晒（`#083884`）+ `1px` 羊皮纸外框 + 斜体象牙白搜索提示；选中行反相暖羊皮纸高亮块或深蓝高亮左竖条；窗口底栏保留极薄一条双色铜版画地平线纹饰与 `↵ 打开 | ⌘↵ 选择 Profile | ⌘C 复制 | Esc 关闭`。 |
-| **3. 重复项中心** | 顶部 3 栏统计指标改用「藏书编目索引卡」样式（大号衬线数字 + 细横线）；每个重复组左侧用蓝墨竖线锚定，URL 差异部分（`www.`、`utm_*`、`#fragment`）用朱砂/古铜色细底纹标出，右侧直角反相蓝块 `合并此组 →`。 |
-| **4. 来源管理** | 每个 Profile 卡片呈「档案索引卡」版式：顶部 2px 对应浏览器矿物质色细线 + 衬线 Profile 名 + 等宽路径；`EPERM` 权限提示卡采用羊皮纸印泥红双边框警告样式（无廉价感）。 |
-| **5. 首次启动引导** | **整屏海报级致敬参考图**：上半部深普鲁士蓝晒承载向导步骤（发现浏览器 → 勾选来源 → 索引进度细线 → 完成）与四角星动效，下半部以暖羊皮纸铜版画山丘与行者剪影收底，诠释「穿越多浏览器荒原，归档每一枚星标」。 |
-| **6. 设置页** | 书刊目录式两栏排布：左侧分类索引带短横线，右侧细分割线开关组（含主题实时预览卡片：`羊皮纸蓝晒` / `午夜蓝晒` / `跟随系统`），URL 规范化实时预览区采用蓝纸等宽对照框。 |
+### 4.1 语言切换与回退规则
+
+| 端 | 语言来源优先级 | 支持语言 |
+|---|---|---|
+| 桌面端 | 用户在「设置 → 常规与备份 → 界面语言」手动切换，否则跟随系统 Locale | `zh-CN`、`en` |
+| 插件弹窗（在线） | 读取本地同步桥 `GET /health` 返回的 `locale` 字段，**跟随桌面端当前语言** | `zh-CN`、`en` |
+| 插件弹窗（离线） | 桌面未运行或 `/health` 未返回语言时，回退浏览器 UI 语言（`chrome.i18n.getUILanguage()` / `navigator.language`：`zh*` → `zh-CN`，其他 → `en`） | `zh-CN`、`en` |
+| 扩展管理页 / 工具栏 Tooltip | 标准 MV3 `_locales/zh_CN/messages.json` 与 `_locales/en/messages.json`，跟随浏览器界面语言 | `zh-CN`、`en` |
+
+### 4.2 状态文案对齐
+
+| 状态 | 桌面端（`zh-CN` / `en`） | 插件弹窗（`zh-CN` / `en`） |
+|---|---|---|
+| 已连接 / 就绪 | `● 本地同步桥已就绪 :49271` / `● Sync ready on port 49271` | `已连接书签中枢` / `Connected` |
+| 未连接 / 离线 | `○ 本地同步桥待启动` / `○ Waiting for sync` | `未检测到桌面端` / `Desktop offline` |
+| 同步进行中 | `同步中…` / `Syncing…` | `正在注入书签…` / `Syncing bookmarks…` |
+| 旧版需重载 | `检测到浏览器加载了旧版插件` / `Older extension loaded in browser` | `检测到旧版插件（当前加载 vX，磁盘文件 vY）…` / `Outdated extension loaded…` |
 
 ---
 
-## 6. 工程落地清单（供后续迭代执行）
+## 5. 版本号与兼容性策略
 
-1. **主题 Token 与图标**：
-   - 更新 [theme.json](../theme.json) 为「羊皮纸蓝晒（light）」+「午夜蓝晒（dark）」语义色板，`radius` 调整为 `3px`，配置 `font-sans` / `font-mono` / 自定义 `font-serif`。
-   - 更新 [assets/icon.svg](../assets/icon.svg) 为普鲁士蓝底 + 象牙色四角罗盘星 `✦`。
-2. **可交互原型升级**：
-   - 同步重构 [prototype/index.html](../prototype/index.html) 的 CSS 变量、字体栈、Risograph 纸纹 SVG Filter、四角罗盘星 Logo、6 屏版式与首次启动页双色版画地平线 SVG，支持「羊皮纸蓝晒 / 午夜蓝晒」切换，并通过 Chrome DevTools 零报错与截图核验。
-3. **NSH 桌面端组件落地**：
-   - 更新 `src/ui/`（`Button`、`Badge`、`SearchField`、`Kbd`）至锋利 3px 切角、1px 发丝边框、招牌组合搜索条与反相主 CTA；
-   - 更新 `src/components/`（`Sidebar` 深蓝晒侧栏与短横线分组头、`BookmarkRow` 竖线元信息分隔、`Inspector` 衬线主标题）与 `src/pages/QuickSearch.tsx`（深蓝晒浮动命令面板）；
-   - 运行 `nsh check .`、`nsh test .`、`nsh build .` 全部零错误零警告通过。
+- **桌面端与插件端不要求同号**（例如桌面 `0.1.0` 与插件 `0.2.3` 完全兼容）。
+- 兼容性由以下独立维度共同判定（实现见 [src/core/extension-compat.ts](../src/core/extension-compat.ts)）：
+  1. **协议版本（`schemaVersion`）**：当前为 `1`。
+  2. **最低兼容插件版本（`MIN_COMPATIBLE_EXTENSION_VERSION`）**：当前为 `0.2.0`。
+  3. **插件磁盘文件版本（`diskVersion`）**：读取 `${dataDir}/chrome-extension/manifest.json`，未物化时回退为内嵌 `EXTENSION_BUNDLE_VERSION`。
+  4. **浏览器实际加载版本（`loadedVersion`）**：插件通过 `chrome.runtime.getManifest().version` 在 `GET /health?extVersion=...` 与 `POST /api/inject` 时上报；历史旧版未上报版本号时显示为「未上报（旧版）」并触发重载提醒。
+- 当检测到 `loadedVersion < minVersion`、`loadedVersion < diskVersion` 或 `loadedVersion` 缺失时，桌面「来源管理」与插件弹窗均明确提示用户前往 `chrome://extensions` 开启「开发者模式」并点击刷新按钮（↻）重载扩展。
+
+---
+
+## 6. 历史变更记录
+
+- **现行版本**：切换为浅蓝白（`#EAF1FC` / `#2F66F6`）与深蓝灰（`#111827` / `#60A5FA`）双主题，统一桌面与插件图标母版，补齐插件双语策略与版本兼容性检测。
+- **已废弃方案**：早期「蓝晒藏书馆 Cyanotype Archive（`#083884` / `#F8F2E4` / `3px` 圆角 / 古典衬线）」仅存在于历史提交中，不得再出现在当前产品代码或发布验收标准内。
