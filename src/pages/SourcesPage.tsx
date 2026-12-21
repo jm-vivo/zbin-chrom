@@ -15,10 +15,11 @@ import {
   prepareExtensionInstall,
   removeSavedSource,
   setActivePage,
+  setSourceEnabled,
   sources,
+  sourceToggleError,
   syncAll,
   syncStatus,
-  toggleSource,
   viewCounts,
 } from "../store";
 import { Badge } from "../ui/Badge";
@@ -275,17 +276,29 @@ export function SourcesPage() {
                             </View>
                           </View>
 
-                          <View class="flex-row items-center gap-3">
+                          <View class="flex-row flex-wrap items-center justify-end gap-3">
                             <Text class="font-mono text-xs font-semibold text-foreground">
                               {t("status.total", { count: count() })}
                             </Text>
-                            <Switch
-                              testID={`source-enabled-${src().id}`}
-                              checked={src().enabled}
-                              onChange={() => toggleSource(src().id)}
-                              trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
-                              thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
-                            />
+                            <View class="flex-row items-center gap-2">
+                              <Text
+                                testID={`source-enabled-label-${src().id}`}
+                                class="text-xs text-muted-foreground"
+                              >
+                                {t("sources.showInLibrary")}
+                              </Text>
+                              <Switch
+                                testID={`source-enabled-${src().id}`}
+                                checked={src().enabled}
+                                accessibilityLabel={t("sources.showInLibrary")}
+                                accessibilityHint={t("sources.showInLibraryHint")}
+                                onChange={(e) => {
+                                  void setSourceEnabled(src().id, e.checked);
+                                }}
+                                trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
+                                thumbClass="h-3.5 w-3.5 rounded-full bg-card transition-transform checked:translate-x-4 checked:bg-primary-foreground"
+                              />
+                            </View>
                             <If when={canRemove()}>
                               <Button
                                 size="sm"
@@ -298,6 +311,35 @@ export function SourcesPage() {
                             </If>
                           </View>
                         </View>
+
+                        <If when={!src().enabled}>
+                          <View
+                            testID={`source-hidden-note-${src().id}`}
+                            class="rounded-(--radius) border border-border bg-background px-3 py-2"
+                          >
+                            <Text class="text-xs leading-5 text-muted-foreground">
+                              {t("sources.hiddenNote")}
+                            </Text>
+                          </View>
+                        </If>
+
+                        <If when={sourceToggleError(src().id)}>
+                          {(code) => (
+                            <View
+                              testID={`source-toggle-error-${src().id}`}
+                              class="rounded-(--radius) border border-destructive/40 bg-destructive/10 px-3 py-2"
+                            >
+                              <Text class="text-xs leading-5 text-destructive">
+                                {t("sources.toggleFailed", {
+                                  reason:
+                                    code() === "no-data-dir"
+                                      ? t("sources.noDataDir")
+                                      : code(),
+                                })}
+                              </Text>
+                            </View>
+                          )}
+                        </If>
 
                         <View class="flex-row items-center justify-between gap-2 border-t border-border pt-2">
                           <Text class="line-clamp-1 flex-1 font-mono text-xs text-muted-foreground">

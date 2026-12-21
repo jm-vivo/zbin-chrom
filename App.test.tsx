@@ -372,11 +372,40 @@ describe("方案 16 · 书签库", () => {
     expect(app.layout(`id:source-chip-${CHROME_WORK_ID}`)?.clipped).toBe(false);
     await app.press(`id:source-chip-${CHROME_WORK_ID}`);
     await app.press("id:nav-sources-page");
+    expect(app.shows(`id:source-enabled-label-${CHROME_WORK_ID}`)).toBe(true);
+    expect(app.texts()).toContain("在书签库中显示");
+    expect(app.shows(`id:source-hidden-note-${CHROME_WORK_ID}`)).toBe(false);
     await app.press(`id:source-enabled-${CHROME_WORK_ID}`);
+    await app.waitUntil(() => app.shows(`id:source-hidden-note-${CHROME_WORK_ID}`), {
+      timeout: 3000,
+    });
+    expect(app.texts().some((s) => s.includes("自动发送更新"))).toBe(true);
+    const savedPrefs = JSON.parse(app.storage()["source-prefs"] ?? "{}") as Record<string, boolean>;
+    expect(savedPrefs[CHROME_WORK_ID]).toBe(false);
     await app.press("id:nav-all");
     expect(app.shows(`id:source-chip-${CHROME_WORK_ID}`)).toBe(false);
     expect(app.viewStyle("id:source-chip-all")?.backgroundColor).toBe("#1e293bff");
     expect(app.shows("id:inspector-open-btn")).toBe(true);
+
+    // Cold-start recovery: reopening with persisted source prefs restores hidden state and excludes unique bookmarks
+    const restarted = await open("./App.tsx", {
+      width: 1200,
+      height: 760,
+      platform: "macos",
+      locale: "zh-CN",
+      storage: app.storage(),
+    });
+    await restarted.waitUntil(() => restarted.shows("id:pick-import-btn"));
+    restarted.onPick(() => buildSampleImportFiles());
+    await restarted.press("id:pick-import-btn");
+    await restarted.waitUntil(() => restarted.shows("id:inspector-open-btn"));
+    expect(restarted.shows(`id:source-chip-${CHROME_WORK_ID}`)).toBe(false);
+    expect(restarted.shows(`id:source-chip-${EDGE_DEFAULT_ID}`)).toBe(true);
+    await restarted.press("id:nav-sources-page");
+    await restarted.waitUntil(
+      () => restarted.shows(`id:source-hidden-note-${CHROME_WORK_ID}`),
+      { timeout: 3000 },
+    );
   });
 
   test("keeps tag drafts local to a selection and supports clearing an empty combined filter", async () => {

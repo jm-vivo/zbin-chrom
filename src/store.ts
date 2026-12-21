@@ -57,15 +57,23 @@ import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
-import { buildLibrary, findDuplicates } from "./core/library";
+import {
+  buildLibrary,
+  filterDefaultExportData,
+  findDuplicates,
+  resolveSourceEnabled,
+} from "./core/library";
 import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
   loadProviderInstances,
+  loadSourcePrefs,
   loadUserData,
   saveProviderInstances,
+  saveSourcePrefs,
   saveUserData,
   writeBackupFile,
   writeExportFile,
+  type SourceVisibilityPrefs,
 } from "./core/persistence";
 import {
   analyzeOrganizePlan,
@@ -171,9 +179,14 @@ const _aiRunning = signal<boolean>(false);
 const _aiProgress = signal<AiRunProgress | null>(null);
 const _aiError = signal<string | AiRunError | null>(null);
 const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
+const _sourceToggleErrors = signal<Record<string, string>>({});
 
 let _initializedUserData = false;
 let _initializedProviders = false;
+let _initializedSourcePrefs = false;
+let _sourcePrefs: SourceVisibilityPrefs = {};
+let _sourcePrefsWriteQueue: Promise<void> = Promise.resolve();
+const _sourceToggleSeq = new Map<string, number>();
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
 let _toastTimer: number | undefined;
@@ -183,6 +196,10 @@ let _activeAiHandle: AiRunHandle | null = null;
 
 export function sources(): Source[] {
   return _sources();
+}
+
+export function sourceToggleError(sourceId: string): string | null {
+  return _sourceToggleErrors()[sourceId] ?? null;
 }
 
 export function bridgeStatus(): "stopped" | "running" {
@@ -417,9 +434,15 @@ export function duplicateGroups(): DuplicateGroup[] {
 }
 
 const _organizePlan = computed<OrganizePlan>(() =>
-  analyzeOrganizePlan(_items(), _sources(), _userData(), _organizeOptions(), {
-    duplicateChoices: _duplicateChoices(),
-  }),
+  analyzeOrganizePlan(
+    _items(),
+    _sources().filter((s) => s.enabled),
+    _userData(),
+    _organizeOptions(),
+    {
+      duplicateChoices: _duplicateChoices(),
+    },
+  ),
 );
 
 export function organizePlan(): OrganizePlan {
@@ -782,13 +805,85 @@ export function moveSelection(delta: number): void {
   _selectedId.set(list[nextIdx]!.item.id);
 }
 
-export function toggleSource(sourceId: string): void {
+export async function setSourceEnabled(
+  sourceId: string,
+  nextEnabled: boolean,
+): Promise<boolean> {
+  const current = untracked(() => _sources()).find((s) => s.id === sourceId);
+  if (!current) return false;
+  const prevEnabled = current.enabled;
+  if (nextEnabled === prevEnabled) {
+    _sourceToggleErrors.update((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
+    return true;
+  }
+
+  const hadPrevPref = Object.prototype.hasOwnProperty.call(_sourcePrefs, sourceId);
+  const prevPrefValue = _sourcePrefs[sourceId];
+  const prevFilter = untracked(() => _sourceFilter());
+  const seq = (_sourceToggleSeq.get(sourceId) ?? 0) + 1;
+  _sourceToggleSeq.set(sourceId, seq);
+
+  _sourcePrefs = { ..._sourcePrefs, [sourceId]: nextEnabled };
   batch(() => {
-    if (_sourceFilter() === sourceId) setSourceFilter(null);
+    if (!nextEnabled && prevFilter === sourceId) setSourceFilter(null);
     _sources.update((list) =>
-      list.map((s) => (s.id === sourceId ? { ...s, enabled: !s.enabled } : s)),
+      list.map((s) => (s.id === sourceId ? { ...s, enabled: nextEnabled } : s)),
     );
+    _sourceToggleErrors.update((prev) => {
+      if (!(sourceId in prev)) return prev;
+      const next = { ...prev };
+      delete next[sourceId];
+      return next;
+    });
   });
+
+  const runWrite = async (): Promise<boolean> => {
+    const res = await saveSourcePrefs({ ..._sourcePrefs });
+    if (res.ok) return true;
+
+    const reason =
+      res.error === "no-data-dir"
+        ? t("sources.noDataDir")
+        : (res.error || t("sources.unknownError"));
+    if ((_sourceToggleSeq.get(sourceId) ?? 0) === seq) {
+      if (hadPrevPref && prevPrefValue !== undefined) {
+        _sourcePrefs = { ..._sourcePrefs, [sourceId]: prevPrefValue };
+      } else {
+        const next = { ..._sourcePrefs };
+        delete next[sourceId];
+        _sourcePrefs = next;
+      }
+      batch(() => {
+        _sources.update((list) =>
+          list.map((s) => (s.id === sourceId ? { ...s, enabled: prevEnabled } : s)),
+        );
+        if (!nextEnabled && prevFilter === sourceId && untracked(() => _sourceFilter()) === null) {
+          setSourceFilter(prevFilter);
+        }
+        _sourceToggleErrors.update((prev) => ({
+          ...prev,
+          [sourceId]: res.error || "unknown",
+        }));
+      });
+      showToast(t("sources.toggleFailed", { reason }));
+    }
+    return false;
+  };
+
+  const resultPromise = _sourcePrefsWriteQueue.then(runWrite, runWrite);
+  _sourcePrefsWriteQueue = resultPromise.then(() => undefined, () => undefined);
+  return await resultPromise;
+}
+
+export function toggleSource(sourceId: string): Promise<boolean> {
+  const current = untracked(() => _sources()).find((s) => s.id === sourceId);
+  if (!current) return Promise.resolve(false);
+  return setSourceEnabled(sourceId, !current.enabled);
 }
 
 export function toggleStar(id: string): void {
@@ -972,6 +1067,7 @@ export async function syncAll(options?: {
         _selectedProviderId.set(loadedProviders[0]!.id);
       }
     }
+    await ensureSourcePrefsLoaded();
 
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
@@ -986,7 +1082,7 @@ export async function syncAll(options?: {
     const localSources: Source[] = discovered.sources.map((s) => ({
       ...s,
       origin: "local",
-      enabled: prevEnabled.get(s.id) ?? true,
+      enabled: resolveSourceEnabled(s.id, _sourcePrefs, prevEnabled),
       lastSyncedAt: now,
     }));
 
@@ -1002,11 +1098,11 @@ export async function syncAll(options?: {
 
     const injectedSources: Source[] = injected.sources.map((s) => ({
       ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
+      enabled: resolveSourceEnabled(s.id, _sourcePrefs, prevEnabled),
     }));
     const importedSources: Source[] = imported.sources.map((s) => ({
       ...s,
-      enabled: prevEnabled.get(s.id) ?? true,
+      enabled: resolveSourceEnabled(s.id, _sourcePrefs, prevEnabled),
     }));
 
     // Order: live extension accounts first, then local discovered profiles, then imported files
@@ -1171,9 +1267,18 @@ export async function openSystemPrivacySettings(): Promise<void> {
   }
 }
 
+async function ensureSourcePrefsLoaded(): Promise<void> {
+  if (!_initializedSourcePrefs) {
+    const loadedPrefs = await loadSourcePrefs();
+    _initializedSourcePrefs = true;
+    _sourcePrefs = { ...loadedPrefs, ..._sourcePrefs };
+  }
+}
+
 async function applyImportedEntries(
   entries: { name: string; content: string }[],
 ): Promise<number> {
+  await ensureSourcePrefsLoaded();
   let totalBookmarks = 0;
   let restoredMetaCount = 0;
   const summaries: string[] = [];
@@ -1196,7 +1301,11 @@ async function applyImportedEntries(
       }
 
       if (res.source && res.bookmarks.length > 0) {
-        const persisted = { ...res.source, origin: "imported" as const };
+        const persisted = {
+          ...res.source,
+          origin: "imported" as const,
+          enabled: resolveSourceEnabled(res.source.id, _sourcePrefs),
+        };
         await saveImportedSource(persisted, res.bookmarks);
         addedSources.push(persisted);
         addedRaw.push(...res.bookmarks);
@@ -1333,8 +1442,8 @@ export async function removeSavedSource(sourceId: string): Promise<void> {
   } else if (src.origin === "imported") {
     await removeImportedSource(sourceId);
   } else {
-    toggleSource(sourceId);
-    showToast(t("toast.disabled"));
+    const ok = await setSourceEnabled(sourceId, false);
+    if (ok) showToast(t("toast.disabled"));
     return;
   }
 
@@ -1414,9 +1523,15 @@ export async function exportHtml(): Promise<void> {
 
 export async function exportBackup(): Promise<void> {
   try {
+    const scoped = filterDefaultExportData(
+      untracked(() => _sources()),
+      untracked(() => _rawBookmarks()),
+      untracked(() => _userData()),
+      untracked(() => _normalizeOptions()),
+    );
     const json = exportBackupJson({
-      sources: untracked(() => _sources()),
-      userData: untracked(() => _userData()),
+      sources: scoped.sources,
+      userData: scoped.userData,
       rules: [...DEFAULT_AUTO_TAG_RULES],
     });
     const outPath = await writeBackupFile(json);
@@ -1440,7 +1555,7 @@ export function runAutoTagRules(): number {
     untracked(() => _items()),
     DEFAULT_AUTO_TAG_RULES,
     untracked(() => _userData()),
-    untracked(() => _sources()),
+    untracked(() => _sources().filter((s) => s.enabled)),
   );
   if (res.tagsAdded > 0) {
     _userData.set(res.userData);
@@ -1977,7 +2092,7 @@ export function importNetscapeHtml(
     profileDir: sourceId,
     name: sourceName,
     bookmarksPath: `imported://${sourceName}`,
-    enabled: true,
+    enabled: resolveSourceEnabled(sourceId, _sourcePrefs),
     lastSyncedAt: now,
   };
 

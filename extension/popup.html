@@ -76,13 +76,23 @@
   }
   .cta:hover { background: #0C439E; }
   .cta:disabled { opacity: 0.45; cursor: not-allowed; }
+  .toggle-block {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding-top: 2px;
+  }
   .toggle-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 12px;
     color: #0A2B63;
-    padding-top: 2px;
+  }
+  .toggle-hint {
+    font-size: 11px;
+    color: #4A6594;
+    line-height: 1.4;
   }
   .status-msg {
     font-size: 12px;
@@ -129,10 +139,13 @@
         <input id="profileInput" type="text" placeholder="自动使用邮箱前缀" />
       </div>
       <button id="syncBtn" class="cta" disabled>✦ 一键注入当前账号书签 →</button>
-      <label class="toggle-row">
-        <span>书签变动自动联网同步（推荐）</span>
-        <input id="autoSyncCheck" type="checkbox" checked />
-      </label>
+      <div class="toggle-block">
+        <label class="toggle-row" for="autoSyncCheck">
+          <span>自动发送更新</span>
+          <input id="autoSyncCheck" type="checkbox" checked />
+        </label>
+        <div class="toggle-hint">仅控制插件是否自动发送变更到桌面端；桌面端的「在书签库中显示」开关独立控制是否入库显示。</div>
+      </div>
       <div id="statusMsg" class="status-msg"></div>
     </div>
 
