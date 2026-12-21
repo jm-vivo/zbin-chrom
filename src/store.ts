@@ -9,6 +9,7 @@ import {
   loadImportRecoveryPoints,
   loadImportedSources,
   loadInjectedAccounts,
+  readExtensionConnection,
   readInjectedSignature,
   removeImportRecoveryPoint,
   removeImportedSource,
@@ -100,6 +101,29 @@ import {
 import { materializeExtensionBundle } from "./core/extension-bundle";
 import { fnv1aHex, normalizeImportContent, sha256Hex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
+import {
+  completeOnboardingSession,
+  computeInstallProgress,
+  createInitialInstallChecks,
+  createOnboardingSession,
+  FIRST_BATCH_WAIT_TIMEOUT_MS,
+  getBrowserInstallGuide,
+  loadOnboardingSession,
+  recordOnboardingStuckPoint,
+  resolveOnboardingStuckPoint,
+  saveOnboardingSession,
+  startOnboardingSession,
+  tryCopyText,
+  tryOpenExtensionFolder,
+  type BrowserInstallGuide,
+  type ExtensionConnectionState,
+  type ExtensionInstallChecks,
+  type InstallBrowserChoice,
+  type InstallProgressState,
+  type OnboardingSession,
+  type RecoveryMethod,
+  type StuckPointStep,
+} from "./core/install-guide";
 import {
   buildImportBatchReport,
   computeImportReplacePreview,
@@ -446,6 +470,12 @@ const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 const _metadataImportState = signal<MetadataImportState | null>(null);
 const _firstSyncNotice = signal<FirstSyncNotice | null>(null);
 const _addSourceOpen = signal<boolean>(false);
+const _installBrowser = signal<InstallBrowserChoice>("chrome");
+const _installChecks = signal<ExtensionInstallChecks>(createInitialInstallChecks());
+const _extensionConnection = signal<ExtensionConnectionState | null>(null);
+const _installAwaitingSince = signal<number | null>(null);
+const _installClockTick = signal<number>(Date.now());
+const _onboardingSession = signal<OnboardingSession>(createOnboardingSession("chrome"));
 const _exportDialogOpen = signal<boolean>(false);
 const _exportScopeMode = signal<ExportScopeMode>("all");
 const _exportSelectedSourceId = signal<string | null>(null);
@@ -478,6 +508,7 @@ const _credentialSaveError = signal<string | null>(null);
 let _credentialManager: CredentialManager = defaultCredentialManager;
 let _initializedUserData = false;
 let _initializedProviders = false;
+let _initializedOnboarding = false;
 let _hasCompletedInitialSync = false;
 let _initializedSettings = false;
 let _initializedDedupeRollback = false;
@@ -2134,6 +2165,114 @@ export function addSourceOpen(): boolean {
   return _addSourceOpen();
 }
 
+export function installBrowser(): InstallBrowserChoice {
+  return _installBrowser();
+}
+
+export function installChecks(): ExtensionInstallChecks {
+  return _installChecks();
+}
+
+export function extensionConnection(): ExtensionConnectionState | null {
+  return _extensionConnection();
+}
+
+export function onboardingSession(): OnboardingSession {
+  return _onboardingSession();
+}
+
+export const browserInstallGuide = computed<BrowserInstallGuide>(() =>
+  getBrowserInstallGuide(_installBrowser()),
+);
+
+export const installProgress = computed<InstallProgressState>(() => {
+  const allSources = _sources();
+  const extIds = new Set<string>();
+  const importedIds = new Set<string>();
+  for (const s of allSources) {
+    if (s.origin === "extension") extIds.add(s.id);
+    else if (s.origin === "imported") importedIds.add(s.id);
+  }
+  let extBookmarkCount = 0;
+  let importedBookmarkCount = 0;
+  for (const bm of _rawBookmarks()) {
+    if (extIds.has(bm.sourceId)) extBookmarkCount += 1;
+    else if (importedIds.has(bm.sourceId)) importedBookmarkCount += 1;
+  }
+
+  return computeInstallProgress({
+    browser: _installBrowser(),
+    bridgeRunning: _bridgeStatus() === "running",
+    extensionDir: _extensionDir(),
+    checks: _installChecks(),
+    connection: _extensionConnection(),
+    extensionSourceCount: extIds.size,
+    extensionBookmarkCount: extBookmarkCount,
+    importedBookmarkCount,
+    now: _installClockTick(),
+    awaitingSince: _installAwaitingSince(),
+  });
+});
+
+function persistOnboarding(next: OnboardingSession): void {
+  _onboardingSession.set(next);
+  void saveOnboardingSession(next);
+}
+
+function recordStuckPoint(step: StuckPointStep, reason: string, now = Date.now()): void {
+  const next = recordOnboardingStuckPoint(untracked(() => _onboardingSession()), step, reason, now);
+  if (next !== untracked(() => _onboardingSession())) {
+    persistOnboarding(next);
+  }
+}
+
+function resolveStuckPoint(
+  step: StuckPointStep,
+  recovery: RecoveryMethod,
+  now = Date.now(),
+): void {
+  const next = resolveOnboardingStuckPoint(
+    untracked(() => _onboardingSession()),
+    step,
+    recovery,
+    now,
+  );
+  if (next !== untracked(() => _onboardingSession())) {
+    persistOnboarding(next);
+  }
+}
+
+function markOnboardingStarted(browser?: InstallBrowserChoice, now = Date.now()): void {
+  const prev = untracked(() => _onboardingSession());
+  const next = startOnboardingSession(prev, now, browser);
+  if (next !== prev) {
+    persistOnboarding(next);
+  }
+}
+
+function markOnboardingCompleted(method: "extension" | "file-import", now = Date.now()): void {
+  const prev = untracked(() => _onboardingSession());
+  if (prev.completedAt !== null && prev.completionMethod === "extension") return;
+  if (prev.completedAt !== null && method === "file-import") return;
+  const next = completeOnboardingSession(prev, method, now);
+  persistOnboarding(next);
+}
+
+export function setInstallBrowser(choice: InstallBrowserChoice): void {
+  const now = Date.now();
+  _installBrowser.set(choice);
+  _installChecks.update((prev) => ({
+    ...prev,
+    copyUrl: { status: "idle" },
+  }));
+  markOnboardingStarted(choice, now);
+  if (choice === "other") {
+    recordStuckPoint("unverified_browser", "browser_unverified", now);
+  } else {
+    resolveStuckPoint("unverified_browser", "switch_browser", now);
+  }
+}
+
 export function setAddSourceOpen(open: boolean): void {
   _addSourceOpen.set(open);
 }
@@ -2843,14 +2982,24 @@ export async function syncAll(options?: {
       }
     }
 
+    if (!_initializedOnboarding) {
+      const loadedSession = await loadOnboardingSession();
+      _initializedOnboarding = true;
+      if (loadedSession) {
+        _onboardingSession.set(loadedSession);
+        _installBrowser.set(loadedSession.browser);
+      }
+    }
+
     const prevEnabled = new Map(
       untracked(() => _sources()).map((s) => [s.id, s.enabled]),
     );
-    const [discovered, injected, imported, recoveryPoints] = await Promise.all([
+    const [discovered, injected, imported, recoveryPoints, extConn] = await Promise.all([
       discoverSources(),
       loadInjectedAccounts(),
       loadImportedSources(),
       loadImportRecoveryPoints(),
+      readExtensionConnection(),
     ]);
 
     const now = Date.now();
@@ -2919,8 +3068,32 @@ export async function syncAll(options?: {
       _importRecoveryPoints.set(recoveryPoints);
       _lastSyncedAt.set(now);
       _syncStatus.set("ready");
+      _extensionConnection.set(extConn);
+      _installClockTick.set(now);
     });
     void xAssistant.refresh();
+
+    if (injected.rawBookmarks.length > 0) {
+      _installChecks.update((prev) => ({
+        ...prev,
+        firstBatchCheck: { status: "succeeded", checkedAt: now },
+      }));
+      resolveStuckPoint("await_connection", "retry", now);
+      resolveStuckPoint("first_batch", "retry", now);
+      if (untracked(() => _onboardingSession()).completionMethod !== "extension") {
+        markOnboardingCompleted("extension", now);
+      }
+    } else {
+      const awaiting = untracked(() => _installAwaitingSince());
+      if (awaiting !== null && now - awaiting >= FIRST_BATCH_WAIT_TIMEOUT_MS) {
+        const connected = Boolean(extConn?.connectedAt) || injectedSources.length > 0;
+        recordStuckPoint(
+          "first_batch",
+          connected ? "connected_no_inject" : "no_extension_connection",
+          now,
+        );
+      }
+    }
 
     const nextItemCount = untracked(() => _items()).length;
     if (
@@ -2950,10 +3123,28 @@ export async function syncAll(options?: {
   }
 }
 
-export async function ensureBridgeStarted(): Promise<void> {
-  await startLocalBridge((status) => {
+export async function ensureBridgeStarted(options?: {
+  recordMetric?: boolean;
+}): Promise<boolean> {
+  const now = Date.now();
+  const ok = await startLocalBridge((status) => {
     _bridgeStatus.set(status);
   });
+  _installChecks.update((prev) => ({
+    ...prev,
+    bridge: ok
+      ? { status: "succeeded", checkedAt: now }
+      : { status: "failed", code: "bridge_start_failed", checkedAt: now },
+  }));
+  const shouldRecord =
+    options?.recordMetric === true ||
+    untracked(() => _onboardingSession()).startedAt !== null;
+  if (ok) {
+    resolveStuckPoint("bridge", "retry", now);
+  } else if (shouldRecord) {
+    recordStuckPoint("bridge", "bridge_start_failed", now);
+  }
+  return ok;
 }
 
 export function shutdownBridge(): void {
@@ -2962,13 +3153,37 @@ export function shutdownBridge(): void {
 }
 
 /**
- * Lightweight 2.5s poller: detects new Google account injections from the companion Chrome extension
- * and automatically detects when macOS Full Disk Access permission starts working.
+ * Lightweight 2.5s poller: detects new Google account injections from the companion Chrome extension,
+ * extension connection heartbeats, first-batch wait timeouts, and macOS Full Disk Access unlocks.
  */
 export async function pollInjectedChanges(): Promise<void> {
+  const now = Date.now();
+  _installClockTick.set(now);
+
   if (untracked(() => _syncStatus() === "syncing")) return;
 
-  const sig = await readInjectedSignature();
+  const [sig, extConn] = await Promise.all([
+    readInjectedSignature(),
+    readExtensionConnection(),
+  ]);
+  const prevConn = untracked(() => _extensionConnection());
+  if (
+    extConn?.connectedAt !== prevConn?.connectedAt ||
+    extConn?.lastInjectedAt !== prevConn?.lastInjectedAt ||
+    extConn?.lastInjectedBookmarkCount !== prevConn?.lastInjectedBookmarkCount
+  ) {
+    _extensionConnection.set(extConn);
+    if (extConn?.connectedAt) {
+      resolveStuckPoint("await_connection", "retry", now);
+    }
+    if (
+      extConn?.lastInjectedAt &&
+      (extConn.lastInjectedBookmarkCount ?? 0) === 0
+    ) {
+      recordStuckPoint("first_batch", "zero_bookmarks", now);
+    }
+  }
+
   if (sig !== _lastInjectedSignature) {
     _lastInjectedSignature = sig;
     if (sig.length > 0) {
@@ -2977,6 +3192,14 @@ export async function pollInjectedChanges(): Promise<void> {
     }
     await syncAll({ silent: true });
     return;
+  }
+
+  const awaiting = untracked(() => _installAwaitingSince());
+  if (awaiting !== null && now - awaiting >= FIRST_BATCH_WAIT_TIMEOUT_MS) {
+    const progress = untracked(() => installProgress());
+    if (!progress.firstBatchReceived && progress.firstBatchReason) {
+      recordStuckPoint("first_batch", progress.firstBatchReason, now);
+    }
   }
 
   // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
@@ -3009,53 +3232,217 @@ export async function pollSourceChanges(): Promise<void> {
   }
 }
 
+export async function openExtensionFolder(options?: {
+  silent?: boolean;
+}): Promise<boolean> {
+  const now = Date.now();
+  let dir = untracked(() => _extensionDir());
+  if (!dir) {
+    try {
+      dir = await materializeExtensionBundle();
+      _extensionDir.set(dir);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      _installChecks.update((prev) => ({
+        ...prev,
+        prepareFolder: { status: "failed", code: "write_failed", detail, checkedAt: now },
+        openFolder: { status: "failed", code: "open_failed", detail, checkedAt: now },
+      }));
+      recordStuckPoint("prepare_folder", "write_failed", now);
+      if (!options?.silent) showToast(t("toast.folderFailed"));
+      return false;
+    }
+  }
+
+  if (!dir) {
+    _installChecks.update((prev) => ({
+      ...prev,
+      prepareFolder: { status: "failed", code: "no_data_dir", checkedAt: now },
+      openFolder: { status: "failed", code: "no_data_dir", checkedAt: now },
+    }));
+    recordStuckPoint("prepare_folder", "no_data_dir", now);
+    if (!options?.silent) showToast(t("toast.noFolder"));
+    return false;
+  }
+
+  const res = await tryOpenExtensionFolder(dir, openPath, revealPath, now);
+  _installChecks.update((prev) => ({ ...prev, openFolder: res }));
+  if (res.status === "succeeded") {
+    resolveStuckPoint("open_folder", "retry", now);
+    if (!options?.silent) showToast(t("toast.folderOpened"));
+    return true;
+  }
+  recordStuckPoint("open_folder", "open_failed", now);
+  if (!options?.silent) showToast(t("toast.openFolderFailed"));
+  return false;
+}
+
+export async function copyExtensionsUrl(options?: {
+  url?: string;
+  silent?: boolean;
+}): Promise<boolean> {
+  const now = Date.now();
+  const guide = untracked(() => browserInstallGuide());
+  const targetUrl = options?.url ?? (guide.verified ? guide.extensionsUrl : null);
+  if (!targetUrl) {
+    _installChecks.update((prev) => ({
+      ...prev,
+      copyUrl: { status: "skipped", code: "unverified_browser", checkedAt: now },
+    }));
+    if (!options?.silent) showToast(t("toast.unverifiedBrowserUrl"));
+    return false;
+  }
+
+  const res = await tryCopyText(targetUrl, (v) => Clipboard.writeText(v), now);
+  _installChecks.update((prev) => ({ ...prev, copyUrl: res }));
+  if (res.status === "succeeded") {
+    resolveStuckPoint("copy_url", "retry", now);
+    if (!options?.silent) showToast(t("toast.copiedUrlFor", { url: targetUrl }));
+    return true;
+  }
+  recordStuckPoint("copy_url", "clipboard_denied", now);
+  if (!options?.silent) showToast(t("toast.copyFailedFor", { url: targetUrl }));
+  return false;
+}
+
+export async function copyExtensionPath(): Promise<boolean> {
+  const now = Date.now();
+  const dir = untracked(() => _extensionDir());
+  if (!dir) {
+    showToast(t("toast.noFolder"));
+    return false;
+  }
+  const res = await tryCopyText(dir, (v) => Clipboard.writeText(v), now);
+  _installChecks.update((prev) => ({ ...prev, copyPath: res }));
+  if (res.status === "succeeded") {
+    resolveStuckPoint("open_folder", "manual_path", now);
+    showToast(t("toast.pathCopied"));
+    return true;
+  }
+  showToast(t("toast.copyPathFailed"));
+  return false;
+}
+
+export async function checkFirstBatchStatus(): Promise<boolean> {
+  const now = Date.now();
+  _installClockTick.set(now);
+  await pollInjectedChanges();
+  const progress = untracked(() => installProgress());
+  if (progress.firstBatchReceived) {
+    _installChecks.update((prev) => ({
+      ...prev,
+      firstBatchCheck: { status: "succeeded", checkedAt: now },
+    }));
+    resolveStuckPoint("first_batch", "retry", now);
+    resolveStuckPoint("await_connection", "retry", now);
+    showToast(t("toast.firstBatchOk"));
+    return true;
+  }
+  const code = progress.firstBatchReason
+    ?? (progress.extensionConnected ? "connected_no_inject" : "no_extension_connection");
+  _installChecks.update((prev) => ({
+    ...prev,
+    firstBatchCheck: { status: "failed", code, checkedAt: now },
+  }));
+  recordStuckPoint("first_batch", code, now);
+  showToast(
+    code === "zero_bookmarks"
+      ? t("toast.firstBatchEmpty")
+      : code === "connected_no_inject"
+        ? t("toast.firstBatchWaitingInject")
+        : t("toast.firstBatchNoConn"),
+  );
+  return false;
+}
+
 /**
  * Materializes the self-contained MV3 extension into `${dataDir}/chrome-extension/`,
- * copies `chrome://extensions` to clipboard, opens Finder to the folder, and ensures the sync bridge is live.
+ * starts the local bridge, copies the verified browser's extensions URL (never assuming Chrome),
+ * opens the folder, and reports the REAL outcome of every step without faking success.
  */
-export async function prepareExtensionInstall(): Promise<void> {
-  await ensureBridgeStarted();
+export async function prepareExtensionInstall(options?: {
+  browser?: InstallBrowserChoice;
+  skipOpen?: boolean;
+}): Promise<boolean> {
+  const now = Date.now();
+  const chosen = options?.browser ?? untracked(() => _installBrowser());
+  if (options?.browser) _installBrowser.set(chosen);
+  const guide = getBrowserInstallGuide(chosen);
+  markOnboardingStarted(chosen, now);
+  _installClockTick.set(now);
+
+  const bridgeOk = await ensureBridgeStarted({ recordMetric: true });
 
   let dir: string | null = null;
   try {
     dir = await materializeExtensionBundle();
     _extensionDir.set(dir);
-  } catch {
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    _installChecks.update((prev) => ({
+      ...prev,
+      prepareFolder: { status: "failed", code: "write_failed", detail, checkedAt: now },
+    }));
+    recordStuckPoint("prepare_folder", "write_failed", now);
     showToast(t("toast.folderFailed"));
-    return;
+    return false;
   }
 
-  try {
-    await Clipboard.writeText("chrome://extensions");
-  } catch {
-    // Clipboard optional
+  if (!dir) {
+    _installChecks.update((prev) => ({
+      ...prev,
+      prepareFolder: { status: "failed", code: "no_data_dir", checkedAt: now },
+    }));
+    recordStuckPoint("prepare_folder", "no_data_dir", now);
+    showToast(t("toast.noFolder"));
+    return false;
   }
 
-  if (dir) {
-    try {
-      await openPath(dir);
-    } catch {
-      try {
-        await revealPath(dir);
-      } catch {
-        // Ignore headless
-      }
-    }
+  _installChecks.update((prev) => ({
+    ...prev,
+    prepareFolder: { status: "succeeded", detail: dir!, checkedAt: now },
+    firstBatchCheck: { status: "idle" },
+  }));
+  resolveStuckPoint("prepare_folder", "retry", now);
+  if (untracked(() => _installAwaitingSince()) === null) {
+    _installAwaitingSince.set(now);
+  }
+
+  const copyOk = guide.verified
+    ? await copyExtensionsUrl({ url: guide.extensionsUrl, silent: true })
+    : (() => {
+        _installChecks.update((prev) => ({
+          ...prev,
+          copyUrl: { status: "skipped", code: "unverified_browser", checkedAt: now },
+        }));
+        return true;
+      })();
+
+  const openOk = options?.skipOpen
+    ? true
+    : await openExtensionFolder({ silent: true });
+
+  const failedSteps: string[] = [];
+  if (!bridgeOk) failedSteps.push(t("sources.failBridgeShort"));
+  if (!copyOk) failedSteps.push(t("sources.failCopyShort"));
+  if (!openOk) failedSteps.push(t("sources.failOpenShort"));
+
+  if (failedSteps.length > 0) {
+    showToast(t("toast.preparedPartial", { issues: failedSteps.join(" · ") }));
+    return false;
+  }
+
+  if (guide.verified) {
     showToast(
-      t("toast.openedFolder"),
+      t("toast.preparedAll", {
+        browser: guide.shortName,
+        url: guide.extensionsUrl,
+      }),
     );
   } else {
-    showToast(t("toast.noFolder"));
+    showToast(t("toast.preparedUnverified"));
   }
-}
-
-export async function copyExtensionsUrl(): Promise<void> {
-  try {
-    await Clipboard.writeText("chrome://extensions");
-    showToast(t("toast.copiedUrl"));
-  } catch {
-    showToast(t("toast.copyFailed"));
-  }
+  return true;
 }
 
 export async function openSystemPrivacySettings(): Promise<void> {
@@ -3467,6 +3854,7 @@ async function executeImportPlan(plan: ImportPlan): Promise<ImportBatchReport> {
     _importReportOpen.set(shouldOpenOverlay);
   });
   if (touchedSources && plan.mode === "import") {
+    markOnboardingCompleted("file-import", Date.now());
     const nextItemCount = untracked(() => _items()).length;
     if (prevSourceCountForNotice === 0 && nextItemCount > prevItemCountForNotice) {
       _firstSyncNotice.set({

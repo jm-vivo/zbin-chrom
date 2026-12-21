@@ -65,5 +65,18 @@ describe("extension-bundle", () => {
       expect(color?.toLowerCase()).toBe(token(key).slice(0, 7).toLowerCase());
     }
     expect(css).toContain(`--radius: ${token("radius")}px`);
+
+    // Install guide lists only verified Chrome/Edge paths and file-import fallback for other browsers
+    const guide = text("使用说明.txt");
+    expect(guide).toContain("chrome://extensions");
+    expect(guide).toContain("edge://extensions");
+    expect(guide).toContain("其他浏览器（未验证）");
+    expect(guide).toContain(".html");
+    expect(guide).toContain("已收到第一批书签");
+
+    // Background worker reports extension connection heartbeat with browser kind
+    expect(text("background.js")).toContain(
+      "/health?client=extension&browser=",
+    );
   });
 });
