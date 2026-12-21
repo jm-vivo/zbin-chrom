@@ -12,25 +12,39 @@ import {
   type AiProviderInstance,
 } from "../core/ai-providers";
 import {
+  summarizeMetaFields,
+  type DedupeConflict,
+  type DedupeConflictField,
+  type DedupeConflictResolution,
+} from "../core/dedupe-migration";
+import {
   addAiProviderInstance,
   aiProbing,
   aiProviderInstances,
   aiProvidersCheckedAt,
   aiProviderStatuses,
   appLocale,
+  applyNormalizeRuleChange,
+  cancelNormalizeRuleChange,
   copyProviderLoginCommand,
+  dedupeConflictChoices,
+  dedupeRollbackHistory,
+  effectivePreviewNormalizeOptions,
   exportBackup,
   exportHtml,
+  latestDedupeRollback,
   loginGoogleProvider,
-  normalizeOptions,
+  pendingNormalizePreview,
+  proposeNormalizeOptions,
   refreshAiProviders,
   removeAiProviderInstance,
   resetAiProviderInstance,
+  rollbackNormalizeRuleChange,
   runAutoTagRules,
   selectedProviderId,
   setActivePage,
   setAppLocale,
-  setNormalizeOption,
+  setDedupeConflictChoice,
   setSelectedProviderId,
   setSettingsSection,
   setSyncIntervalSec,
@@ -40,6 +54,7 @@ import {
   updateAiProviderInstance,
   type SettingsSection,
 } from "../store";
+import { formatRelativeTime } from "../components/format";
 import { Badge, Kbd } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { ProviderLogo } from "../ui/ProviderLogo";
@@ -80,6 +95,7 @@ export function SettingsPage() {
     desc: string,
     checked: () => boolean,
     onChange: (next: boolean) => void,
+    testID?: string,
   ) => (
     <View class="flex-row items-center justify-between gap-4 border-b border-border py-3">
       <View class="flex-1 gap-0.5">
@@ -87,6 +103,7 @@ export function SettingsPage() {
         <Text class="text-xs text-muted-foreground">{desc}</Text>
       </View>
       <Switch
+        testID={testID}
         checked={checked()}
         onChange={(e) => onChange(e.checked)}
         trackClass="h-5 w-9 rounded-full border border-border bg-muted p-0.5 checked:border-primary checked:bg-primary"
@@ -94,6 +111,29 @@ export function SettingsPage() {
       />
     </View>
   );
+
+  const conflictFieldLabel = (field: DedupeConflictField): string => {
+    if (field === "tags") return t("dedupe.fieldTags");
+    if (field === "note") return t("dedupe.fieldNote");
+    if (field === "starred") return t("dedupe.fieldStarred");
+    if (field === "title") return t("dedupe.fieldTitle");
+    return t("dedupe.fieldHidden");
+  };
+
+  const formatMetaSummary = (meta?: import("../core/types").UserItemMeta): string => {
+    const s = summarizeMetaFields(meta);
+    if (!s.hasAny) return t("dedupe.metaEmpty");
+    const parts: string[] = [];
+    if (s.starred) parts.push(`★ ${t("dedupe.metaStarred")}`);
+    if (s.tags.length > 0) parts.push(s.tags.map((tag) => `#${tag}`).join(" "));
+    if (s.note) parts.push(t("dedupe.metaNote", { note: s.note }));
+    if (s.title) parts.push(t("dedupe.metaTitle", { title: s.title }));
+    if (s.hidden) parts.push(t("dedupe.metaHidden"));
+    return parts.join(" · ");
+  };
+
+  const activeResolutionFor = (c: DedupeConflict): DedupeConflictResolution =>
+    dedupeConflictChoices()[c.id] ?? c.defaultResolution;
 
   const navItem = (
     section: SettingsSection,
@@ -727,30 +767,368 @@ export function SettingsPage() {
                 {switchRow(
                   t("settings.tracking"),
                   t("settings.trackingHint"),
-                  () => normalizeOptions().stripTrackingParams,
-                  (v) => setNormalizeOption("stripTrackingParams", v),
+                  () => effectivePreviewNormalizeOptions().stripTrackingParams,
+                  (v) => proposeNormalizeOptions({ stripTrackingParams: v }),
+                  "dedupe-switch-tracking",
                 )}
                 {switchRow(
                   t("settings.www"),
                   t("settings.wwwHint"),
-                  () => normalizeOptions().stripWww,
-                  (v) => setNormalizeOption("stripWww", v),
+                  () => effectivePreviewNormalizeOptions().stripWww,
+                  (v) => proposeNormalizeOptions({ stripWww: v }),
+                  "dedupe-switch-www",
                 )}
                 {switchRow(
                   t("settings.fragment"),
                   t("settings.fragmentHint"),
-                  () => normalizeOptions().stripFragment,
-                  (v) => {
-                    setNormalizeOption("stripFragment", v);
-                    setNormalizeOption("stripTrailingSlash", v);
-                  },
+                  () => effectivePreviewNormalizeOptions().stripFragment,
+                  (v) =>
+                    proposeNormalizeOptions({
+                      stripFragment: v,
+                      stripTrailingSlash: v,
+                    }),
+                  "dedupe-switch-fragment",
                 )}
                 {switchRow(
                   t("settings.query"),
                   t("settings.queryHint"),
-                  () => normalizeOptions().sortQueryParams,
-                  (v) => setNormalizeOption("sortQueryParams", v),
+                  () => effectivePreviewNormalizeOptions().sortQueryParams,
+                  (v) => proposeNormalizeOptions({ sortQueryParams: v }),
+                  "dedupe-switch-query",
                 )}
+
+                {/* Pending change preview & conflict resolution */}
+                <If when={pendingNormalizePreview()}>
+                  {(plan) => (
+                    <View
+                      testID="dedupe-preview-panel"
+                      class="mt-3 gap-3 rounded-(--radius) border border-primary/40 bg-accent/40 p-3.5"
+                    >
+                      <View class="flex-row flex-wrap items-center justify-between gap-2">
+                        <View class="gap-0.5">
+                          <Text class="text-xs font-semibold text-foreground">
+                            {t("dedupe.previewTitle")}
+                          </Text>
+                          <Text class="text-xs text-muted-foreground">
+                            {t("dedupe.previewHint")}
+                          </Text>
+                        </View>
+                        <View class="flex-row flex-wrap gap-1.5">
+                          <Badge
+                            testID="dedupe-stat-splits"
+                            variant="default"
+                            label={t("dedupe.statSplits", {
+                              count: plan().summary.splitCount,
+                            })}
+                          />
+                          <Badge
+                            testID="dedupe-stat-merges"
+                            variant="default"
+                            label={t("dedupe.statMerges", {
+                              count: plan().summary.mergeCount,
+                            })}
+                          />
+                          <Badge
+                            testID="dedupe-stat-migrated"
+                            variant="accent"
+                            label={t("dedupe.statMigrated", {
+                              count: plan().summary.autoMigratedCount,
+                            })}
+                          />
+                          <Badge
+                            testID="dedupe-stat-conflicts"
+                            variant={
+                              plan().summary.conflictCount > 0
+                                ? "warning"
+                                : "default"
+                            }
+                            label={t("dedupe.statConflicts", {
+                              count: plan().summary.conflictCount,
+                            })}
+                          />
+                        </View>
+                      </View>
+
+                      <If when={plan().summary.conflictCount === 0}>
+                        <Text class="text-xs text-success">
+                          {plan().summary.autoMigratedCount > 0
+                            ? t("dedupe.safeAutoMigrate", {
+                                count: plan().summary.autoMigratedCount,
+                              })
+                            : t("dedupe.noMetaImpact")}
+                        </Text>
+                      </If>
+
+                      <If when={plan().conflicts.length > 0}>
+                        <View class="gap-2.5">
+                          <Text class="text-xs font-medium text-warning">
+                            {t("dedupe.conflictWarning", {
+                              count: plan().conflicts.length,
+                            })}
+                          </Text>
+                          <Each of={plan().conflicts}>
+                            {(conflict) => {
+                              const currentChoice = () =>
+                                activeResolutionFor(conflict());
+                              return (
+                                <View
+                                  testID={`dedupe-conflict-${conflict().id}`}
+                                  class="gap-2 rounded-(--radius) border border-warning/40 bg-card p-3"
+                                >
+                                  <View class="flex-row flex-wrap items-center gap-1.5">
+                                    <Badge
+                                      variant="warning"
+                                      label={
+                                        conflict().kind === "one-to-many"
+                                          ? t("dedupe.kindSplit")
+                                          : t("dedupe.kindMerge")
+                                      }
+                                    />
+                                    <Each of={conflict().fields}>
+                                      {(field) => (
+                                        <Badge
+                                          variant="default"
+                                          label={conflictFieldLabel(field())}
+                                        />
+                                      )}
+                                    </Each>
+                                  </View>
+
+                                  <If
+                                    when={conflict().kind === "one-to-many"}
+                                    else={
+                                      <View class="gap-1.5">
+                                        <Text class="font-mono text-xs text-muted-foreground">
+                                          {t("dedupe.targetUrl", {
+                                            url:
+                                              conflict().targets[0]
+                                                ?.canonicalUrl ?? "",
+                                          })}
+                                        </Text>
+                                        <Each of={conflict().sources}>
+                                          {(src, idx) => (
+                                            <View class="gap-0.5 rounded-(--radius) border border-border bg-secondary/50 px-2.5 py-1.5">
+                                              <Text class="font-mono text-xs text-foreground">
+                                                {`#${idx() + 1} · ${src().canonicalUrl}`}
+                                              </Text>
+                                              <Text class="text-xs text-muted-foreground">
+                                                {formatMetaSummary(src().meta)}
+                                              </Text>
+                                            </View>
+                                          )}
+                                        </Each>
+                                        <View class="flex-row flex-wrap gap-1.5 pt-1">
+                                          <Button
+                                            size="sm"
+                                            testID={`dedupe-resolve-${conflict().id}-merge`}
+                                            variant={
+                                              currentChoice() === "merge"
+                                                ? "primary"
+                                                : "secondary"
+                                            }
+                                            label={t("dedupe.resolveMerge")}
+                                            onPress={() =>
+                                              setDedupeConflictChoice(
+                                                conflict().id,
+                                                "merge",
+                                              )
+                                            }
+                                          />
+                                          <Each of={conflict().sources}>
+                                            {(src, idx) => (
+                                              <Button
+                                                size="sm"
+                                                testID={`dedupe-resolve-${conflict().id}-pick-${src().id}`}
+                                                variant={
+                                                  currentChoice() ===
+                                                  `pick:${src().id}`
+                                                    ? "primary"
+                                                    : "secondary"
+                                                }
+                                                label={t("dedupe.resolvePick", {
+                                                  index: idx() + 1,
+                                                })}
+                                                onPress={() =>
+                                                  setDedupeConflictChoice(
+                                                    conflict().id,
+                                                    `pick:${src().id}`,
+                                                  )
+                                                }
+                                              />
+                                            )}
+                                          </Each>
+                                          <Button
+                                            size="sm"
+                                            testID={`dedupe-resolve-${conflict().id}-skip`}
+                                            variant={
+                                              currentChoice() === "skip"
+                                                ? "primary"
+                                                : "ghost"
+                                            }
+                                            label={t("dedupe.resolveSkip")}
+                                            onPress={() =>
+                                              setDedupeConflictChoice(
+                                                conflict().id,
+                                                "skip",
+                                              )
+                                            }
+                                          />
+                                        </View>
+                                      </View>
+                                    }
+                                  >
+                                    <View class="gap-1.5">
+                                      <View class="gap-0.5 rounded-(--radius) border border-border bg-secondary/50 px-2.5 py-1.5">
+                                        <Text class="font-mono text-xs text-foreground">
+                                          {t("dedupe.sourceUrl", {
+                                            url:
+                                              conflict().sources[0]
+                                                ?.canonicalUrl ?? "",
+                                          })}
+                                        </Text>
+                                        <Text class="text-xs text-muted-foreground">
+                                          {formatMetaSummary(
+                                            conflict().sources[0]?.meta,
+                                          )}
+                                        </Text>
+                                      </View>
+                                      <Each of={conflict().targets}>
+                                        {(tgt, idx) => (
+                                          <View class="gap-0.5 rounded-(--radius) border border-border bg-background px-2.5 py-1.5">
+                                            <Text class="font-mono text-xs text-foreground">
+                                              {`→ #${idx() + 1} · ${tgt().canonicalUrl}`}
+                                            </Text>
+                                            <Text class="text-xs text-muted-foreground">
+                                              {formatMetaSummary(tgt().meta)}
+                                            </Text>
+                                          </View>
+                                        )}
+                                      </Each>
+                                      <View class="flex-row flex-wrap gap-1.5 pt-1">
+                                        <Button
+                                          size="sm"
+                                          testID={`dedupe-resolve-${conflict().id}-copy-all`}
+                                          variant={
+                                            currentChoice() === "copy-all"
+                                              ? "primary"
+                                              : "secondary"
+                                          }
+                                          label={t("dedupe.resolveCopyAll")}
+                                          onPress={() =>
+                                            setDedupeConflictChoice(
+                                              conflict().id,
+                                              "copy-all",
+                                            )
+                                          }
+                                        />
+                                        <Each of={conflict().targets}>
+                                          {(tgt, idx) => (
+                                            <Button
+                                              size="sm"
+                                              testID={`dedupe-resolve-${conflict().id}-target-${tgt().id}`}
+                                              variant={
+                                                currentChoice() ===
+                                                `target:${tgt().id}`
+                                                  ? "primary"
+                                                  : "secondary"
+                                              }
+                                              label={t("dedupe.resolveTarget", {
+                                                index: idx() + 1,
+                                              })}
+                                              onPress={() =>
+                                                setDedupeConflictChoice(
+                                                  conflict().id,
+                                                  `target:${tgt().id}`,
+                                                )
+                                              }
+                                            />
+                                          )}
+                                        </Each>
+                                        <Button
+                                          size="sm"
+                                          testID={`dedupe-resolve-${conflict().id}-keep-source`}
+                                          variant={
+                                            currentChoice() === "keep-source"
+                                              ? "primary"
+                                              : "ghost"
+                                          }
+                                          label={t("dedupe.resolveKeepSource")}
+                                          onPress={() =>
+                                            setDedupeConflictChoice(
+                                              conflict().id,
+                                              "keep-source",
+                                            )
+                                          }
+                                        />
+                                      </View>
+                                    </View>
+                                  </If>
+                                </View>
+                              );
+                            }}
+                          </Each>
+                        </View>
+                      </If>
+
+                      <View class="flex-row flex-wrap items-center justify-end gap-2 border-t border-border pt-2.5">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          testID="dedupe-cancel-btn"
+                          label={t("dedupe.cancel")}
+                          onPress={() => cancelNormalizeRuleChange()}
+                        />
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          testID="dedupe-apply-btn"
+                          label={
+                            plan().summary.conflictCount > 0
+                              ? t("dedupe.confirmApply")
+                              : t("dedupe.apply")
+                          }
+                          onPress={() => {
+                            void applyNormalizeRuleChange();
+                          }}
+                        />
+                      </View>
+                    </View>
+                  )}
+                </If>
+
+                {/* Persisted rollback snapshot banner */}
+                <If when={latestDedupeRollback()}>
+                  {(snap) => (
+                    <View
+                      testID="dedupe-rollback-banner"
+                      class="mt-3 flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-secondary/60 px-3 py-2.5"
+                    >
+                      <View class="min-w-0 flex-1 gap-0.5">
+                        <Text class="text-xs font-medium text-foreground">
+                          {t("dedupe.rollbackTitle", {
+                            time: formatRelativeTime(snap().appliedAt),
+                          })}
+                        </Text>
+                        <Text class="text-xs text-muted-foreground">
+                          {t("dedupe.rollbackSummary", {
+                            migrated: snap().summary.autoMigratedCount,
+                            resolved: snap().summary.resolvedConflictCount,
+                            steps: dedupeRollbackHistory().length,
+                          })}
+                        </Text>
+                      </View>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        testID="dedupe-rollback-btn"
+                        label={t("dedupe.rollbackBtn")}
+                        onPress={() => {
+                          void rollbackNormalizeRuleChange();
+                        }}
+                      />
+                    </View>
+                  )}
+                </If>
               </View>
             </View>
           </If>

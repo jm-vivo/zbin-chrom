@@ -25,6 +25,79 @@ export const DEFAULT_NORMALIZE_OPTIONS: NormalizeOptions = {
   trackingParams: DEFAULT_TRACKING_PARAMS,
 };
 
+/**
+ * Validates and fills missing fields in a persisted `NormalizeOptions` object.
+ */
+export function sanitizeNormalizeOptions(raw: unknown): NormalizeOptions {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      ...DEFAULT_NORMALIZE_OPTIONS,
+      trackingParams: [...DEFAULT_TRACKING_PARAMS],
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  const bool = (key: keyof NormalizeOptions, fallback: boolean): boolean =>
+    typeof obj[key] === "boolean" ? (obj[key] as boolean) : fallback;
+
+  let trackingParams: string[] = [...DEFAULT_TRACKING_PARAMS];
+  if (Array.isArray(obj.trackingParams)) {
+    const cleaned = obj.trackingParams
+      .filter((p): p is string => typeof p === "string")
+      .map((p) => p.trim().toLowerCase())
+      .filter((p) => p.length > 0);
+    trackingParams = Array.from(new Set(cleaned));
+  }
+
+  return {
+    stripWww: bool("stripWww", DEFAULT_NORMALIZE_OPTIONS.stripWww),
+    stripDefaultPort: bool(
+      "stripDefaultPort",
+      DEFAULT_NORMALIZE_OPTIONS.stripDefaultPort,
+    ),
+    stripTrailingSlash: bool(
+      "stripTrailingSlash",
+      DEFAULT_NORMALIZE_OPTIONS.stripTrailingSlash,
+    ),
+    stripFragment: bool(
+      "stripFragment",
+      DEFAULT_NORMALIZE_OPTIONS.stripFragment,
+    ),
+    stripTrackingParams: bool(
+      "stripTrackingParams",
+      DEFAULT_NORMALIZE_OPTIONS.stripTrackingParams,
+    ),
+    sortQueryParams: bool(
+      "sortQueryParams",
+      DEFAULT_NORMALIZE_OPTIONS.sortQueryParams,
+    ),
+    trackingParams,
+  };
+}
+
+/**
+ * Compares two `NormalizeOptions` values for effective equality.
+ */
+export function normalizeOptionsEqual(
+  a: NormalizeOptions,
+  b: NormalizeOptions,
+): boolean {
+  if (
+    a.stripWww !== b.stripWww ||
+    a.stripDefaultPort !== b.stripDefaultPort ||
+    a.stripTrailingSlash !== b.stripTrailingSlash ||
+    a.stripFragment !== b.stripFragment ||
+    a.stripTrackingParams !== b.stripTrackingParams ||
+    a.sortQueryParams !== b.sortQueryParams
+  ) {
+    return false;
+  }
+  if (a.trackingParams.length !== b.trackingParams.length) return false;
+  for (let i = 0; i < a.trackingParams.length; i += 1) {
+    if (a.trackingParams[i] !== b.trackingParams[i]) return false;
+  }
+  return true;
+}
+
 function isTrackingParam(key: string, trackingSet: Set<string>): boolean {
   const lower = key.toLowerCase();
   if (lower.startsWith("utm_")) return true;

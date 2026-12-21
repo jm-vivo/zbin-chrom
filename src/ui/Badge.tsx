@@ -3,6 +3,7 @@ import type { BrowserKind } from "../core/types";
 import { SourceDot } from "./SourceDot";
 
 export function Badge(props: {
+  testID?: string;
   label: string;
   browser?: BrowserKind;
   variant?: "default" | "accent" | "warning" | "destructive" | "popover";
@@ -11,6 +12,7 @@ export function Badge(props: {
   const variant = () => props.variant ?? "default";
   return (
     <View
+      testID={props.testID}
       role={props.onPress ? "button" : undefined}
       onPress={props.onPress}
       class="flex-row items-center gap-1.5 rounded-(--radius) border px-1.5 py-0.5"

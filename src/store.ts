@@ -51,6 +51,14 @@ import {
   buildMergePlan,
   type DuplicateGroup,
 } from "./core/dedupe";
+import {
+  applyDedupeMigrationPlan,
+  cloneUserData,
+  planDedupeMigration,
+  type DedupeConflictResolution,
+  type DedupeMigrationPlan,
+  type DedupeRollbackSnapshot,
+} from "./core/dedupe-migration";
 import { discoverSources } from "./core/discovery";
 import { toNetscapeHtml } from "./core/exporter";
 import { materializeExtensionBundle } from "./core/extension-bundle";
@@ -58,10 +66,17 @@ import { fnv1aHex } from "./core/hash";
 import { parseNetscapeHtml } from "./core/html-importer";
 import { openInSource } from "./core/launcher";
 import { buildLibrary, findDuplicates } from "./core/library";
-import { DEFAULT_NORMALIZE_OPTIONS } from "./core/normalize";
 import {
+  DEFAULT_NORMALIZE_OPTIONS,
+  normalizeOptionsEqual,
+} from "./core/normalize";
+import {
+  loadAppSettings,
+  loadDedupeRollbackHistory,
   loadProviderInstances,
   loadUserData,
+  saveAppSettings,
+  saveDedupeRollbackHistory,
   saveProviderInstances,
   saveUserData,
   writeBackupFile,
@@ -141,7 +156,11 @@ const _recentOpenedIds = signal<string[]>([]);
 const _syncIntervalSec = signal<number>(60);
 const _normalizeOptions = signal<NormalizeOptions>({
   ...DEFAULT_NORMALIZE_OPTIONS,
+  trackingParams: [...DEFAULT_NORMALIZE_OPTIONS.trackingParams],
 });
+const _pendingNormalizeOptions = signal<NormalizeOptions | null>(null);
+const _dedupeConflictChoices = signal<Record<string, DedupeConflictResolution>>({});
+const _dedupeRollbackHistory = signal<DedupeRollbackSnapshot[]>([]);
 const _searchFocusTick = signal<number>(0);
 const _bridgeStatus = signal<"stopped" | "running">("stopped");
 const _extensionDir = signal<string | null>(null);
@@ -174,6 +193,9 @@ const _aiPendingPlan = signal<AiOrganizePlan | null>(null);
 
 let _initializedUserData = false;
 let _initializedProviders = false;
+let _initializedSettings = false;
+let _initializedDedupeRollback = false;
+let _settingsDirtyBeforeInit = false;
 let _persistTimer: number | undefined;
 let _persistProvidersTimer: number | undefined;
 let _toastTimer: number | undefined;
@@ -378,6 +400,45 @@ export function syncIntervalSec(): number {
 
 export function normalizeOptions(): NormalizeOptions {
   return _normalizeOptions();
+}
+
+export function pendingNormalizeOptions(): NormalizeOptions | null {
+  return _pendingNormalizeOptions();
+}
+
+export function effectivePreviewNormalizeOptions(): NormalizeOptions {
+  return _pendingNormalizeOptions() ?? _normalizeOptions();
+}
+
+const _pendingNormalizePreview = computed<DedupeMigrationPlan | null>(() => {
+  const next = _pendingNormalizeOptions();
+  if (!next) return null;
+  const current = _normalizeOptions();
+  if (normalizeOptionsEqual(current, next)) return null;
+  return planDedupeMigration(_rawBookmarks(), _userData(), current, next);
+});
+
+export function pendingNormalizePreview(): DedupeMigrationPlan | null {
+  return _pendingNormalizePreview();
+}
+
+export function dedupeConflictChoices(): Record<
+  string,
+  DedupeConflictResolution
+> {
+  return _dedupeConflictChoices();
+}
+
+export function dedupeRollbackHistory(): DedupeRollbackSnapshot[] {
+  return _dedupeRollbackHistory();
+}
+
+export function latestDedupeRollback(): DedupeRollbackSnapshot | null {
+  return _dedupeRollbackHistory()[0] ?? null;
+}
+
+export function canRollbackNormalize(): boolean {
+  return _dedupeRollbackHistory().length > 0;
 }
 
 export function searchFocusTick(): number {
@@ -680,6 +741,14 @@ function schedulePersist(): void {
   }, 500);
 }
 
+async function flushUserDataPersist(): Promise<void> {
+  if (_persistTimer !== undefined) {
+    clearTimeout(_persistTimer);
+    _persistTimer = undefined;
+  }
+  await saveUserData(untracked(() => _userData()));
+}
+
 function updateItemMeta(
   id: string,
   updater: (prev: UserItemMeta) => UserItemMeta,
@@ -937,11 +1006,179 @@ export function setSyncIntervalSec(sec: number): void {
   _syncIntervalSec.set(Math.max(15, sec));
 }
 
+export function proposeNormalizeOptions(
+  patch: Partial<NormalizeOptions>,
+): void {
+  const current = untracked(() => _normalizeOptions());
+  const base = untracked(() => _pendingNormalizeOptions()) ?? current;
+  const next: NormalizeOptions = {
+    ...base,
+    ...patch,
+    trackingParams: patch.trackingParams
+      ? [...patch.trackingParams]
+      : [...base.trackingParams],
+  };
+
+  if (normalizeOptionsEqual(current, next)) {
+    batch(() => {
+      _pendingNormalizeOptions.set(null);
+      _dedupeConflictChoices.set({});
+    });
+    return;
+  }
+
+  batch(() => {
+    _pendingNormalizeOptions.set(next);
+    _dedupeConflictChoices.set({});
+  });
+}
+
 export function setNormalizeOption<K extends keyof NormalizeOptions>(
   key: K,
   value: NormalizeOptions[K],
 ): void {
-  _normalizeOptions.update((prev) => ({ ...prev, [key]: value }));
+  proposeNormalizeOptions({ [key]: value } as Partial<NormalizeOptions>);
+}
+
+export function setDedupeConflictChoice(
+  conflictId: string,
+  resolution: DedupeConflictResolution,
+): void {
+  _dedupeConflictChoices.update((prev) => ({
+    ...prev,
+    [conflictId]: resolution,
+  }));
+}
+
+export function cancelNormalizeRuleChange(): void {
+  batch(() => {
+    _pendingNormalizeOptions.set(null);
+    _dedupeConflictChoices.set({});
+  });
+}
+
+/**
+ * Applies the pending deduplication rule change with a mandatory pre-migration
+ * rollback snapshot + JSON backup, migrating unambiguous metadata automatically
+ * and applying explicit conflict resolutions without silent overwrites.
+ */
+export async function applyNormalizeRuleChange(): Promise<boolean> {
+  const current = untracked(() => _normalizeOptions());
+  const next = untracked(() => _pendingNormalizeOptions());
+  if (!next || normalizeOptionsEqual(current, next)) {
+    cancelNormalizeRuleChange();
+    return false;
+  }
+
+  const prevUserData = untracked(() => _userData());
+  const plan = planDedupeMigration(
+    untracked(() => _rawBookmarks()),
+    prevUserData,
+    current,
+    next,
+  );
+  const resolutions = untracked(() => _dedupeConflictChoices());
+  const { nextUserData, resolvedConflictCount } = applyDedupeMigrationPlan(
+    prevUserData,
+    plan,
+    resolutions,
+  );
+
+  let backupPath: string | null = null;
+  try {
+    const backupJson = exportBackupJson({
+      sources: untracked(() => _sources()),
+      userData: prevUserData,
+      rules: [...DEFAULT_AUTO_TAG_RULES],
+    });
+    backupPath = await writeBackupFile(backupJson);
+  } catch {
+    // Non-fatal in headless tests or restricted environments
+  }
+
+  const appliedAt = Date.now();
+  const snapshot: DedupeRollbackSnapshot = {
+    id: `dedupe-${appliedAt}-${fnv1aHex(JSON.stringify(next))}`,
+    appliedAt,
+    fromOptions: {
+      ...current,
+      trackingParams: [...current.trackingParams],
+    },
+    toOptions: {
+      ...next,
+      trackingParams: [...next.trackingParams],
+    },
+    prevUserData: cloneUserData(prevUserData),
+    backupPath,
+    summary: {
+      splitCount: plan.summary.splitCount,
+      mergeCount: plan.summary.mergeCount,
+      autoMigratedCount: plan.summary.autoMigratedCount,
+      conflictCount: plan.summary.conflictCount,
+      resolvedConflictCount,
+    },
+  };
+
+  _settingsDirtyBeforeInit = true;
+  const nextHistory = [snapshot, ...untracked(() => _dedupeRollbackHistory())].slice(
+    0,
+    10,
+  );
+  batch(() => {
+    _normalizeOptions.set(snapshot.toOptions);
+    _userData.set(nextUserData);
+    _dedupeRollbackHistory.set(nextHistory);
+    _pendingNormalizeOptions.set(null);
+    _dedupeConflictChoices.set({});
+    _selectedId.set(null);
+  });
+
+  await Promise.all([
+    saveAppSettings({ normalizeOptions: snapshot.toOptions }),
+    flushUserDataPersist(),
+    saveDedupeRollbackHistory(nextHistory),
+  ]);
+
+  showToast(
+    t("toast.dedupeApplied", {
+      migrated: plan.summary.autoMigratedCount,
+      resolved: resolvedConflictCount,
+    }),
+  );
+  return true;
+}
+
+/**
+ * Rolls back the most recent deduplication rule change, restoring both the
+ * prior `NormalizeOptions` and exact pre-migration `UserData` snapshot.
+ */
+export async function rollbackNormalizeRuleChange(): Promise<boolean> {
+  const history = untracked(() => _dedupeRollbackHistory());
+  const latest = history[0];
+  if (!latest) return false;
+
+  const remaining = history.slice(1);
+  _settingsDirtyBeforeInit = true;
+  batch(() => {
+    _normalizeOptions.set({
+      ...latest.fromOptions,
+      trackingParams: [...latest.fromOptions.trackingParams],
+    });
+    _userData.set(cloneUserData(latest.prevUserData));
+    _dedupeRollbackHistory.set(remaining);
+    _pendingNormalizeOptions.set(null);
+    _dedupeConflictChoices.set({});
+    _selectedId.set(null);
+  });
+
+  await Promise.all([
+    saveAppSettings({ normalizeOptions: latest.fromOptions }),
+    flushUserDataPersist(),
+    saveDedupeRollbackHistory(remaining),
+  ]);
+
+  showToast(t("toast.dedupeRolledBack"));
+  return true;
 }
 
 export function setAppLocale(next: "zh-CN" | "en"): void {
@@ -962,6 +1199,22 @@ export async function syncAll(options?: {
       _initializedUserData = true;
       if (Object.keys(loaded).length > 0) {
         _userData.update((prev) => ({ ...loaded, ...prev }));
+      }
+    }
+    if (!_initializedSettings) {
+      const loadedSettings = await loadAppSettings();
+      _initializedSettings = true;
+      if (!_settingsDirtyBeforeInit) {
+        _normalizeOptions.set(loadedSettings.normalizeOptions);
+      }
+    }
+    if (!_initializedDedupeRollback) {
+      const loadedRollback = await loadDedupeRollbackHistory();
+      _initializedDedupeRollback = true;
+      if (loadedRollback.length > 0) {
+        _dedupeRollbackHistory.update((prev) =>
+          prev.length > 0 ? prev : loadedRollback,
+        );
       }
     }
     if (!_initializedProviders) {
