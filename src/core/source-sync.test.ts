@@ -3,7 +3,9 @@ import { fnv1aHex } from "./hash";
 import {
   deriveOverallSyncStatus,
   describeSourceStatus,
+  rawBookmarksEqual,
   reconcileSources,
+  sourcesEqual,
 } from "./source-sync";
 import type { RawBookmark, Source } from "./types";
 
@@ -298,5 +300,54 @@ describe("source-sync reconciler", () => {
     expect(failed.state).toBe("error");
     expect(failed.retainingSnapshot).toBe(true);
     expect(failed.lastError?.message).toBe("bad json");
+  });
+
+  test("preserveUnchangedLocalTimestamps keeps unchanged local source timestamps stable on background passes", () => {
+    const prevChrome = makeLocalSource("chrome:Default", "/chrome/Default/Bookmarks", T1);
+    const prevEdge = makeLocalSource("edge:Default", "/edge/Default/Bookmarks", T1);
+    const bmChrome = makeBookmark("chrome:Default", "c1", "https://chrome.example");
+    const bmEdge = makeBookmark("edge:Default", "e1", "https://edge.example");
+
+    const pass = reconcileSources({
+      now: T2,
+      prevSources: [prevChrome, prevEdge],
+      prevRawBookmarks: [bmChrome, bmEdge],
+      discoveredLocalSources: [
+        { ...prevChrome, mtimeMs: T1 + 0.456 },
+        { ...prevEdge, mtimeMs: T2 },
+      ],
+      localReadResults: new Map([
+        ["chrome:Default", { ok: true as const, bookmarks: [bmChrome] }],
+        [
+          "edge:Default",
+          {
+            ok: true as const,
+            bookmarks: [
+              bmEdge,
+              makeBookmark("edge:Default", "e2", "https://edge-new.example"),
+            ],
+          },
+        ],
+      ]),
+      discoveryErrors: [],
+      injectedSources: [],
+      injectedRawBookmarks: [],
+      importedSources: [],
+      importedRawBookmarks: [],
+      preserveUnchangedLocalTimestamps: true,
+    });
+
+    const chrome = pass.sources.find((s) => s.id === "chrome:Default")!;
+    const edge = pass.sources.find((s) => s.id === "edge:Default")!;
+    expect(chrome.lastSyncedAt).toBe(T1);
+    expect(chrome.lastReadAt).toBe(T1);
+    expect(edge.lastSyncedAt).toBe(T2);
+    expect(edge.lastReadAt).toBe(T2);
+
+    // Structural equality helpers detect identical vs changed sources and bookmarks accurately
+    expect(sourcesEqual([chrome, edge], [{ ...chrome }, { ...edge }])).toBe(true);
+    expect(sourcesEqual([chrome], [{ ...chrome, alias: "Custom" }])).toBe(false);
+    expect(rawBookmarksEqual([bmChrome], [{ ...bmChrome, folderPath: ["书签栏"] }])).toBe(true);
+    expect(rawBookmarksEqual([bmChrome], [{ ...bmChrome, title: "Edited" }])).toBe(false);
   });
 });

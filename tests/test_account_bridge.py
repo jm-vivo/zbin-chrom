@@ -607,6 +607,32 @@ function bootProfile(storage, account, bookmarks, request = global.fetch) {
         self.assertEqual(amb_path.stat().st_mtime_ns, amb_mtime)
         self.assertEqual(state_path.stat().st_mtime_ns, state_mtime)
 
+        # 7. Unchanged background triggers and repeated /health pings do NOT churn extension-connection.json or extension-runtime.json
+        conn_path = self.injected_dir.parent / "extension-connection.json"
+        rt_path = self.injected_dir.parent / "extension-runtime.json"
+        _, _ = http_json(f"{base_url}/health?client=extension&browser=chrome&extVersion=0.2.0")
+        conn_mtime_1 = conn_path.stat().st_mtime_ns
+        rt_mtime_1 = rt_path.stat().st_mtime_ns
+        conn_before = json.loads(conn_path.read_text("utf-8"))
+        time.sleep(0.02)
+        _, _ = http_json(f"{base_url}/health?client=extension&browser=chrome&extVersion=0.2.0")
+        _, noop_alarm = http_json(
+            f"{base_url}/api/v2/inject",
+            {
+                **base_payload,
+                "trigger": "alarm",
+                "syncedAt": sync_2 + 180_000,
+                "bookmarks": make_tree([
+                    {"id": "1", "title": "One", "url": "https://one.dev"},
+                    {"id": "2", "title": "Two", "url": "https://two.dev"},
+                ]),
+            },
+        )
+        self.assertTrue(noop_alarm["unchanged"])
+        self.assertEqual(conn_path.stat().st_mtime_ns, conn_mtime_1)
+        self.assertEqual(rt_path.stat().st_mtime_ns, rt_mtime_1)
+        self.assertEqual(json.loads(conn_path.read_text("utf-8")), conn_before)
+
     def test_extension_background_triggers_for_startup_and_alarm(self):
         node = shutil.which("node")
         if not node:
@@ -618,6 +644,8 @@ const bgCode = process.env.BG_CODE;
 let onStartup = null;
 let onAlarm = null;
 const triggers = [];
+const badgeCalls = [];
+const stored = { profileId: "prof_trig", autoSync: true, lastSyncAt: 1000 };
 const chrome = {
   runtime: {
     lastError: null,
@@ -637,16 +665,31 @@ const chrome = {
   identity: { getProfileUserInfo(a, b) { (typeof a === "function" ? a : b)({ email: "", id: "" }); } },
   storage: {
     local: {
-      async get() { return { profileId: "prof_trig", autoSync: true, lastSyncAt: 1000 }; },
-      async set() {},
+      async get() { return { ...stored }; },
+      async set(patch) { Object.assign(stored, patch); },
     },
   },
-  action: { async setBadgeBackgroundColor() {}, async setBadgeText() {} },
+  action: {
+    async setBadgeBackgroundColor() {},
+    async setBadgeText(arg) { badgeCalls.push(arg.text); },
+  },
 };
 const fakeFetch = async (_url, init) => {
   const body = JSON.parse(init.body);
   triggers.push(body.trigger);
-  return { ok: true, status: 200, async json() { return { ok: true, bookmarkCount: 0, migration: { status: "none" } }; } };
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        ok: true,
+        unchanged: true,
+        syncedAt: 1000,
+        bookmarkCount: 0,
+        migration: { status: "none" },
+      };
+    },
+  };
 };
 const fn = new Function("chrome", "navigator", "fetch", "setTimeout", "clearTimeout", "importScripts", "getXStatus", bgCode);
 fn(chrome, { userAgent: "Mozilla/5.0 Chrome/131.0.0.0" }, fakeFetch, () => 1, () => {}, () => {}, async () => null);
@@ -654,6 +697,9 @@ fn(chrome, { userAgent: "Mozilla/5.0 Chrome/131.0.0.0" }, fakeFetch, () => 1, ()
   await onStartup();
   await onAlarm({ name: "zbin-chrom-periodic-sync" });
   assert.deepStrictEqual(triggers, ["startup", "alarm"]);
+  // Unchanged background triggers must preserve prior lastSyncAt and never flash toolbar badge
+  assert.strictEqual(stored.lastSyncAt, 1000);
+  assert.deepStrictEqual(badgeCalls, []);
 })().catch((e) => { console.error(e); process.exit(1); });
 """
         subprocess.check_output([node, "-e", node_script], env=dict(os.environ, BG_CODE=bg_source), text=True, timeout=10)

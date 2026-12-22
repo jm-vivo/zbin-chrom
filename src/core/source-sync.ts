@@ -42,6 +42,12 @@ export interface ReconcileInput {
   importedSources: readonly Source[];
   importedRawBookmarks: readonly RawBookmark[];
   importedErrors?: readonly SourceLoadError[];
+  /**
+   * When true (background/extension-received passes), local sources that were already healthy
+   * and whose mtime & bookmark list did not change preserve their prior `lastReadAt`/`lastSyncedAt`
+   * so unrelated polls never falsely advance local timestamps or trigger store re-renders.
+   */
+  preserveUnchangedLocalTimestamps?: boolean;
 }
 
 export interface ReconcileResult {
@@ -123,6 +129,124 @@ function buildErrorRecord(prev: Source, error: SourceError): Source {
       ...(prev.autoSync !== undefined ? { autoSyncEnabled: prev.autoSync } : {}),
     },
   };
+}
+
+export function rawBookmarksEqual(
+  a: readonly RawBookmark[],
+  b: readonly RawBookmark[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.sourceId !== y.sourceId ||
+      x.guid !== y.guid ||
+      x.title !== y.title ||
+      x.url !== y.url ||
+      x.dateAdded !== y.dateAdded ||
+      (x.dateLastUsed ?? 0) !== (y.dateLastUsed ?? 0) ||
+      x.folderPath.length !== y.folderPath.length
+    ) {
+      return false;
+    }
+    for (let j = 0; j < x.folderPath.length; j += 1) {
+      if (x.folderPath[j] !== y.folderPath[j]) return false;
+    }
+    if (Boolean(x.xPost) !== Boolean(y.xPost)) return false;
+    if (
+      x.xPost &&
+      y.xPost &&
+      (x.xPost.id !== y.xPost.id ||
+        x.xPost.author !== y.xPost.author ||
+        x.xPost.text !== y.xPost.text ||
+        x.xPost.publishedAt !== y.xPost.publishedAt)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stringArraysEqual(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  for (let i = 0; i < la; i += 1) {
+    if (a![i] !== b![i]) return false;
+  }
+  return true;
+}
+
+function sourceErrorsEqual(
+  a: SourceError | undefined,
+  b: SourceError | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.code === b.code && a.message === b.message && a.at === b.at;
+}
+
+export function sourcesEqual(
+  a: readonly Source[],
+  b: readonly Source[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i]!;
+    const y = b[i]!;
+    if (
+      x.id !== y.id ||
+      x.browser !== y.browser ||
+      x.profileDir !== y.profileDir ||
+      x.profileId !== y.profileId ||
+      x.accountId !== y.accountId ||
+      x.identityKind !== y.identityKind ||
+      x.name !== y.name ||
+      x.alias !== y.alias ||
+      x.account !== y.account ||
+      x.gaiaName !== y.gaiaName ||
+      x.channel !== y.channel ||
+      x.origin !== y.origin ||
+      x.bookmarksPath !== y.bookmarksPath ||
+      x.enabled !== y.enabled ||
+      x.syncedAt !== y.syncedAt ||
+      x.receivedAt !== y.receivedAt ||
+      x.importedAt !== y.importedAt ||
+      x.lastReadAt !== y.lastReadAt ||
+      x.lastSyncedAt !== y.lastSyncedAt ||
+      x.mtimeMs !== y.mtimeMs ||
+      x.autoSync !== y.autoSync ||
+      x.contentHash !== y.contentHash ||
+      x.importFileName !== y.importFileName ||
+      x.importFilePath !== y.importFilePath ||
+      x.lastRawCount !== y.lastRawCount ||
+      x.extensionVersion !== y.extensionVersion ||
+      !stringArraysEqual(x.migratedFrom, y.migratedFrom)
+    ) {
+      return false;
+    }
+    const sx = x.syncStatus;
+    const sy = y.syncStatus;
+    if (sx !== sy) {
+      if (!sx || !sy) return false;
+      if (
+        sx.state !== sy.state ||
+        sx.lastSuccessAt !== sy.lastSuccessAt ||
+        sx.autoSyncEnabled !== sy.autoSyncEnabled ||
+        !sourceErrorsEqual(sx.lastError, sy.lastError)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function buildSuccessRecord(
@@ -254,7 +378,29 @@ export function reconcileSources(input: ReconcileInput): ReconcileResult {
       continue;
     }
 
-    localOut.push(buildSuccessRecord({ ...s, origin: "local" }, prev, now));
+    const prevHealthy =
+      Boolean(prev) &&
+      prev!.syncStatus?.state !== "error" &&
+      typeof (prev!.lastReadAt ?? prev!.lastSyncedAt) === "number" &&
+      (prev!.lastReadAt ?? prev!.lastSyncedAt)! > 0;
+    const unchangedLocal =
+      Boolean(input.preserveUnchangedLocalTimestamps) &&
+      prevHealthy &&
+      prev!.mtimeMs !== undefined &&
+      s.mtimeMs !== undefined &&
+      Math.floor(prev!.mtimeMs) === Math.floor(s.mtimeMs) &&
+      rawBookmarksEqual(prevBmBySource.get(s.id) ?? [], readResult.bookmarks);
+    const localSuccessAt = unchangedLocal
+      ? (prev!.lastReadAt ?? prev!.lastSyncedAt ?? now)
+      : now;
+
+    localOut.push(
+      buildSuccessRecord(
+        { ...s, origin: "local", lastReadAt: localSuccessAt },
+        prev,
+        localSuccessAt,
+      ),
+    );
     rawOut.push(...readResult.bookmarks);
     succeededCount += 1;
   }

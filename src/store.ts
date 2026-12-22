@@ -236,7 +236,9 @@ import { createIndex, matchSourceIdsForQuery, search } from "./core/search";
 import {
   deriveOverallSyncStatus,
   normalizeSourceError,
+  rawBookmarksEqual,
   reconcileSources,
+  sourcesEqual,
   type SourceLoadError,
   type SourceSyncSummary,
 } from "./core/source-sync";
@@ -450,6 +452,7 @@ const _activePage = signal<AppPage>("library");
 const _sortBy = signal<SortField>("dateAdded");
 const _tagTreeSort = signal<TagTreeSortMode>("count");
 const _selectedId = signal<string | null>(null);
+const _selectionScrollTick = signal<number>(0);
 const _selectedOccurrence = signal<{
   itemId: string;
   occurrence: OccurrenceRef;
@@ -565,6 +568,7 @@ let _initializedProviders = false;
 let _initializedOnboarding = false;
 let _initializedSourcePrefs = false;
 let _initializedSourceAliases = false;
+let _initializedBackups = false;
 let _persistAliasesTimer: number | undefined;
 let _sourcePrefs: SourceVisibilityPrefs = {};
 let _sourcePrefsWriteQueue: Promise<void> = Promise.resolve();
@@ -579,6 +583,16 @@ let _persistBridgeCountsTimer: number | undefined;
 let _toastTimer: number | undefined;
 let _launchSeq = 0;
 let _lastInjectedSignature = "";
+let _lastBridgeConfigJson = "";
+let _lastBridgeCountsJson = "";
+let _refreshInFlight: Promise<boolean> | null = null;
+let _queuedRefresh: {
+  options: RefreshLibraryOptions;
+  resolvers: Array<(ok: boolean) => void>;
+} | null = null;
+let _pollInjectedInFlight = false;
+let _pollSourceInFlight = false;
+let _storeEpoch = 0;
 let _waitingForPermission = false;
 let _activeAiHandle: AiRunHandle | null = null;
 let _shortcutAttemptId = 0;
@@ -682,14 +696,18 @@ export function isExtensionSourceOutdated(source: Source): boolean {
   }).needsReload;
 }
 
-async function syncBridgeConfig(): Promise<void> {
-  await writeBridgeConfig({
+async function syncBridgeConfig(force = false): Promise<void> {
+  const payload = {
     locale: appLocale(),
     desktopVersion: DESKTOP_APP_VERSION,
     diskExtensionVersion: _extensionDiskVersion(),
     minExtensionVersion: MIN_COMPATIBLE_EXTENSION_VERSION,
     schemaVersion: EXTENSION_SCHEMA_VERSION,
-  });
+  };
+  const serialized = JSON.stringify(payload);
+  if (!force && serialized === _lastBridgeConfigJson) return;
+  const ok = await writeBridgeConfig(payload);
+  if (ok) _lastBridgeConfigJson = serialized;
 }
 
 export function pendingMigrations(): LegacyMigrationReview[] {
@@ -843,10 +861,12 @@ export function setSettingsSection(section: SettingsSection): void {
 }
 
 export function openProviderSettings(id?: string): void {
+  const changed = untracked(() => _activePage()) !== "settings";
   batch(() => {
     if (id) _selectedProviderId.set(id);
     _settingsSection.set("providers");
     _activePage.set("settings");
+    if (changed) clearTransientToast();
   });
   if (untracked(() => _aiProvidersCheckedAt()) === null) {
     void refreshAiProviders();
@@ -854,9 +874,11 @@ export function openProviderSettings(id?: string): void {
 }
 
 export function openBackupRecoverySettings(): void {
+  const changed = untracked(() => _activePage()) !== "settings";
   batch(() => {
     _settingsSection.set("general");
     _activePage.set("settings");
+    if (changed) clearTransientToast();
   });
   void refreshBackupRecords();
 }
@@ -1106,6 +1128,10 @@ export function selectedId(): string | null {
   return _selectedId();
 }
 
+export function selectionScrollTick(): number {
+  return _selectionScrollTick();
+}
+
 export function mainOpen(): boolean {
   return _mainOpen();
 }
@@ -1180,10 +1206,12 @@ export function clearQuickShortcutError(): void {
 }
 
 export function openShortcutSettings(): void {
+  const changed = untracked(() => _activePage()) !== "settings";
   batch(() => {
     _quickOpen.set(false);
     _settingsSection.set("general");
     _activePage.set("settings");
+    if (changed) clearTransientToast();
   });
   showMainWindow("settings");
 }
@@ -1496,6 +1524,11 @@ const _enabledSourceIds = computed(
   () => new Set(_sources().filter((s) => s.enabled).map((s) => s.id)),
 );
 
+const _effectiveSourceFilter = computed<string | null>(() => {
+  const id = _sourceFilter();
+  return id && _enabledSourceIds().has(id) ? id : null;
+});
+
 const _enabledCanonicalIds = computed<ReadonlySet<string>>(() => {
   const enabled = _enabledSourceIds();
   const filteredRaw = _rawBookmarks().filter((b) => enabled.has(b.sourceId));
@@ -1710,7 +1743,12 @@ function schedulePersistBridgeCounts(): void {
   _persistBridgeCountsTimer = setTimeout(() => {
     _persistBridgeCountsTimer = undefined;
     if (untracked(() => _bridgeStatus()) !== "ready") return;
-    void saveBridgeCountSummary(untracked(() => _countSummary()));
+    const summary = untracked(() => _countSummary());
+    const serialized = JSON.stringify(summary);
+    if (serialized === _lastBridgeCountsJson) return;
+    void saveBridgeCountSummary(summary).then((ok) => {
+      if (ok) _lastBridgeCountsJson = serialized;
+    });
   }, 150) as unknown as number;
 }
 
@@ -2346,8 +2384,7 @@ export function setQuickQuery(value: string): void {
 }
 
 export function sourceFilter(): string | null {
-  const id = _sourceFilter();
-  return id && _enabledSourceIds().has(id) ? id : null;
+  return _effectiveSourceFilter();
 }
 
 export function setSourceFilter(id: string | null): void {
@@ -2509,18 +2546,24 @@ export function setAddSourceOpen(open: boolean): void {
 }
 
 export function openAddSourceFlow(): void {
+  const changed = untracked(() => _activePage()) !== "sources";
   batch(() => {
     _firstSyncNotice.set(null);
     _addSourceOpen.set(true);
     _activePage.set("sources");
+    if (changed) clearTransientToast();
   });
 }
 
 export function startSearchingFromNotice(): void {
+  const changed =
+    untracked(() => _activePage()) !== "library" ||
+    untracked(() => _activeView()) !== "all";
   batch(() => {
     _firstSyncNotice.set(null);
     _activePage.set("library");
     _activeView.set("all");
+    if (changed) clearTransientToast();
   });
   requestSearchFocus();
 }
@@ -2634,6 +2677,7 @@ export function setMainOpen(open: boolean): void {
  * Reopens the main window if closed, or restores & focuses it if minimized/hidden behind other apps.
  */
 export function showMainWindow(page?: AppPage): void {
+  const changed = Boolean(page) && untracked(() => _activePage()) !== page;
   batch(() => {
     if (page) {
       if (page === "organize") {
@@ -2641,6 +2685,7 @@ export function showMainWindow(page?: AppPage): void {
       }
       _aiConfirmOpen.set(false);
       _activePage.set(page);
+      if (changed) clearTransientToast();
     }
     _mainOpen.set(true);
   });
@@ -2686,7 +2731,10 @@ export function moveSelection(delta: number): void {
       ? 0
       : Math.max(0, Math.min(list.length - 1, idx + delta));
   const nextId = list[nextIdx]!.item.id;
-  setSelectedId(nextId);
+  batch(() => {
+    setSelectedId(nextId);
+    _selectionScrollTick.update((n) => n + 1);
+  });
 }
 
 export async function setSourceEnabled(
@@ -3400,21 +3448,69 @@ export interface RefreshLibraryOptions {
   readInjectedSig?: typeof readInjectedSignature;
 }
 
-/**
- * Re-reads local direct-read browser Bookmarks files, already-received extension snapshots,
- * and already-imported static file caches on this device (one-way, read-only).
- * Never overwrites or advances an extension source's `syncedAt`/`receivedAt` or a file source's `importedAt`.
- */
-export async function refreshLibrary(
-  options?: RefreshLibraryOptions,
-): Promise<void> {
-  if (untracked(() => _syncStatus()) === "syncing") return;
-  _syncStatus.set("syncing");
+const REFRESH_REASON_PRIORITY: Record<RefreshReason, number> = {
+  background: 1,
+  "extension-received": 2,
+  startup: 3,
+  manual: 4,
+};
+
+function mergeQueuedRefreshOptions(
+  current: RefreshLibraryOptions,
+  incoming: RefreshLibraryOptions,
+): RefreshLibraryOptions {
+  const curReason: RefreshReason = current.reason ?? "manual";
+  const nextReason: RefreshReason = incoming.reason ?? "manual";
+  const pickIncomingReason =
+    REFRESH_REASON_PRIORITY[nextReason] >= REFRESH_REASON_PRIORITY[curReason];
+  const mergedReason = pickIncomingReason ? nextReason : curReason;
+  const mergedSilent =
+    mergedReason === "manual"
+      ? Boolean(
+          (curReason === "manual" ? current.silent : true) &&
+            (nextReason === "manual" ? incoming.silent : true),
+        )
+      : Boolean(current.silent && incoming.silent);
+
+  return {
+    ...current,
+    ...incoming,
+    reason: mergedReason,
+    silent: mergedSilent,
+  };
+}
+
+function jsonStructurallyEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function isAwaitingOnboardingFirstBatch(): boolean {
+  return (
+    untracked(() => _installAwaitingSince()) !== null &&
+    !untracked(() => installProgress().firstBatchReceived)
+  );
+}
+
+async function executeRefreshPass(
+  options: RefreshLibraryOptions | undefined,
+  epoch: number,
+): Promise<boolean> {
   const reason: RefreshReason = options?.reason ?? "manual";
+  const isBackgroundReason =
+    reason === "background" || reason === "extension-received";
+  const showRefreshingState =
+    reason === "manual" || (reason === "startup" && !_hasCompletedInitialSync);
+
+  if (showRefreshingState) {
+    _syncStatus.set("syncing");
+  }
 
   try {
     if (!_initializedUserData) {
       const loaded = await loadUserData(options?.dataDirOverride);
+      if (epoch !== _storeEpoch) return false;
       _initializedUserData = true;
       if (Object.keys(loaded).length > 0) {
         _userData.update((prev) => ({ ...loaded, ...prev }));
@@ -3422,6 +3518,7 @@ export async function refreshLibrary(
     }
     if (!_initializedSettings) {
       const loadedSettings = await loadAppSettings();
+      if (epoch !== _storeEpoch) return false;
       _initializedSettings = true;
       if (!_settingsDirtyBeforeInit) {
         _normalizeOptions.set(loadedSettings.normalizeOptions);
@@ -3429,6 +3526,7 @@ export async function refreshLibrary(
     }
     if (!_initializedDedupeRollback) {
       const loadedRollback = await loadDedupeRollbackHistory();
+      if (epoch !== _storeEpoch) return false;
       _initializedDedupeRollback = true;
       if (loadedRollback.length > 0) {
         _dedupeRollbackHistory.update((prev) =>
@@ -3436,12 +3534,16 @@ export async function refreshLibrary(
         );
       }
     }
-    void refreshBackupRecords();
+    if (!_initializedBackups) {
+      _initializedBackups = true;
+      void refreshBackupRecords();
+    }
     if (!_initializedProviders) {
       const loaded = await loadAndMigrateProviderInstances({
         credentialManager: _credentialManager,
       });
       await xAssistant.load();
+      if (epoch !== _storeEpoch) return false;
       _initializedProviders = true;
       batch(() => {
         _aiProviderInstances.set(loaded.instances);
@@ -3466,6 +3568,7 @@ export async function refreshLibrary(
 
     if (!_initializedOnboarding) {
       const loadedSession = await loadOnboardingSession();
+      if (epoch !== _storeEpoch) return false;
       _initializedOnboarding = true;
       if (loadedSession) {
         _onboardingSession.set(loadedSession);
@@ -3474,11 +3577,13 @@ export async function refreshLibrary(
     }
     if (!_initializedSourcePrefs) {
       const loadedPrefs = await loadSourcePrefs(options?.dataDirOverride);
+      if (epoch !== _storeEpoch) return false;
       _initializedSourcePrefs = true;
       _sourcePrefs = { ...loadedPrefs, ..._sourcePrefs };
     }
     if (!_initializedSourceAliases) {
       const loadedAliases = await loadSourceAliases(options?.dataDirOverride);
+      if (epoch !== _storeEpoch) return false;
       _initializedSourceAliases = true;
       if (Object.keys(loadedAliases).length > 0) {
         _sourceAliases.update((prev) => ({ ...loadedAliases, ...prev }));
@@ -3487,51 +3592,171 @@ export async function refreshLibrary(
 
     const prevSources = untracked(() => _sources());
     const prevRawBookmarks = untracked(() => _rawBookmarks());
-    const discoverFn = options?.discover ?? discoverSources;
+    const prevDiscoveryErrors = untracked(() => _discoveryErrors());
+    const prevSyncSummary = untracked(() => _syncSummary());
+    const prevDisconnected = untracked(() => _disconnectedSources());
+    const prevPendingMigrations = untracked(() => _pendingMigrations());
+    const prevRecoveryPoints = untracked(() => _importRecoveryPoints());
+    const prevExtConn = untracked(() => _extensionConnection());
+    const prevRuntimeReport = untracked(() => _extensionRuntimeReport());
+
     const loadInjectedFn = options?.loadInjected ?? loadInjectedAccounts;
-    const loadImportedFn = options?.loadImported ?? loadImportedSources;
-    const [discovered, injected, imported, recoveryPoints, extConn, disconnected, diskVer, runtimeReport] = await Promise.all([
-      discoverFn(),
-      loadInjectedFn(options?.dataDirOverride),
-      loadImportedFn(options?.dataDirOverride),
-      loadImportRecoveryPoints(options?.dataDirOverride),
-      readExtensionConnection(options?.dataDirOverride),
-      loadDisconnectedSources(options?.dataDirOverride),
-      readDiskExtensionVersion(options?.dataDirOverride),
-      loadExtensionRuntimeReport(options?.dataDirOverride),
-    ]);
+    const canReuseNonInjected =
+      reason === "extension-received" &&
+      _hasCompletedInitialSync &&
+      !options?.discover &&
+      !options?.loadImported;
 
     const now = options?.now ?? Date.now();
-    const localReadResults = new Map<
-      string,
-      { ok: true; bookmarks: RawBookmark[] } | { ok: false; error: { code: string; message: string; at: number } }
-    >();
-    for (const s of discovered.sources) {
-      try {
-        const text = await fs.readFile(s.bookmarksPath, "utf8");
-        localReadResults.set(s.id, { ok: true, bookmarks: parseBookmarksJson(text, s.id) });
-      } catch (err) {
-        localReadResults.set(s.id, {
-          ok: false,
-          error: normalizeSourceError(err, now, "E_READ_FAILED"),
-        });
-      }
-    }
+    let discoveredErrors: DiscoveryError[] = prevDiscoveryErrors;
+    let discoveredLocalCount = 0;
+    let injected: Awaited<ReturnType<typeof loadInjectedFn>>;
+    let recoveryPoints = prevRecoveryPoints;
+    let extConn: ExtensionConnectionState | null = prevExtConn;
+    let disconnected: DisconnectedSourceRecord[] = prevDisconnected;
+    let diskVer: string | null = null;
+    let runtimeReport: ExtensionRuntimeReport | null = prevRuntimeReport;
+    let reconciled: ReturnType<typeof reconcileSources>;
 
-    const reconciled = reconcileSources({
-      now,
-      prevSources,
-      prevRawBookmarks,
-      discoveredLocalSources: discovered.sources,
-      localReadResults,
-      discoveryErrors: discovered.errors,
-      injectedSources: injected.sources,
-      injectedRawBookmarks: injected.rawBookmarks,
-      injectedErrors: injected.errors ?? [],
-      importedSources: imported.sources,
-      importedRawBookmarks: imported.rawBookmarks,
-      importedErrors: "errors" in imported && Array.isArray(imported.errors) ? imported.errors : [],
-    });
+    if (canReuseNonInjected) {
+      [injected, extConn, disconnected, diskVer, runtimeReport] = await Promise.all([
+        loadInjectedFn(options?.dataDirOverride),
+        readExtensionConnection(options?.dataDirOverride),
+        loadDisconnectedSources(options?.dataDirOverride),
+        readDiskExtensionVersion(options?.dataDirOverride),
+        loadExtensionRuntimeReport(options?.dataDirOverride),
+      ]);
+      if (epoch !== _storeEpoch) return false;
+
+      const prevInjectedSources = prevSources.filter(
+        (s) => s.origin === "extension" || s.origin === "x",
+      );
+      const prevInjectedIds = new Set(prevInjectedSources.map((s) => s.id));
+      const prevInjectedRaw = prevRawBookmarks.filter((b) =>
+        prevInjectedIds.has(b.sourceId),
+      );
+      const prevNonInjectedSources = prevSources.filter(
+        (s) => s.origin !== "extension" && s.origin !== "x",
+      );
+      const prevNonInjectedIds = new Set(prevNonInjectedSources.map((s) => s.id));
+      const prevNonInjectedRaw = prevRawBookmarks.filter((b) =>
+        prevNonInjectedIds.has(b.sourceId),
+      );
+
+      const injectedReconciled = reconcileSources({
+        now,
+        prevSources: prevInjectedSources,
+        prevRawBookmarks: prevInjectedRaw,
+        discoveredLocalSources: [],
+        localReadResults: new Map(),
+        discoveryErrors: [],
+        injectedSources: injected.sources,
+        injectedRawBookmarks: injected.rawBookmarks,
+        injectedErrors: injected.errors ?? [],
+        importedSources: [],
+        importedRawBookmarks: [],
+        importedErrors: [],
+      });
+
+      const combinedSources = [
+        ...injectedReconciled.sources,
+        ...prevNonInjectedSources,
+      ];
+      const combinedRaw = [
+        ...injectedReconciled.rawBookmarks,
+        ...prevNonInjectedRaw,
+      ];
+      const preservedUnmapped = (prevSyncSummary?.unmappedErrors ?? []).filter(
+        (e) =>
+          !e.sourceId?.startsWith("ext:") &&
+          !e.path.includes("/injected/"),
+      );
+      const combinedUnmapped = [
+        ...injectedReconciled.summary.unmappedErrors,
+        ...preservedUnmapped,
+      ];
+      let succeededCount = 0;
+      const failedSourceIds: string[] = [];
+      for (const s of combinedSources) {
+        if (s.syncStatus?.state === "error") failedSourceIds.push(s.id);
+        else if (s.syncStatus?.state === "ok" || (s.lastSyncedAt ?? 0) > 0) {
+          succeededCount += 1;
+        }
+      }
+      const failedCount = failedSourceIds.length + combinedUnmapped.length;
+      const overallStatus = deriveOverallSyncStatus(
+        combinedSources,
+        combinedUnmapped.length,
+      );
+      reconciled = {
+        sources: combinedSources,
+        rawBookmarks: combinedRaw,
+        summary: {
+          succeededCount,
+          failedCount,
+          failedSourceIds,
+          unmappedErrors: combinedUnmapped,
+          at: prevSyncSummary?.at ?? now,
+        },
+        overallStatus,
+        anySucceeded: succeededCount > 0,
+      };
+    } else {
+      const discoverFn = options?.discover ?? discoverSources;
+      const loadImportedFn = options?.loadImported ?? loadImportedSources;
+      let discovered: Awaited<ReturnType<typeof discoverFn>>;
+      let imported: Awaited<ReturnType<typeof loadImportedFn>>;
+      [discovered, injected, imported, recoveryPoints, extConn, disconnected, diskVer, runtimeReport] =
+        await Promise.all([
+          discoverFn(),
+          loadInjectedFn(options?.dataDirOverride),
+          loadImportedFn(options?.dataDirOverride),
+          loadImportRecoveryPoints(options?.dataDirOverride),
+          readExtensionConnection(options?.dataDirOverride),
+          loadDisconnectedSources(options?.dataDirOverride),
+          readDiskExtensionVersion(options?.dataDirOverride),
+          loadExtensionRuntimeReport(options?.dataDirOverride),
+        ]);
+      if (epoch !== _storeEpoch) return false;
+
+      discoveredErrors = discovered.errors;
+      discoveredLocalCount = discovered.sources.length;
+      const localReadResults = new Map<
+        string,
+        { ok: true; bookmarks: RawBookmark[] } | { ok: false; error: { code: string; message: string; at: number } }
+      >();
+      for (const s of discovered.sources) {
+        try {
+          const text = await fs.readFile(s.bookmarksPath, "utf8");
+          localReadResults.set(s.id, { ok: true, bookmarks: parseBookmarksJson(text, s.id) });
+        } catch (err) {
+          localReadResults.set(s.id, {
+            ok: false,
+            error: normalizeSourceError(err, now, "E_READ_FAILED"),
+          });
+        }
+      }
+      if (epoch !== _storeEpoch) return false;
+
+      reconciled = reconcileSources({
+        now,
+        prevSources,
+        prevRawBookmarks,
+        discoveredLocalSources: discovered.sources,
+        localReadResults,
+        discoveryErrors: discovered.errors,
+        injectedSources: injected.sources,
+        injectedRawBookmarks: injected.rawBookmarks,
+        injectedErrors: injected.errors ?? [],
+        importedSources: imported.sources,
+        importedRawBookmarks: imported.rawBookmarks,
+        importedErrors:
+          "errors" in imported && Array.isArray(imported.errors)
+            ? imported.errors
+            : [],
+        preserveUnchangedLocalTimestamps: isBackgroundReason,
+      });
+    }
 
     const aliasMap = untracked(() => _sourceAliases());
     const mergedSources = reconciled.sources
@@ -3553,43 +3778,81 @@ export async function refreshLibrary(
     );
 
     _lastInjectedSignature = injected.signature;
-    if (discovered.sources.length > 0) {
+    if (discoveredLocalCount > 0) {
       _waitingForPermission = false;
     }
 
+    const sourcesChanged = !sourcesEqual(prevSources, mergedSources);
+    const rawChanged = !rawBookmarksEqual(prevRawBookmarks, allRaw);
+    const disconnectedChanged = !jsonStructurallyEqual(prevDisconnected, disconnected);
+    const discoveryErrorsChanged = !jsonStructurallyEqual(prevDiscoveryErrors, discoveredErrors);
+    const nextMigrations = injected.pendingMigrations ?? [];
+    const migrationsChanged = !jsonStructurallyEqual(prevPendingMigrations, nextMigrations);
+    const recoveryChanged = !jsonStructurallyEqual(prevRecoveryPoints, recoveryPoints);
+    const summaryChanged =
+      !prevSyncSummary ||
+      prevSyncSummary.succeededCount !== reconciled.summary.succeededCount ||
+      prevSyncSummary.failedCount !== reconciled.summary.failedCount ||
+      !jsonStructurallyEqual(prevSyncSummary.failedSourceIds, reconciled.summary.failedSourceIds) ||
+      !jsonStructurallyEqual(prevSyncSummary.unmappedErrors, reconciled.summary.unmappedErrors);
+    const extConnChanged = !jsonStructurallyEqual(prevExtConn, extConn);
+    const runtimeReportChanged =
+      prevRuntimeReport?.version !== runtimeReport?.version ||
+      prevRuntimeReport?.browser !== runtimeReport?.browser;
+    const shouldAdvanceRefreshedAt =
+      reason === "manual" ||
+      reason === "startup" ||
+      untracked(() => _lastSyncedAt()) === null;
     const prevSourceCount = prevSources.length;
     const prevItemCount = untracked(() => _items().length);
+    const shouldTickInstallClock = isAwaitingOnboardingFirstBatch();
+
     batch(() => {
-      _disconnectedSources.set(disconnected);
-      _sources.set(mergedSources);
-      if (!sourceFilter()) setSourceFilter(null);
-      _rawBookmarks.set(allRaw);
-      _discoveryErrors.set(discovered.errors);
-      _pendingMigrations.set(injected.pendingMigrations ?? []);
-      _importRecoveryPoints.set(recoveryPoints);
-      _syncSummary.set(reconciled.summary);
+      if (disconnectedChanged) _disconnectedSources.set(disconnected);
+      if (sourcesChanged) _sources.set(mergedSources);
+      const curFilter = untracked(() => _sourceFilter());
       if (
-        reason === "manual" ||
-        reason === "startup" ||
-        untracked(() => _lastSyncedAt()) === null
+        curFilter !== null &&
+        !mergedSources.some((s) => s.id === curFilter && s.enabled)
       ) {
+        _sourceFilter.set(null);
+      }
+      if (rawChanged) _rawBookmarks.set(allRaw);
+      if (discoveryErrorsChanged) _discoveryErrors.set(discoveredErrors);
+      if (migrationsChanged) _pendingMigrations.set(nextMigrations);
+      if (recoveryChanged) _importRecoveryPoints.set(recoveryPoints);
+      if (summaryChanged || reason === "manual" || reason === "startup") {
+        _syncSummary.set(reconciled.summary);
+      }
+      if (shouldAdvanceRefreshedAt) {
         _lastSyncedAt.set(now);
       }
-      _syncStatus.set(overallStatus);
-      _extensionConnection.set(extConn);
-      if (diskVer) _extensionDiskVersion.set(diskVer);
-      _extensionRuntimeReport.set(runtimeReport);
-      _installClockTick.set(now);
+      if (untracked(() => _syncStatus()) !== overallStatus) {
+        _syncStatus.set(overallStatus);
+      }
+      if (extConnChanged) _extensionConnection.set(extConn);
+      if (diskVer && diskVer !== untracked(() => _extensionDiskVersion())) {
+        _extensionDiskVersion.set(diskVer);
+      }
+      if (runtimeReportChanged) _extensionRuntimeReport.set(runtimeReport);
+      if (shouldTickInstallClock) _installClockTick.set(now);
     });
+
     void syncBridgeConfig();
-    schedulePersistBridgeCounts();
-    void xAssistant.refresh();
+    if (sourcesChanged || rawChanged) {
+      schedulePersistBridgeCounts();
+    }
+    if (sourcesChanged || rawChanged || reason === "startup" || reason === "manual") {
+      void xAssistant.refresh();
+    }
 
     if (injected.rawBookmarks.length > 0) {
-      _installChecks.update((prev) => ({
-        ...prev,
-        firstBatchCheck: { status: "succeeded", checkedAt: now },
-      }));
+      if (untracked(() => _installChecks().firstBatchCheck.status) !== "succeeded") {
+        _installChecks.update((prev) => ({
+          ...prev,
+          firstBatchCheck: { status: "succeeded", checkedAt: now },
+        }));
+      }
       resolveStuckPoint("await_connection", "retry", now);
       resolveStuckPoint("first_batch", "retry", now);
       if (untracked(() => _onboardingSession()).completionMethod !== "extension") {
@@ -3621,7 +3884,8 @@ export async function refreshLibrary(
     }
     _hasCompletedInitialSync = true;
 
-    if (!options?.silent) {
+    const suppressToast = Boolean(options?.silent) || isBackgroundReason;
+    if (!suppressToast) {
       if (reconciled.summary.failedCount > 0) {
         showToast(
           t("toast.syncPartial", {
@@ -3644,9 +3908,75 @@ export async function refreshLibrary(
         }
       }
     }
+    return true;
   } catch {
-    _syncStatus.set("error");
+    if (epoch !== _storeEpoch) return false;
+    if (showRefreshingState || untracked(() => _sources()).length === 0) {
+      _syncStatus.set("error");
+    }
+    return false;
   }
+}
+
+async function runSerializedRefresh(
+  options?: RefreshLibraryOptions,
+): Promise<boolean> {
+  if (_refreshInFlight) {
+    return new Promise<boolean>((resolve) => {
+      const incoming = options ?? {};
+      if (!_queuedRefresh) {
+        _queuedRefresh = {
+          options: { ...incoming },
+          resolvers: [resolve],
+        };
+      } else {
+        _queuedRefresh.options = mergeQueuedRefreshOptions(
+          _queuedRefresh.options,
+          incoming,
+        );
+        _queuedRefresh.resolvers.push(resolve);
+      }
+    });
+  }
+
+  const epoch = _storeEpoch;
+  let runPromise!: Promise<boolean>;
+  runPromise = (async () => {
+    let firstResult = false;
+    try {
+      firstResult = await executeRefreshPass(options, epoch);
+      while (_queuedRefresh && epoch === _storeEpoch) {
+        const next = _queuedRefresh;
+        _queuedRefresh = null;
+        const ok = await executeRefreshPass(next.options, epoch);
+        for (const resolve of next.resolvers) resolve(ok);
+      }
+      return firstResult;
+    } finally {
+      if (_refreshInFlight === runPromise) {
+        _refreshInFlight = null;
+      }
+      if (_queuedRefresh && epoch !== _storeEpoch) {
+        const dropped = _queuedRefresh;
+        _queuedRefresh = null;
+        for (const resolve of dropped.resolvers) resolve(false);
+      }
+    }
+  })();
+
+  _refreshInFlight = runPromise;
+  return runPromise;
+}
+
+/**
+ * Re-reads local direct-read browser Bookmarks files, already-received extension snapshots,
+ * and already-imported static file caches on this device (one-way, read-only).
+ * Never overwrites or advances an extension source's `syncedAt`/`receivedAt` or a file source's `importedAt`.
+ */
+export async function refreshLibrary(
+  options?: RefreshLibraryOptions,
+): Promise<void> {
+  await runSerializedRefresh(options);
 }
 
 export const syncAll = refreshLibrary;
@@ -3850,115 +4180,128 @@ export async function pollInjectedChanges(
     | "readInjectedSig"
   >,
 ): Promise<boolean> {
-  const now = options?.now ?? Date.now();
-  _installClockTick.set(now);
-
-  if (untracked(() => _syncStatus() === "syncing")) return false;
-
-  const readSig = options?.readInjectedSig ?? readInjectedSignature;
-  const [sig, extConn] = await Promise.all([
-    readSig(options?.dataDirOverride),
-    readExtensionConnection(options?.dataDirOverride),
-  ]);
-  const prevConn = untracked(() => _extensionConnection());
-  if (
-    extConn?.connectedAt !== prevConn?.connectedAt ||
-    extConn?.lastInjectedAt !== prevConn?.lastInjectedAt ||
-    extConn?.lastInjectedBookmarkCount !== prevConn?.lastInjectedBookmarkCount
-  ) {
-    _extensionConnection.set(extConn);
-    if (extConn?.connectedAt) {
-      resolveStuckPoint("await_connection", "retry", now);
+  if (_pollInjectedInFlight || _refreshInFlight !== null) return false;
+  _pollInjectedInFlight = true;
+  const epoch = _storeEpoch;
+  try {
+    const now = options?.now ?? Date.now();
+    if (isAwaitingOnboardingFirstBatch()) {
+      _installClockTick.set(now);
     }
+
+    const readSig = options?.readInjectedSig ?? readInjectedSignature;
+    const [sig, extConn] = await Promise.all([
+      readSig(options?.dataDirOverride),
+      readExtensionConnection(options?.dataDirOverride),
+    ]);
+    if (epoch !== _storeEpoch) return false;
+
+    const prevConn = untracked(() => _extensionConnection());
     if (
-      extConn?.lastInjectedAt &&
-      (extConn.lastInjectedBookmarkCount ?? 0) === 0
+      extConn?.connectedAt !== prevConn?.connectedAt ||
+      extConn?.browser !== prevConn?.browser ||
+      extConn?.lastInjectedAt !== prevConn?.lastInjectedAt ||
+      extConn?.lastInjectedBookmarkCount !== prevConn?.lastInjectedBookmarkCount ||
+      extConn?.lastInjectedSourceId !== prevConn?.lastInjectedSourceId
     ) {
-      recordStuckPoint("first_batch", "zero_bookmarks", now);
+      _extensionConnection.set(extConn);
+      if (extConn?.connectedAt) {
+        resolveStuckPoint("await_connection", "retry", now);
+      }
+      if (
+        extConn?.lastInjectedAt &&
+        (extConn.lastInjectedBookmarkCount ?? 0) === 0
+      ) {
+        recordStuckPoint("first_batch", "zero_bookmarks", now);
+      }
     }
-  }
 
-  if (sig !== _lastInjectedSignature) {
-    const isInitialSync = !_hasCompletedInitialSync;
-    _lastInjectedSignature = sig;
-    if (sig.length > 0 && !isInitialSync) {
-      await refreshLibrary({
-        reason: "extension-received",
-        dataDirOverride: options?.dataDirOverride,
-        now: options?.now,
-        discover: options?.discover,
-        loadInjected: options?.loadInjected,
-        loadImported: options?.loadImported,
-      });
-      return true;
-    }
-    await refreshLibrary({
-      silent: true,
-      reason: isInitialSync ? "startup" : "background",
-      dataDirOverride: options?.dataDirOverride,
-      now: options?.now,
-      discover: options?.discover,
-      loadInjected: options?.loadInjected,
-      loadImported: options?.loadImported,
-    });
-    return true;
-  }
-
-  const awaiting = untracked(() => _installAwaitingSince());
-  if (awaiting !== null && now - awaiting >= FIRST_BATCH_WAIT_TIMEOUT_MS) {
-    const progress = untracked(() => installProgress());
-    if (!progress.firstBatchReceived && progress.firstBatchReason) {
-      recordStuckPoint("first_batch", progress.firstBatchReason, now);
-    }
-  }
-
-  // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
-  if (_waitingForPermission) {
-    const discovered = await (options?.discover ?? discoverSources)();
-    if (discovered.sources.length > 0) {
-      _waitingForPermission = false;
-      await refreshLibrary({
+    if (sig !== _lastInjectedSignature) {
+      const isInitialSync = !_hasCompletedInitialSync;
+      const ok = await runSerializedRefresh({
         silent: true,
-        reason: "background",
+        reason:
+          sig.length > 0 && !isInitialSync
+            ? "extension-received"
+            : isInitialSync
+              ? "startup"
+              : "background",
         dataDirOverride: options?.dataDirOverride,
         now: options?.now,
         discover: options?.discover,
         loadInjected: options?.loadInjected,
         loadImported: options?.loadImported,
       });
-      return true;
+      return ok;
     }
-  }
-  return false;
-}
 
-export async function pollSourceChanges(
-  options?: Pick<RefreshLibraryOptions, "dataDirOverride" | "now" | "discover">,
-): Promise<boolean> {
-  if (untracked(() => _syncStatus() === "syncing")) return false;
-  const current = untracked(() => _sources());
-  if (current.length === 0) return false;
+    const awaiting = untracked(() => _installAwaitingSince());
+    if (awaiting !== null && now - awaiting >= FIRST_BATCH_WAIT_TIMEOUT_MS) {
+      const progress = untracked(() => installProgress());
+      if (!progress.firstBatchReceived && progress.firstBatchReason) {
+        recordStuckPoint("first_batch", progress.firstBatchReason, now);
+      }
+    }
 
-  for (const src of current) {
-    if (!src.enabled) continue;
-    if (src.origin && src.origin !== "local") continue;
-    try {
-      const stats = await fs.stat(src.bookmarksPath);
-      if (src.mtimeMs !== undefined && stats.mtimeMs !== src.mtimeMs) {
-        await refreshLibrary({
+    // If user clicked "Open System Privacy Settings", auto-check whether local discovery unlocked
+    if (_waitingForPermission) {
+      const discovered = await (options?.discover ?? discoverSources)();
+      if (epoch !== _storeEpoch) return false;
+      if (discovered.sources.length > 0) {
+        _waitingForPermission = false;
+        return await runSerializedRefresh({
           silent: true,
           reason: "background",
           dataDirOverride: options?.dataDirOverride,
           now: options?.now,
           discover: options?.discover,
+          loadInjected: options?.loadInjected,
+          loadImported: options?.loadImported,
         });
-        return true;
       }
-    } catch {
-      // Ignore transient stat failures during background polling
     }
+    return false;
+  } finally {
+    _pollInjectedInFlight = false;
   }
-  return false;
+}
+
+export async function pollSourceChanges(
+  options?: Pick<RefreshLibraryOptions, "dataDirOverride" | "now" | "discover">,
+): Promise<boolean> {
+  if (_pollSourceInFlight || _refreshInFlight !== null) return false;
+  _pollSourceInFlight = true;
+  const epoch = _storeEpoch;
+  try {
+    const current = untracked(() => _sources());
+    if (current.length === 0) return false;
+
+    for (const src of current) {
+      if (!src.enabled) continue;
+      if (src.origin && src.origin !== "local") continue;
+      try {
+        const stats = await fs.stat(src.bookmarksPath);
+        if (epoch !== _storeEpoch) return false;
+        const recoveredFromError = src.syncStatus?.state === "error";
+        const mtimeChanged =
+          src.mtimeMs !== undefined && stats.mtimeMs !== src.mtimeMs;
+        if (recoveredFromError || mtimeChanged) {
+          return await runSerializedRefresh({
+            silent: true,
+            reason: "background",
+            dataDirOverride: options?.dataDirOverride,
+            now: options?.now,
+            discover: options?.discover,
+          });
+        }
+      } catch {
+        // Ignore transient stat failures during background polling
+      }
+    }
+    return false;
+  } finally {
+    _pollSourceInFlight = false;
+  }
 }
 
 export async function openExtensionFolder(options?: {
@@ -7312,14 +7655,40 @@ export async function reloadUserDataFromDiskForTesting(): Promise<UserData> {
 }
 
 export function resetStoreForTesting(): void {
+  _storeEpoch += 1;
   clearPersistTimer();
   if (_toastTimer !== undefined) {
     clearTimeout(_toastTimer);
     _toastTimer = undefined;
   }
+  if (_persistBridgeCountsTimer !== undefined) {
+    clearTimeout(_persistBridgeCountsTimer);
+    _persistBridgeCountsTimer = undefined;
+  }
+  if (_queuedRefresh) {
+    const dropped = _queuedRefresh;
+    _queuedRefresh = null;
+    for (const resolve of dropped.resolvers) resolve(false);
+  }
+  _refreshInFlight = null;
+  _pollInjectedInFlight = false;
+  _pollSourceInFlight = false;
   deferredEdits.length = 0;
   _initializedUserData = false;
   _initializedProviders = false;
+  _initializedOnboarding = false;
+  _initializedSourcePrefs = false;
+  _initializedSourceAliases = false;
+  _initializedBackups = false;
+  _initializedSettings = false;
+  _initializedDedupeRollback = false;
+  _settingsDirtyBeforeInit = false;
+  _hasCompletedInitialSync = false;
+  _sourcePrefs = {};
+  _lastInjectedSignature = "";
+  _lastBridgeConfigJson = "";
+  _lastBridgeCountsJson = "";
+  _waitingForPermission = false;
   _userDataRevision = 0;
   _lastSavedRevision = 0;
   _persistDebounceMs = 300;
@@ -7331,6 +7700,7 @@ export function resetStoreForTesting(): void {
   _pendingRestoreBackup = null;
   batch(() => {
     _sources.set([]);
+    _disconnectedSources.set([]);
     _rawBookmarks.set([]);
     _userData.set({});
     _healthMap.set({});
@@ -7340,6 +7710,20 @@ export function resetStoreForTesting(): void {
     _sourceFilter.set(null);
     _activePage.set("library");
     _selectedId.set(null);
+    _selectionScrollTick.set(0);
+    _selectedOccurrence.set(null);
+    _syncStatus.set("idle");
+    _lastSyncedAt.set(null);
+    _syncSummary.set(null);
+    _discoveryErrors.set([]);
+    _pendingMigrations.set([]);
+    _extensionConnection.set(null);
+    _extensionRuntimeReport.set(null);
+    _installAwaitingSince.set(null);
+    _firstSyncNotice.set(null);
+    _addSourceOpen.set(false);
+    _retryingSourceIds.set({});
+    _sourceToggleErrors.set({});
     _toast.set(null);
     _organizeOptions.set({ ...DEFAULT_ORGANIZE_OPTIONS });
     _duplicateChoices.set({});

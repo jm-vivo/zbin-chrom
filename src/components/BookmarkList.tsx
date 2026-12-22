@@ -1,4 +1,4 @@
-import { computed, effect, List, signal, Text, View, type ListRef } from "nsh";
+import { computed, effect, List, signal, Text, untracked, View, type ListRef } from "nsh";
 import { t, type TranslationKey } from "nsh/i18n";
 import { TAG_TONE_LABELS, type TagTone } from "../core/tag-tone";
 import type { LibraryItem, Occurrence, SearchHit, SortField } from "../core/types";
@@ -12,6 +12,7 @@ import {
   results,
   searchFocusTick,
   selectedItem,
+  selectionScrollTick,
   setActivePage,
   setActiveView,
   setQuery,
@@ -76,10 +77,34 @@ export function BookmarkList() {
   let list: ListRef | undefined;
   let offset = 0;
   let height = 0;
+  let lastScrollTick = untracked(selectionScrollTick);
+  let prevSource = untracked(sourceFilter);
+  let prevView = untracked(activeView);
+  let prevSort = untracked(sortBy);
+  let prevQuery = untracked(query);
 
+  // Only reset expanded rows or list scroll when the user explicitly changes view/filter/sort/query,
+  // never when background polls or refreshes update underlying data.
   effect(() => {
-    sourceFilter();
-    expandedVariantIds.set(new Set());
+    const nextSource = sourceFilter();
+    const nextView = activeView();
+    const nextSort = sortBy();
+    const nextQuery = query();
+    const scopeChanged = nextSource !== prevSource || nextView !== prevView;
+    const listQueryChanged =
+      scopeChanged || nextSort !== prevSort || nextQuery !== prevQuery;
+    prevSource = nextSource;
+    prevView = nextView;
+    prevSort = nextSort;
+    prevQuery = nextQuery;
+
+    if (scopeChanged) {
+      expandedVariantIds.set(new Set());
+    }
+    if (listQueryChanged) {
+      offset = 0;
+      list?.scrollToOffset({ offset: 0, animated: false });
+    }
   });
 
   const toggleExpandedVariants = (itemId: string) => {
@@ -122,10 +147,19 @@ export function BookmarkList() {
   });
 
   // Keep keyboard navigation and the fixed inspector in agreement as the list scrolls.
+  // Only scroll on explicit keyboard navigation (selectionScrollTick), never when
+  // background polls or refreshes recompute displayRows, so manual scrolling stays put.
   effect(() => {
-    const selected = selectedItem()?.id;
-    if (!list || !selected) return;
-    const rows = displayRows();
+    const tick = selectionScrollTick();
+    if (tick === 0 || tick === lastScrollTick) {
+      lastScrollTick = tick;
+      return;
+    }
+    lastScrollTick = tick;
+    if (!list) return;
+    const selected = untracked(() => selectedItem()?.id);
+    if (!selected) return;
+    const rows = untracked(displayRows);
     const index = rows.findIndex(
       (row) => row.kind === "item" && row.hit.item.id === selected,
     );

@@ -1,8 +1,20 @@
+import { signal } from "nsh";
 import { t } from "nsh/i18n";
 
-export function formatRelativeTime(timestampMs: number, nowMs: number = Date.now()): string {
+const _relativeTimeClock = signal<number>(Date.now());
+
+/**
+ * Advances the reactive relative-time clock so UI labels like "刚刚" / "5 分钟前"
+ * update periodically without triggering any data refresh or list recomputation.
+ */
+export function tickRelativeTimeClock(nowMs: number = Date.now()): void {
+  _relativeTimeClock.set(nowMs);
+}
+
+export function formatRelativeTime(timestampMs: number, nowMs?: number): string {
   if (!timestampMs || timestampMs <= 0) return "";
-  const diffSec = Math.max(0, Math.floor((nowMs - timestampMs) / 1000));
+  const effectiveNow = nowMs ?? Math.max(_relativeTimeClock(), Date.now());
+  const diffSec = Math.max(0, Math.floor((effectiveNow - timestampMs) / 1000));
   if (diffSec < 60) return t("time.now");
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return t("time.minutes", { count: diffMin });

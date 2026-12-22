@@ -399,7 +399,7 @@ export function SettingsPage() {
                     {t("settings.keyMigrationBannerBody")}
                   </Text>
                   <View class="flex-row flex-wrap gap-1.5">
-                    <Each of={pendingLegacyMigrationProviders()}>
+                    <Each of={pendingLegacyMigrationProviders()} key={(inst) => inst.id}>
                       {(failedInst) => (
                         <Button
                           testID={`jump-failed-migration-${failedInst().id}`}
@@ -418,7 +418,7 @@ export function SettingsPage() {
 
               {/* Unified Provider Instance List Card */}
               <View class="overflow-hidden rounded-(--radius) border border-border bg-card">
-                <Each of={aiProviderInstances()}>
+                <Each of={aiProviderInstances()} key={(inst) => inst.id}>
                   {(inst) => {
                     const status = () => aiProviderStatuses()[inst().id];
                     const selected = () => selectedProvider()?.id === inst().id;
@@ -1379,7 +1379,7 @@ export function SettingsPage() {
                               count: plan().conflicts.length,
                             })}
                           </Text>
-                          <Each of={plan().conflicts}>
+                          <Each of={plan().conflicts} key={(conflict) => conflict.id}>
                             {(conflict) => {
                               const currentChoice = () =>
                                 activeResolutionFor(conflict());
@@ -2177,7 +2177,7 @@ export function SettingsPage() {
                   }
                 >
                   <View class="gap-2">
-                    <Each of={backupRecords()}>
+                    <Each of={backupRecords()} key={(rec) => rec.id}>
                       {(rec) => {
                         const isConfirming = () =>
                           confirmingRestoreId() === rec().id;
