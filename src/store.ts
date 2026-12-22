@@ -38,10 +38,13 @@ import {
   applyAiOrganizePlan,
   AI_ORGANIZE_PRESETS,
   type AiOrganizePreset,
+  extractAiSummary,
+  hasAiSummaryLine,
   prepareAiChanges,
   removeItemsFromAiPlan,
   revertAiOrganizePlan,
   selectAiOrganizePlan,
+  setManualAiSummary,
   type AiOrganizePlan,
   type AiOrganizeScope,
   type AiProviderChoice,
@@ -2926,15 +2929,117 @@ export function renameTagGroupGlobal(
 }
 
 export function setNote(id: string, note: string): void {
-  updateItemMeta(id, (prev) => ({ ...prev, note }));
+  updateItemMeta(id, (prev) => {
+    const hadAi = hasAiSummaryLine(prev.note);
+    const hasAi = hasAiSummaryLine(note);
+    const summaryChanged =
+      hadAi && (!hasAi || extractAiSummary(prev.note) !== extractAiSummary(note));
+    return {
+      ...prev,
+      note,
+      ...(summaryChanged ? { summaryManual: true } : {}),
+    };
+  });
 }
 
-export function setCustomTitle(id: string, title: string): void {
+export function setManualSummary(id: string, summary: string): void {
+  updateItemMeta(
+    id,
+    (prev) => ({
+      ...prev,
+      note: setManualAiSummary(prev.note, summary),
+      summaryManual: true,
+    }),
+    { immediate: true },
+  );
+}
+
+export function unlockSummary(id: string): void {
+  updateItemMeta(
+    id,
+    (prev) => {
+      const next = { ...prev };
+      delete next.summaryManual;
+      return next;
+    },
+    { immediate: true },
+  );
+}
+
+export function isItemSummaryManual(id: string): boolean {
+  return Boolean(_userData()[id]?.summaryManual);
+}
+
+export function isItemTitleManual(id: string, postHash?: string): boolean {
+  const meta = _userData()[id];
+  if (!meta) return false;
+  return postHash
+    ? Boolean(meta.xManualTitleHashes?.includes(postHash))
+    : Boolean(meta.titleManual);
+}
+
+export function setCustomTitle(
+  id: string,
+  title: string,
+  opts?: { postHash?: string },
+): void {
   const trimmed = title.trim();
-  updateItemMeta(id, (prev) => ({
-    ...prev,
-    title: trimmed || undefined,
-  }));
+  if (!trimmed) {
+    resetCustomTitle(id, opts);
+    return;
+  }
+  const postHash = opts?.postHash;
+  updateItemMeta(
+    id,
+    (prev) => {
+      if (postHash) {
+        return {
+          ...prev,
+          xTitles: { ...prev.xTitles, [postHash]: trimmed },
+          xManualTitleHashes: [
+            ...new Set([...(prev.xManualTitleHashes ?? []), postHash]),
+          ],
+        };
+      }
+      return {
+        ...prev,
+        title: trimmed,
+        titleManual: true,
+      };
+    },
+    { immediate: true },
+  );
+}
+
+export function resetCustomTitle(
+  id: string,
+  opts?: { postHash?: string },
+): void {
+  const postHash = opts?.postHash;
+  updateItemMeta(
+    id,
+    (prev) => {
+      const next = { ...prev };
+      if (postHash) {
+        if (next.xTitles) {
+          const xTitles = { ...next.xTitles };
+          delete xTitles[postHash];
+          if (Object.keys(xTitles).length > 0) next.xTitles = xTitles;
+          else delete next.xTitles;
+        }
+        if (next.xManualTitleHashes) {
+          const filtered = next.xManualTitleHashes.filter((h) => h !== postHash);
+          if (filtered.length > 0) next.xManualTitleHashes = filtered;
+          else delete next.xManualTitleHashes;
+        }
+      } else {
+        delete next.title;
+        delete next.titleManual;
+      }
+      return next;
+    },
+    { immediate: true },
+  );
 }
 
 export function hideItem(id: string): void {

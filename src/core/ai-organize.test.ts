@@ -5,15 +5,22 @@ import {
   buildAiOrganizePrompt,
   buildCompactPromptUnits,
   expandUnitSuggestions,
+  extractAiSummary,
   filterAiPlanItems,
   filterAiPlanItemsIndexed,
+  hasAiSummaryLine,
   isSiteMetaDead,
   parseAiOrganizeResponse,
+  prepareAiChanges,
   removeItemsFromAiPlan,
   revertAiOrganizePlan,
   selectAiOrganizePlan,
+  setManualAiSummary,
   type SiteMeta,
 } from "./ai-organize";
+import { hasMeaningfulXPostText } from "./ai-title";
+import { exportBackupJson, mergeUserData, parseBackupJson } from "./backup";
+import { fnv1aHex } from "./hash";
 import { buildLibrary } from "./library";
 import type { RawBookmark, UserData } from "./types";
 
@@ -410,5 +417,146 @@ describe("ai-organize", () => {
       tags: ["vip", "manual-after-batch"],
       note: "Updated after batch",
     });
+  });
+
+  test("Issue #46: filters placeholder AI titles/summaries, skips URL-only X posts, and protects manually edited titles/summaries", () => {
+    // 1. Placeholder phrases rejected while real contextual sentences remain allowed
+    const parsed = parseAiOrganizeResponse([
+      "bad1|信息管理/待识别链接|网址,信息缺失|未提供具体内容的网址记录|待补充网址及用途",
+      "bad2|信息管理/待识别链接|网址|内容缺失|信息缺失，待补充内容",
+      "mixed|开发/工具|开源,CLI|暂无官方中文文档的 Rust 框架|待补充网址及用途",
+      "good|开发/本地AI|大模型,配置|本地部署大模型的配置要点|未提供 API 密钥时使用本地模式",
+    ].join("\n"));
+
+    expect(parsed.map((r) => [r.id, r.cleanTitle, r.summary])).toEqual([
+      ["mixed", "暂无官方中文文档的 Rust 框架", ""],
+      ["good", "本地部署大模型的配置要点", "未提供 API 密钥时使用本地模式"],
+    ]);
+
+    // 2. Empty / URL-only X posts excluded from prompt text
+    expect(hasMeaningfulXPostText("")).toBe(false);
+    expect(hasMeaningfulXPostText("https://x.com/vista8/status/2135050350482825296")).toBe(false);
+    expect(hasMeaningfulXPostText("@vista8 · 网址")).toBe(false);
+    expect(hasMeaningfulXPostText("本地部署 Qwen 模型的显存估算")).toBe(true);
+
+    const xUrlOnlyRaw: RawBookmark = {
+      sourceId: "ext:x_zbinlq",
+      guid: "x-empty",
+      title: "@vista8 · 网址",
+      url: "https://x.com/vista8/status/2135050350482825296",
+      folderPath: ["X 书签"],
+      dateAdded: 1797900000000,
+      xPost: {
+        id: "2135050350482825296",
+        author: "vista8",
+        text: "https://x.com/vista8/status/2135050350482825296",
+        publishedAt: 1797900000000,
+      },
+    };
+    const itemsWithX = buildLibrary([...RAW_BOOKMARKS, xUrlOnlyRaw]);
+    const xItem = itemsWithX.find((i) => i.xPost?.id === "2135050350482825296")!;
+    const prompt = buildAiOrganizePrompt([xItem, itemsWithX[0]!], {}, "整理书签");
+    expect(prompt).not.toContain("2135050350482825296");
+
+    // 3. `[AI 摘要]` (with space) is extracted, manually edited, and cleared cleanly without losing private notes
+    expect(hasAiSummaryLine("[AI 摘要] 待补充网址及用途\n个人收藏备注")).toBe(true);
+    expect(extractAiSummary("[AI 摘要] 待补充网址及用途\n个人收藏备注")).toBe("待补充网址及用途");
+    expect(setManualAiSummary("[AI 摘要] 待补充网址及用途\n个人收藏备注", "AI 编程工作流实操")).toBe(
+      "[AI摘要] AI 编程工作流实操\n个人收藏备注",
+    );
+    expect(setManualAiSummary("[AI 摘要] 待补充网址及用途\n个人收藏备注", "")).toBe("个人收藏备注");
+
+    // 4. Manual locks block AI overwrite on both normal bookmarks and X bookmarks (even for stale cached garbage)
+    const nsh = itemsWithX.find((i) => i.url.includes("longbridge/nsh"))!;
+    const postHash = fnv1aHex(xItem.xPost!.text);
+    const lockedData: UserData = {
+      [nsh.id]: {
+        title: "我手动定的 NSH 标题",
+        titleManual: true,
+        note: "[AI摘要] 我手动写的 NSH 总结\n保留的私人备注",
+        summaryManual: true,
+        tags: ["旧标签"],
+      },
+      [xItem.id]: {
+        xTitles: { [postHash]: "人工修正后的 @vista8 帖子标题" },
+        xManualTitleHashes: [postHash],
+        note: "[AI摘要] 人工修正后的摘要",
+        summaryManual: true,
+      },
+    };
+    const lockedItems = buildLibrary([...RAW_BOOKMARKS, xUrlOnlyRaw], lockedData);
+    const plan = buildAiOrganizePlan({
+      providerUsed: "openai",
+      instruction: "重跑 AI 整理",
+      items: lockedItems,
+      suggestions: [
+        {
+          id: nsh.id,
+          category: "开发/框架",
+          tags: ["开发/框架"],
+          cleanTitle: "AI 想覆盖的标题",
+          summary: "AI 想覆盖的摘要",
+        },
+        {
+          id: xItem.id,
+          category: "信息管理/待识别链接",
+          tags: ["信息管理/待识别链接"],
+          cleanTitle: "未提供具体内容的网址记录",
+          summary: "待补充网址及用途",
+        },
+      ],
+      siteMetaByCanonical: {},
+      currentUserData: lockedData,
+    });
+
+    const nshDiff = plan.items.find((d) => d.itemId === nsh.id)!;
+    expect(nshDiff.afterTitle).toBe("我手动定的 NSH 标题");
+    expect(nshDiff.afterNote).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(nshDiff.changeTypes).toEqual(["tags"]);
+
+    const xDiff = plan.items.find((d) => d.itemId === xItem.id)!;
+    expect(xDiff.afterTitle).toBe("人工修正后的 @vista8 帖子标题");
+    expect(xDiff.afterNote).toBe("[AI摘要] 人工修正后的摘要");
+    expect(xDiff.changeTypes).toEqual(["tags"]);
+
+    const applied = applyAiOrganizePlan(lockedData, plan);
+    expect(applied[nsh.id]?.title).toBe("我手动定的 NSH 标题");
+    expect(applied[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(applied[xItem.id]?.xTitles?.[postHash]).toBe("人工修正后的 @vista8 帖子标题");
+    expect(applied[xItem.id]?.note).toBe("[AI摘要] 人工修正后的摘要");
+
+    // Live edits arriving between preview and apply also respect manual locks
+    const livePatch = prepareAiChanges(
+      [
+        {
+          ...nshDiff,
+          afterTitle: "预览时的 AI 标题",
+          summary: "预览时的 AI 摘要",
+        },
+      ],
+      lockedData,
+    );
+    expect(livePatch.userDataPatch[nsh.id]?.title).toBe("我手动定的 NSH 标题");
+    expect(livePatch.userDataPatch[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+
+    // 5. Backup round-trip and merge preserve manual lock flags
+    const roundTripped = parseBackupJson(exportBackupJson({ userData: lockedData })).userData;
+    expect(roundTripped[nsh.id]?.titleManual).toBe(true);
+    expect(roundTripped[nsh.id]?.summaryManual).toBe(true);
+    expect(roundTripped[xItem.id]?.xManualTitleHashes).toEqual([postHash]);
+
+    const merged = mergeUserData(
+      { [nsh.id]: lockedData[nsh.id]! },
+      {
+        [nsh.id]: {
+          title: "远端未锁定标题",
+          note: "[AI摘要] 远端未锁定摘要",
+        },
+      },
+    );
+    expect(merged[nsh.id]?.title).toBe("我手动定的 NSH 标题");
+    expect(merged[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(merged[nsh.id]?.titleManual).toBe(true);
+    expect(merged[nsh.id]?.summaryManual).toBe(true);
   });
 });

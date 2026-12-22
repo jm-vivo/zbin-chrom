@@ -16,6 +16,7 @@ import {
   type ResolvedAiProvider,
   type SiteMeta,
 } from "./ai-organize";
+import { hasMeaningfulXPostText } from "./ai-title";
 import {
   buildLoginCommand,
   providerText,
@@ -1264,7 +1265,10 @@ export function startAiBookmarkOrganize(params: {
     let fallbackNotice: AiOrganizePlan["fallbackNotice"];
 
     if (uncachedItems.length > 0) {
-      const units = buildCompactPromptUnits(uncachedItems, siteMetaByCanonical);
+      const promptItems = uncachedItems.filter(
+        (item) => !item.xPost || hasMeaningfulXPostText(item.xPost.text),
+      );
+      const units = buildCompactPromptUnits(promptItems, siteMetaByCanonical);
       const unitBatches: AiPromptUnit[][] = [];
       // Long post excerpts can make a 32-item batch too large for smaller models.
       let batch: AiPromptUnit[] = [];

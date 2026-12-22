@@ -148,12 +148,18 @@ export interface LibraryItem {
 export interface UserItemMeta {
   /** A status may have both a truncated and a full version in different accounts. */
   xTaggedHashes?: string[];
+  /** Post hashes whose title was manually edited/approved by the user (blocks AI overwrite). */
+  xManualTitleHashes?: string[];
   xTitles?: Record<string, string>;
   xTranslations?: Record<string, string>;
   tags?: string[];
   note?: string;
+  /** True when the user manually edited or removed the AI summary; blocks AI overwrite. */
+  summaryManual?: boolean;
   starred?: boolean;
   title?: string;
+  /** True when the user manually edited the bookmark title; blocks AI overwrite. */
+  titleManual?: boolean;
   hidden?: boolean;
 }
 
