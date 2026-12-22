@@ -116,10 +116,16 @@ function dedupeTags(tags?: readonly string[]): string[] {
 
 export function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   const out: UserItemMeta = {};
+  if (meta.xTranslations) out.xTranslations = { ...meta.xTranslations };
+  if (meta.xTitles) out.xTitles = { ...meta.xTitles };
+  if (meta.xTaggedHashes) out.xTaggedHashes = [...meta.xTaggedHashes];
+  if (meta.xManualTitleHashes) out.xManualTitleHashes = [...meta.xManualTitleHashes];
   if (meta.tags !== undefined) out.tags = dedupeTags(meta.tags);
   if (meta.note !== undefined) out.note = meta.note;
+  if (meta.summaryManual !== undefined) out.summaryManual = meta.summaryManual;
   if (meta.starred !== undefined) out.starred = meta.starred;
   if (meta.title !== undefined) out.title = meta.title;
+  if (meta.titleManual !== undefined) out.titleManual = meta.titleManual;
   if (meta.hidden !== undefined) out.hidden = meta.hidden;
   return out;
 }

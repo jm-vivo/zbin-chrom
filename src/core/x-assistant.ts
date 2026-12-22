@@ -2,6 +2,7 @@ import { signal, Storage } from "nsh";
 import { t } from "nsh/i18n";
 import { googleConfigIssue, type AiProviderInstance } from "./ai-providers";
 import { AiRunError, startXAi } from "./ai-runner";
+import { hasMeaningfulXPostText } from "./ai-title";
 import { fnv1aHex } from "./hash";
 import type { LibraryItem, UserData } from "./types";
 
@@ -22,7 +23,7 @@ export function pendingXPosts(items: readonly LibraryItem[], data: UserData, sou
   for (const item of items) {
     if (!item.xPost) continue;
     const text = item.occurrences.find(o => o.sourceId === sourceId)?.xPost?.text;
-    if (!text?.trim() || data[item.id]?.xTaggedHashes?.includes(fnv1aHex(text))) continue;
+    if (!text?.trim() || !hasMeaningfulXPostText(text) || data[item.id]?.xTaggedHashes?.includes(fnv1aHex(text))) continue;
     pending.push({ id: item.id, text });
   }
   return pending;
@@ -102,11 +103,14 @@ export function createXAssistant(deps: Dependencies) {
           if (!result?.tags?.length || !result.title) { missing = true; continue; }
           const previous = data[id];
           const key = fnv1aHex(text);
+          const titleLocked = Boolean(previous?.xManualTitleHashes?.includes(key));
           data[id] = {
             ...previous,
             tags: [...new Set([...(previous?.tags ?? []), ...result.tags])],
-            xTitles: { ...previous?.xTitles, [key]: result.title },
-            xTaggedHashes: [...(previous?.xTaggedHashes ?? []), key],
+            xTitles: titleLocked
+              ? previous?.xTitles
+              : { ...previous?.xTitles, [key]: result.title },
+            xTaggedHashes: [...new Set([...(previous?.xTaggedHashes ?? []), key])],
           };
           changed = true;
         }

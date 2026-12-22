@@ -1,6 +1,8 @@
 import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } from "nsh";
 import { Dialog, Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
+import { extractAiSummary } from "../core/ai-organize";
+import { fnv1aHex } from "../core/hash";
 import { canOpenInDefaultBrowser, launchCapability, planLaunch } from "../core/launcher";
 import {
   compareOccurrences,
@@ -15,14 +17,20 @@ import {
   formatDistinctSourceLabel,
   formatLaunchTarget,
   hideItem,
+  isItemSummaryManual,
+  isItemTitleManual,
   openItem,
   removeTag,
+  resetCustomTitle,
   resolveLibraryItem,
   restoreItem,
   selectedItem,
   setActiveView,
+  setCustomTitle,
+  setManualSummary,
   setNote,
   setSelectedOccurrence,
+  unlockSummary,
   sourceById,
   sourceFilter,
   sources,
@@ -173,6 +181,10 @@ function OpenActions(props: { item: LibraryItem }) {
 export function Inspector() {
   const confirmHideOpen = signal(false);
   const tagDraft = signal("");
+  const editingTitle = signal(false);
+  const titleDraft = signal("");
+  const summaryDraft = signal("");
+  let lastSummaryItemId: string | undefined;
   const currentId = computed(() => selectedItem()?.id);
   const lastSync = () => {
     const item = selectedItem();
@@ -186,8 +198,19 @@ export function Inspector() {
   };
   let content: ScrollRef | undefined;
   effect(() => {
-    if (currentId()) content?.scrollTo({ y: 0, animated: false });
-    tagDraft.set("");
+    const item = selectedItem();
+    const id = item?.id;
+    const syncedSummary = extractAiSummary(item?.note);
+    if (id !== lastSummaryItemId) {
+      lastSummaryItemId = id;
+      if (id) content?.scrollTo({ y: 0, animated: false });
+      tagDraft.set("");
+      editingTitle.set(false);
+      titleDraft.set("");
+      summaryDraft.set(syncedSummary);
+    } else if (syncedSummary !== summaryDraft().replace(/[\r\n]+/g, " ").trim()) {
+      summaryDraft.set(syncedSummary);
+    }
   });
   const submitTag = () => {
     const item = selectedItem();
@@ -287,13 +310,74 @@ export function Inspector() {
                 )}
               </If>
                 <View class="gap-1.5">
-                <If when={item().xPost} else={
-                  <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
-                    {item().title}
-                  </Text>
-                }>
-                  <XPostDetail item={item()} />
-                </If>
+                {(() => {
+                  const postHash = () => item().xPost ? fnv1aHex(item().xPost!.text) : undefined;
+                  const titleManual = () => isItemTitleManual(item().id, postHash());
+                  const beginEditTitle = () => {
+                    titleDraft.set(item().title);
+                    editingTitle.set(true);
+                  };
+                  const commitTitle = () => {
+                    setCustomTitle(item().id, titleDraft(), { postHash: postHash() });
+                    editingTitle.set(false);
+                  };
+                  return (
+                    <View class="gap-1.5">
+                      <If when={editingTitle()} else={
+                        <View class="gap-1.5">
+                          <If when={item().xPost} else={
+                            <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
+                              {item().title}
+                            </Text>
+                          }>
+                            <XPostDetail item={item()} />
+                          </If>
+                          <View class="flex-row flex-wrap items-center gap-2">
+                            <View
+                              testID="inspector-title-edit"
+                              role="button"
+                              onPress={beginEditTitle}
+                              class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+                            >
+                              <Text class="text-[11px] font-medium text-primary">
+                                {t("inspector.editTitle")}
+                              </Text>
+                            </View>
+                            <If when={titleManual()}>
+                              <Badge testID="inspector-title-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+                              <View
+                                testID="inspector-title-reset"
+                                role="button"
+                                onPress={() => resetCustomTitle(item().id, { postHash: postHash() })}
+                                class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+                              >
+                                <Text class="text-[11px] text-muted-foreground">
+                                  {t("inspector.resetTitle")}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
+                        </View>
+                      }>
+                        <View class="gap-1.5">
+                          <Input
+                            testID="inspector-title-input"
+                            value={titleDraft()}
+                            placeholder={t("inspector.titlePlaceholder")}
+                            submitBehavior="submit"
+                            onChange={(e) => titleDraft.set(e.value)}
+                            onSubmit={commitTitle}
+                            class="rounded-xl border border-primary/40 bg-mist px-2.5 py-1.5 text-sm font-medium text-foreground placeholder:text-muted-foreground"
+                          />
+                          <View class="flex-row items-center gap-1.5">
+                            <Button testID="inspector-title-save" size="sm" variant="primary" label={t("inspector.saveTitle")} onPress={commitTitle} />
+                            <Button testID="inspector-title-cancel" size="sm" variant="ghost" label={t("inspector.cancelEdit")} onPress={() => editingTitle.set(false)} />
+                          </View>
+                        </View>
+                      </If>
+                    </View>
+                  );
+                })()}
                   <View selectable tooltip={<Hint text={resolved().url} />}>
                     <Text testID="inspector-url" class="line-clamp-3 font-mono text-xs leading-5 text-primary">
                       {resolved().url}
@@ -384,6 +468,34 @@ export function Inspector() {
                       );
                     }}
                   </Each>
+                </View>
+
+                <View class="gap-1.5">
+                  <View class="flex-row flex-wrap items-center justify-between gap-1">
+                    <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.summary")}</Text>
+                    <If when={isItemSummaryManual(item().id)}>
+                      <View class="flex-row items-center gap-1.5">
+                        <Badge testID="inspector-summary-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+                        <View
+                          testID="inspector-summary-unlock"
+                          role="button"
+                          onPress={() => unlockSummary(item().id)}
+                          class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+                        >
+                          <Text class="text-[11px] text-primary">
+                            {t("inspector.unlockSummary")}
+                          </Text>
+                        </View>
+                      </View>
+                    </If>
+                  </View>
+                  <Input testID="inspector-summary" multiline value={summaryDraft()}
+                    placeholder={t("inspector.summaryPlaceholder")}
+                    onChange={(e) => {
+                      summaryDraft.set(e.value);
+                      setManualSummary(item().id, e.value);
+                    }}
+                    class="h-14 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
                 </View>
 
                 <View class="gap-1.5">

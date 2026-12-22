@@ -273,17 +273,24 @@ function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   if (meta.xTranslations) out.xTranslations = { ...meta.xTranslations };
   if (meta.xTitles) out.xTitles = { ...meta.xTitles };
   if (meta.xTaggedHashes) out.xTaggedHashes = [...meta.xTaggedHashes];
+  if (meta.xManualTitleHashes) out.xManualTitleHashes = [...meta.xManualTitleHashes];
   if (meta.tags !== undefined) {
     out.tags = dedupeTags(meta.tags);
   }
   if (meta.note !== undefined) {
     out.note = meta.note;
   }
+  if (meta.summaryManual !== undefined) {
+    out.summaryManual = meta.summaryManual;
+  }
   if (meta.starred !== undefined) {
     out.starred = meta.starred;
   }
   if (meta.title !== undefined) {
     out.title = meta.title;
+  }
+  if (meta.titleManual !== undefined) {
+    out.titleManual = meta.titleManual;
   }
   if (meta.hidden !== undefined) {
     out.hidden = meta.hidden;
@@ -423,6 +430,9 @@ function validateUserData(raw: unknown): UserData {
     if (Array.isArray(entry.xTaggedHashes)) {
       meta.xTaggedHashes = entry.xTaggedHashes.filter(h => typeof h === "string" && /^[0-9a-f]{8}$/.test(h));
     }
+    if (Array.isArray(entry.xManualTitleHashes)) {
+      meta.xManualTitleHashes = entry.xManualTitleHashes.filter(h => typeof h === "string" && /^[0-9a-f]{8}$/.test(h));
+    }
     for (const field of ["xTranslations", "xTitles"] as const) {
       const values = entry[field];
       if (!isPlainObject(values)) continue;
@@ -451,6 +461,14 @@ function validateUserData(raw: unknown): UserData {
       }
       meta.note = entry.note;
     }
+    if (entry.summaryManual !== undefined) {
+      if (typeof entry.summaryManual !== "boolean") {
+        throw new BackupParseError(
+          `Invalid userData entry for "${id}": summaryManual must be boolean`,
+        );
+      }
+      meta.summaryManual = entry.summaryManual;
+    }
     if (entry.starred !== undefined) {
       if (typeof entry.starred !== "boolean") {
         throw new BackupParseError(
@@ -466,6 +484,14 @@ function validateUserData(raw: unknown): UserData {
         );
       }
       meta.title = entry.title;
+    }
+    if (entry.titleManual !== undefined) {
+      if (typeof entry.titleManual !== "boolean") {
+        throw new BackupParseError(
+          `Invalid userData entry for "${id}": titleManual must be boolean`,
+        );
+      }
+      meta.titleManual = entry.titleManual;
     }
     if (entry.hidden !== undefined) {
       if (typeof entry.hidden !== "boolean") {
@@ -745,6 +771,11 @@ export function mergeUserData(base: UserData, incoming: UserData): UserData {
     if (a.xTaggedHashes || b.xTaggedHashes) {
       merged.xTaggedHashes = [...new Set([...(a.xTaggedHashes ?? []), ...(b.xTaggedHashes ?? [])])];
     }
+    if (a.xManualTitleHashes || b.xManualTitleHashes) {
+      merged.xManualTitleHashes = [
+        ...new Set([...(a.xManualTitleHashes ?? []), ...(b.xManualTitleHashes ?? [])]),
+      ];
+    }
 
     const mergedTags = dedupeTags([...(a.tags ?? []), ...(b.tags ?? [])]);
     if (mergedTags.length > 0 || a.tags !== undefined || b.tags !== undefined) {
@@ -753,18 +784,34 @@ export function mergeUserData(base: UserData, incoming: UserData): UserData {
 
     const incomingNote = b.note?.trim();
     const baseNote = a.note?.trim();
-    if (incomingNote) {
+    if (a.summaryManual && !b.summaryManual) {
+      if (baseNote) merged.note = baseNote;
+      merged.summaryManual = true;
+    } else if (incomingNote) {
       merged.note = incomingNote;
     } else if (baseNote) {
       merged.note = baseNote;
     }
+    if (a.summaryManual || b.summaryManual) {
+      merged.summaryManual = true;
+    } else if (a.summaryManual !== undefined || b.summaryManual !== undefined) {
+      merged.summaryManual = false;
+    }
 
     const incomingTitle = b.title?.trim();
     const baseTitle = a.title?.trim();
-    if (incomingTitle) {
+    if (a.titleManual && !b.titleManual) {
+      if (baseTitle) merged.title = baseTitle;
+      merged.titleManual = true;
+    } else if (incomingTitle) {
       merged.title = incomingTitle;
     } else if (baseTitle) {
       merged.title = baseTitle;
+    }
+    if (a.titleManual || b.titleManual) {
+      merged.titleManual = true;
+    } else if (a.titleManual !== undefined || b.titleManual !== undefined) {
+      merged.titleManual = false;
     }
 
     if (a.starred || b.starred) {

@@ -171,3 +171,92 @@ test("small X view keeps model choices in reach and never silently falls back to
   expect(app.texts().join(" ")).toContain("Enable for @personal");
   expect(app.texts().join(" ")).not.toContain("运营/成本");
 });
+
+test("Issue #46: Inspector manually edits AI title and summary, persists across restart, preserves manual note lines, and unlocks cleanly", async () => {
+  const id = fnv1aHex(url);
+  const hash = fnv1aHex(post.text);
+  const files: Record<string, string> = {
+    "/mock/injected/x_team.json": snapshot("team"),
+    "/mock/library.json": JSON.stringify({
+      [id]: {
+        tags: ["信息管理/待识别链接"],
+        note: "[AI 摘要] 待补充网址及用途\n个人收藏备注",
+        xTitles: { [hash]: "未提供具体内容的网址记录" },
+      },
+    }),
+  };
+  const modules: OpenOptions["modules"] = {
+    process: {
+      "default.dataDir": "/mock",
+      "default.platform": "macos",
+      "default.run": () => ({ code: 0, stdout: "", stderr: "" }),
+    },
+    "fs/promises": {
+      exists: (path: string) => path === "/mock/injected" || path in files,
+      readdir: (path: string) => path === "/mock/injected"
+        ? Object.keys(files).filter((f) => f.startsWith(path + "/")).map((f) => f.slice(path.length + 1))
+        : [],
+      stat: (path: string) => ({ mtimeMs: 1234, size: files[path]?.length ?? 0 }),
+      readFile: (path: string) => files[path] ?? "{}",
+      mkdir: () => {},
+      writeFile: (path: string, text: string) => { files[path] = text; },
+      rename: (src: string, dst: string) => {
+        if (src in files) {
+          files[dst] = files[src]!;
+          delete files[src];
+        }
+      },
+    },
+  };
+
+  const app = await open("./App.tsx", {
+    width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules,
+  });
+  await app.press("id:nav-x");
+  await app.press("id:source-chip-ext:x_team");
+  await app.waitUntil(() => app.shows("id:inspector-title-edit"));
+  expect(app.value("id:inspector-summary")).toBe("待补充网址及用途");
+
+  // Manually edit X title/summary heading
+  await app.press("id:inspector-title-edit");
+  await app.clear("id:inspector-title-input");
+  await app.type("id:inspector-title-input", "各地区仓储成本变化复盘");
+  await app.press("id:inspector-title-save");
+  await app.waitUntil(() => app.shows("id:inspector-title-manual-badge"));
+  expect(app.texts().join(" ")).toContain("各地区仓储成本变化复盘");
+
+  // Manually edit AI summary while preserving manual note lines
+  await app.clear("id:inspector-summary");
+  await app.type("id:inspector-summary", "华东华南仓储单件成本下降");
+  await app.waitUntil(() => app.shows("id:inspector-summary-manual-badge"));
+  expect(app.value("id:inspector-note")).toBe("[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注");
+
+  // Wait for immediate persistence to flush into /mock/library.json
+  await app.waitUntil(() => {
+    const saved = JSON.parse(files["/mock/library.json"] ?? "{}");
+    return saved[id]?.titleManual === undefined &&
+      saved[id]?.xManualTitleHashes?.includes(hash) &&
+      saved[id]?.summaryManual === true &&
+      saved[id]?.xTitles?.[hash] === "各地区仓储成本变化复盘" &&
+      saved[id]?.note === "[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注";
+  });
+
+  // Restart app against same persisted files -> edits and manual locks survive
+  const restarted = await open("./App.tsx", {
+    width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules,
+  });
+  await restarted.press("id:nav-x");
+  await restarted.press("id:source-chip-ext:x_team");
+  await restarted.waitUntil(() => restarted.shows("id:inspector-title-manual-badge"));
+  expect(restarted.shows("id:inspector-summary-manual-badge")).toBe(true);
+  expect(restarted.texts().join(" ")).toContain("各地区仓储成本变化复盘");
+  expect(restarted.value("id:inspector-summary")).toBe("华东华南仓储单件成本下降");
+  expect(restarted.value("id:inspector-note")).toBe("[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注");
+
+  // Unlock summary & reset title back to original
+  await restarted.press("id:inspector-summary-unlock");
+  await restarted.waitUntil(() => !restarted.shows("id:inspector-summary-manual-badge"));
+  await restarted.press("id:inspector-title-reset");
+  await restarted.waitUntil(() => !restarted.shows("id:inspector-title-manual-badge"));
+  expect(restarted.texts().join(" ")).not.toContain("各地区仓储成本变化复盘");
+});

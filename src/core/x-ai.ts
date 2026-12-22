@@ -1,4 +1,4 @@
-import { CHINESE_TITLE_RULE, chineseTitle } from "./ai-title";
+import { CHINESE_TITLE_RULE, chineseTitle, hasMeaningfulXPostText } from "./ai-title";
 
 export type XAiTask = "tag" | "translate";
 export interface XAiInput {
@@ -64,6 +64,7 @@ export function buildXAiBatches(task: XAiTask, items: readonly XAiInput[]): XAiB
   for (const item of items) {
     const text = item.text.trim();
     if (!item.id || seen.has(item.id) || !text) continue;
+    if (task === "tag" && !hasMeaningfulXPostText(text)) continue;
     seen.add(item.id);
     for (const part of splitText(task, text)) {
       parts.push({ itemId: item.id, id: String(parts.length + 1), text: part });
