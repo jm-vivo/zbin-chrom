@@ -25,7 +25,7 @@ export function XFilters() {
       contentClass="flex-row items-center gap-1.5 px-2">
       <Button size="sm" variant="ghost" label={t("list.clear")} onPress={() => setQuery("")} />
       <Button size="sm" variant="ghost" label={t("nav.starred")} onPress={() => setQuery("is:starred")} />
-      <Each of={tags()}>
+      <Each of={tags()} key={(pair) => pair[0]}>
         {(pair) => (
           <TagPill testID={`x-filter-${pair()[0]}`} tag={pair()[0]} count={pair()[1]}
             active={query() === `tag:"${pair()[0]}"`} onPress={() => filterByTag(pair()[0])} />
@@ -57,7 +57,7 @@ export function XGuide() {
 function ProviderButtons(props: { task: "tag" | "translate"; choose: (id: string) => void }) {
   return (
     <View class="flex-row flex-wrap items-center gap-1.5">
-      <Each of={aiProviderInstances().filter(p => p.enabled)}>
+      <Each of={aiProviderInstances().filter(p => p.enabled)} key={(p) => p.id}>
         {(p) => (
           <View role="button" testID={`x-${props.task}-${p().id}`}
             class="max-w-full shrink rounded-lg bg-accent px-2.5 py-1.5 hover:bg-primary/15"

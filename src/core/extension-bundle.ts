@@ -16,7 +16,7 @@ import instructions from "../../extension/install.txt?url";
 import localeZh from "../../extension/_locales/zh_CN/messages.json?url";
 import localeEn from "../../extension/_locales/en/messages.json?url";
 
-export const EXTENSION_BUNDLE_VERSION = "0.4.0";
+export const EXTENSION_BUNDLE_VERSION = "0.4.1";
 
 // NSH ships these files as local assets, including in the standalone .app.
 // Write the manifest last so an interrupted upgrade can be retried.

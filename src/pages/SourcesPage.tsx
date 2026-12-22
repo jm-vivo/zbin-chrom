@@ -514,7 +514,7 @@ export function SourcesPage() {
 
             {/* 3-Stage Progress Indicator */}
             <View testID="install-progress-bar" class="flex-row flex-wrap gap-2">
-              <Each of={progress().stages}>
+              <Each of={progress().stages} key={(stage) => stage.id}>
                 {(stage, idx) => (
                   <View
                     testID={`install-stage-${stage().id}`}
@@ -1047,7 +1047,7 @@ export function SourcesPage() {
             }
           >
             <View class="gap-1.5">
-              <Each of={sources()}>
+              <Each of={sources()} key={(src) => src.id}>
                 {(src) => {
                   const meta = () => getBrowserMeta(src().browser);
                   const display = () => displayMap().get(src().id);
@@ -1531,7 +1531,7 @@ export function SourcesPage() {
             </View>
 
             <View class="gap-2.5">
-              <Each of={pendingMigrations()}>
+              <Each of={pendingMigrations()} key={(review) => review.id}>
                 {(review) => {
                   const meta = () => getBrowserMeta(review().browser);
                   const shortId = () => formatShortProfileId(review().targetProfileId);
@@ -1563,7 +1563,7 @@ export function SourcesPage() {
                       </Text>
 
                       <View class="gap-2">
-                        <Each of={review().candidates}>
+                        <Each of={review().candidates} key={(cand) => cand.sourceId}>
                           {(cand) => (
                             <View
                               testID={`migration-candidate-${cand().storageKey}`}
@@ -1637,7 +1637,7 @@ export function SourcesPage() {
               </Text>
             </View>
             <View class="gap-2">
-              <Each of={disconnectedSources()}>
+              <Each of={disconnectedSources()} key={(rec) => rec.sourceId}>
                 {(rec) => {
                   const meta = () => getBrowserMeta(rec().browser ?? "chrome");
                   const label = () =>

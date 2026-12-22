@@ -635,7 +635,7 @@ export function OrganizePage() {
             }
           >
             <View class="flex-row flex-wrap gap-2">
-              <Each of={enabledProviders()}>
+              <Each of={enabledProviders()} key={(inst) => inst.id}>
                 {(inst) => {
                   const st = () => aiProviderStatuses()[inst().id];
                   const disc = () => describeProviderService(inst(), st());
@@ -701,7 +701,7 @@ export function OrganizePage() {
                 label={t("organize.auto")}
                 onPress={() => setAiProviderChoice("auto")}
               />
-              <Each of={enabledProviders()}>
+              <Each of={enabledProviders()} key={(inst) => inst.id}>
                 {(inst) => (
                   <Button
                     testID={`organize-provider-btn-${inst().id}`}
@@ -1016,7 +1016,7 @@ export function OrganizePage() {
                     }
                   >
                     <View class="flex-row flex-wrap gap-1.5 pt-0.5">
-                      <Each of={scopeRes().availableSources}>
+                      <Each of={scopeRes().availableSources} key={(src) => src.sourceId}>
                         {(src) => (
                           <View
                             role="button"
@@ -1060,7 +1060,7 @@ export function OrganizePage() {
                   />
                   <If when={scopeRes().availableDomains.length > 0}>
                     <View class="flex-row flex-wrap gap-1.5">
-                      <Each of={scopeRes().availableDomains.slice(0, MAX_DOMAIN_CHIPS)}>
+                      <Each of={scopeRes().availableDomains.slice(0, MAX_DOMAIN_CHIPS)} key={(dom) => dom.host}>
                         {(dom) => (
                           <View
                             role="button"
@@ -1169,7 +1169,7 @@ export function OrganizePage() {
                     </View>
                     <If when={aiAllowFallback()}>
                       <View class="flex-row flex-wrap gap-1.5 pt-1">
-                        <Each of={consent().optionalFallbackCandidates}>
+                        <Each of={consent().optionalFallbackCandidates} key={(cand) => cand.instance.id}>
                           {(cand) => (
                             <View
                               role="button"
@@ -1565,7 +1565,7 @@ export function OrganizePage() {
                       </Text>
                     }
                   >
-                    <Each of={pageSlice(aiFilteredItems(), aiPage(), AI_PAGE_SIZE, aiShowAll())}>
+                    <Each of={pageSlice(aiFilteredItems(), aiPage(), AI_PAGE_SIZE, aiShowAll())} key={(entry) => entry.item.itemId}>
                       {(entry) => {
                         const row = () => entry().item;
                         const excluded = () => aiExcludedIds().has(row().itemId);
@@ -2033,7 +2033,7 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={pageSlice(filteredAutoTags(), autoTagPage(), RULE_PAGE_SIZE, autoTagShowAll())}>
+                <Each of={pageSlice(filteredAutoTags(), autoTagPage(), RULE_PAGE_SIZE, autoTagShowAll())} key={(entry) => entry.row.itemId}>
                   {(entry) => {
                     const act = () => entry().row;
                     const excluded = () => ruleExcludedIds().has(act().itemId);
@@ -2126,7 +2126,7 @@ export function OrganizePage() {
               }
             >
               <View class="gap-2">
-                <Each of={pageSlice(filteredDuplicates(), dupPage(), RULE_PAGE_SIZE, dupShowAll())}>
+                <Each of={pageSlice(filteredDuplicates(), dupPage(), RULE_PAGE_SIZE, dupShowAll())} key={(entry) => entry.row.group.itemId}>
                   {(entry) => {
                     const merge = () => entry().row;
                     const excluded = () => ruleExcludedIds().has(merge().group.itemId);
@@ -2149,7 +2149,7 @@ export function OrganizePage() {
                         </View>
                       </View>
                       <View class="flex-row flex-wrap gap-1.5">
-                        <Each of={merge().group.variants}>
+                        <Each of={merge().group.variants} key={(variant) => variant.title}>
                           {(variant) => {
                             const selected = () =>
                               merge().chosenTitle === variant().title;
@@ -2249,7 +2249,7 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={pageSlice(filteredCleanups(), cleanPage(), RULE_PAGE_SIZE, cleanShowAll())}>
+                <Each of={pageSlice(filteredCleanups(), cleanPage(), RULE_PAGE_SIZE, cleanShowAll())} key={(entry) => entry.row.itemId}>
                   {(entry) => {
                     const item = () => entry().row;
                     const excluded = () => ruleExcludedIds().has(item().itemId);
@@ -2344,7 +2344,7 @@ export function OrganizePage() {
               }
             >
               <View class="gap-1.5">
-                <Each of={pageSlice(filteredStale(), stalePage(), RULE_PAGE_SIZE, staleShowAll())}>
+                <Each of={pageSlice(filteredStale(), stalePage(), RULE_PAGE_SIZE, staleShowAll())} key={(entry) => entry.row.itemId}>
                   {(entry) => {
                     const stale = () => entry().row;
                     const excluded = () => ruleExcludedIds().has(stale().itemId);

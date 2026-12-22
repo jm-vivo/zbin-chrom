@@ -2,6 +2,7 @@ import { t } from "nsh/i18n";
 import { cleanup, effect, keymap, mount, untracked } from "nsh";
 import { Application, Tray, Window } from "nsh/desktop";
 import { refreshInstalledExtension } from "./src/core/extension-bundle";
+import { tickRelativeTimeClock } from "./src/components/format";
 import { LibraryPage } from "./src/pages/LibraryPage";
 import { QuickSearch } from "./src/pages/QuickSearch";
 import {
@@ -85,12 +86,19 @@ function AppRoot() {
       void pollInjectedChanges();
     }, 2500);
 
+    // Lightweight 30s clock tick so relative time labels ("刚刚" -> "1 分钟前")
+    // stay fresh without triggering any data refresh or list recomputation.
+    const relativeTimeTimer = setInterval(() => {
+      tickRelativeTimeClock();
+    }, 30_000);
+
     cleanup(() => {
       cancelAiOrganize();
       xAssistant.stop();
       offReopen();
       offSecondInstance();
       clearInterval(injectPollTimer);
+      clearInterval(relativeTimeTimer);
       shutdownBridge();
       unbindSearch();
       unbindNav();

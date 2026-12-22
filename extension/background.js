@@ -288,9 +288,15 @@ async function syncCurrentAccount(overrideLabel, trigger, options) {
   const migrationStatus =
     (result.migration && result.migration.status) || "none";
 
+  const isUnchanged = Boolean(result.unchanged);
+  const effectiveSyncedAt =
+    isUnchanged && typeof result.syncedAt === "number" && result.syncedAt > 0
+      ? result.syncedAt
+      : payload.syncedAt;
+
   const storageUpdate = {
     profileId,
-    lastSyncAt: payload.syncedAt,
+    lastSyncAt: effectiveSyncedAt,
     lastCount: bookmarkCount,
     lastSourceId: typeof result.sourceId === "string" ? result.sourceId : "",
     lastMigrationStatus: migrationStatus,
@@ -305,18 +311,20 @@ async function syncCurrentAccount(overrideLabel, trigger, options) {
   }
   await chrome.storage.local.set(storageUpdate);
 
-  try {
-    await chrome.action.setBadgeBackgroundColor({
-      color: migrationStatus === "needs_review" ? "#B45309" : "#2F66F6",
-    });
-    await chrome.action.setBadgeText({
-      text: migrationStatus === "needs_review" ? "!" : "✓",
-    });
-    setTimeout(() => {
-      chrome.action.setBadgeText({ text: "" });
-    }, 3500);
-  } catch {
-    // Ignore badge API errors
+  if (!isUnchanged || payload.trigger === "manual" || migrationStatus === "needs_review") {
+    try {
+      await chrome.action.setBadgeBackgroundColor({
+        color: migrationStatus === "needs_review" ? "#B45309" : "#2F66F6",
+      });
+      await chrome.action.setBadgeText({
+        text: migrationStatus === "needs_review" ? "!" : "✓",
+      });
+      setTimeout(() => {
+        chrome.action.setBadgeText({ text: "" });
+      }, 3500);
+    } catch {
+      // Ignore badge API errors
+    }
   }
 
   return {

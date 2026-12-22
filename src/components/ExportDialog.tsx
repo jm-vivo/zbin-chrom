@@ -211,7 +211,7 @@ export function ExportDialog() {
               }
             >
               <View class="gap-1.5">
-                <Each of={enabledSources()}>
+                <Each of={enabledSources()} key={(src) => src.id}>
                   {(src) => {
                     const selected = () => exportSelectedSourceId() === src().id;
                     const count = () => viewCounts().bySource[src().id] ?? 0;
@@ -333,7 +333,7 @@ export function ExportDialog() {
               }
             >
               <View class="flex-row flex-wrap gap-1.5">
-                <Each of={plan().includedSources}>
+                <Each of={plan().includedSources} key={(src) => src.id}>
                   {(src) => (
                     <View
                       testID={`export-preview-source-${src().id}`}

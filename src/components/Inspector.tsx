@@ -23,11 +23,13 @@ import {
   resetCustomTitle,
   resolveLibraryItem,
   restoreItem,
+  selectedId,
   selectedItem,
   setActiveView,
   setCustomTitle,
   setManualSummary,
   setNote,
+  setSelectedId,
   setSelectedOccurrence,
   unlockSummary,
   sourceById,
@@ -139,7 +141,7 @@ function OpenActions(props: { item: LibraryItem }) {
             </View>
           }
         >
-          <Each of={menuOptions()}>
+          <Each of={menuOptions()} key={(opt) => opt.key}>
             {(opt) => (
               <MenuItem testID={`inspector-open-option-${opt().key}`} class="flex-row items-center gap-2 rounded-lg px-3 py-2 hover:bg-accent focus:bg-accent"
                 onSelect={() => {
@@ -210,10 +212,16 @@ export function Inspector() {
       summaryDraft.set("");
     }
   });
+  const pinSelection = (id: string) => {
+    if (selectedId() !== id) {
+      setSelectedId(id);
+    }
+  };
   const submitTag = () => {
     const item = selectedItem();
     const value = tagDraft().trim();
     if (!item || !value) return;
+    pinSelection(item.id);
     addTag(item.id, value);
     tagDraft.set("");
   };
@@ -235,7 +243,10 @@ export function Inspector() {
               </If>
               <View testID="inspector-star" role="button" accessibilityLabel={t("rail.toggleStar")}
                 accessibilityState={{ selected: item().starred }}
-                onPress={() => toggleStar(item().id)} class="h-7 w-7 items-center justify-center rounded-lg hover:bg-secondary">
+                onPress={() => {
+                  pinSelection(item().id);
+                  toggleStar(item().id);
+                }} class="h-7 w-7 items-center justify-center rounded-lg hover:bg-secondary">
                 <Text class="text-lg" classList={{
                   "text-star": item().starred, "text-muted-foreground": !item().starred,
                 }}>{item().starred ? "★" : "☆"}</Text>
@@ -312,6 +323,7 @@ export function Inspector() {
                   const postHash = () => item().xPost ? fnv1aHex(item().xPost!.text) : undefined;
                   const titleManual = () => isItemTitleManual(item().id, postHash());
                   const beginEditTitle = () => {
+                    pinSelection(item().id);
                     titleDraft.set(item().title);
                     editingTitle.set(true);
                   };
@@ -391,7 +403,7 @@ export function Inspector() {
                 </View>
 
                 <View testID="inspector-locations" class="gap-1 rounded-xl bg-mist p-2">
-                  <Each of={orderedOccurrences()}>
+                  <Each of={orderedOccurrences()} key={(occ) => occurrenceKey(occ)}>
                     {(occ) => {
                       const folder = () => `/${occ().folderPath.join("/")}`;
                       const label = () => formatDistinctSourceLabel(occ().sourceId);
@@ -476,6 +488,7 @@ export function Inspector() {
                   const postHash = () => item().xPost ? fnv1aHex(item().xPost!.text) : undefined;
                   const summaryManual = () => isItemSummaryManual(item().id, postHash());
                   const beginEditSummary = () => {
+                    pinSelection(item().id);
                     summaryDraft.set(item().aiSummary ?? "");
                     editingSummary.set(true);
                   };
@@ -556,7 +569,10 @@ export function Inspector() {
                         </View>
                         <Input testID="inspector-note" multiline value={item().note ?? ""}
                           placeholder={t("inspector.notePlaceholder")}
-                          onChange={(e) => setNote(item().id, e.value)}
+                          onChange={(e) => {
+                            pinSelection(item().id);
+                            setNote(item().id, e.value);
+                          }}
                           class="h-16 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
                       </View>
                     </View>
@@ -578,7 +594,10 @@ export function Inspector() {
                   <View class="flex-row items-center rounded-xl border border-border px-1 py-1 focus-within:border-primary/40">
                     <Input testID="inspector-tag-input" value={tagDraft()}
                       placeholder={t("inspector.addTagPlaceholder")} submitBehavior="submit"
-                      onChange={(e) => tagDraft.set(e.value)} onSubmit={submitTag}
+                      onChange={(e) => {
+                        pinSelection(item().id);
+                        tagDraft.set(e.value);
+                      }} onSubmit={submitTag}
                       class="min-w-0 flex-1 px-1.5 text-xs text-foreground placeholder:text-muted-foreground" />
                     <View testID="inspector-tag-add" role="button" onPress={submitTag}
                       class="rounded-lg bg-accent px-2.5 py-1 hover:bg-primary/15">

@@ -1274,9 +1274,18 @@ function pruneMigrationReviews(
   return out;
 }
 
+function formatSignaturePart(
+  name: string,
+  stats: { mtimeMs: number; size: number },
+): string {
+  return `${name}:${Math.floor(stats.mtimeMs)}:${stats.size}`;
+}
+
 /**
  * Computes a cheap stat-only signature of `${dataDir}/injected/` (and migration review state)
  * so background polling avoids re-parsing JSON when no Chrome extension sync has happened.
+ * Uses the exact same floored-mtime formatting as `loadInjectedAccounts()` so sub-millisecond
+ * filesystem mtimes (e.g. macOS APFS) never trigger spurious refresh loops.
  */
 export async function readInjectedSignature(
   dataDirOrOpts?: string | null | BridgeStorageOptions,
@@ -1291,20 +1300,29 @@ export async function readInjectedSignature(
       .sort();
     const parts: string[] = [];
     for (const file of files) {
-      const stats = await fsImpl.stat(join(dir, file));
-      if (typeof stats.isFile === "function" && !stats.isFile()) continue;
-      parts.push(`${file}:${stats.mtimeMs}:${stats.size}`);
-      if (file.startsWith("x_") && await fsImpl.exists(join(dir, file + ".delta"))) {
-        const delta = await fsImpl.stat(join(dir, file + ".delta"));
-        parts.push(`${file}.delta:${delta.mtimeMs}:${delta.size}`);
+      const fullPath = join(dir, file);
+      try {
+        const stats = await fsImpl.stat(fullPath);
+        if (typeof stats.isFile === "function" && !stats.isFile()) continue;
+        parts.push(formatSignaturePart(file, stats));
+        if (file.startsWith("x_") && (await fsImpl.exists(fullPath + ".delta"))) {
+          const delta = await fsImpl.stat(fullPath + ".delta");
+          parts.push(formatSignaturePart(`${file}.delta`, delta));
+        }
+      } catch {
+        // Ignore transient per-file stat failures so one unreadable entry cannot oscillate signature to ""
       }
     }
     const statePath = resolveMigrationStatePath(dir);
-    if (await fsImpl.exists(statePath)) {
-      const stats = await fsImpl.stat(statePath);
-      if (typeof stats.isFile !== "function" || stats.isFile()) {
-        parts.push(`migrations:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+    try {
+      if (await fsImpl.exists(statePath)) {
+        const stats = await fsImpl.stat(statePath);
+        if (typeof stats.isFile !== "function" || stats.isFile()) {
+          parts.push(formatSignaturePart("migrations", stats));
+        }
       }
+    } catch {
+      // Ignore transient migration state stat failures
     }
     return parts.join("|");
   } catch {
@@ -2272,9 +2290,14 @@ export async function loadInjectedAccounts(
     try {
       const stats = await fsImpl.stat(fullPath);
       if (typeof stats.isFile === "function" && !stats.isFile()) continue;
-      sigParts.push(`${file}:${Math.floor(stats.mtimeMs)}:${stats.size}`);
-      const text = await fsImpl.readFile(fullPath, "utf8");
+      sigParts.push(formatSignaturePart(file, stats));
       const isX = file.startsWith("x_");
+      const hasDelta = isX && (await fsImpl.exists(fullPath + ".delta"));
+      if (hasDelta) {
+        const delta = await fsImpl.stat(fullPath + ".delta");
+        sigParts.push(formatSignaturePart(`${file}.delta`, delta));
+      }
+      const text = await fsImpl.readFile(fullPath, "utf8");
       const fileKey = file.slice(0, -".json".length);
       if (!isX) {
         const payload = parseInjectedPayload(text);
@@ -2283,9 +2306,7 @@ export async function loadInjectedAccounts(
         continue;
       }
       const built = buildXSource(text);
-      if (await fsImpl.exists(fullPath + ".delta")) {
-        const delta = await fsImpl.stat(fullPath + ".delta");
-        sigParts.push(`${file}.delta:${Math.floor(delta.mtimeMs)}:${delta.size}`);
+      if (hasDelta) {
         const lines = (await fsImpl.readFile(fullPath + ".delta", "utf8")).split("\n");
         lines.pop(); // A batch is committed only after its trailing newline.
         const entries = new Map(built.bookmarks.map(item => [item.guid, item]));
@@ -2315,7 +2336,7 @@ export async function loadInjectedAccounts(
     if (await fsImpl.exists(statePath)) {
       const stats = await fsImpl.stat(statePath);
       if (typeof stats.isFile !== "function" || stats.isFile()) {
-        sigParts.push(`migrations:${Math.floor(stats.mtimeMs)}:${stats.size}`);
+        sigParts.push(formatSignaturePart("migrations", stats));
       }
     }
   } catch {
@@ -2412,13 +2433,26 @@ def record_ext_runtime(version, browser=None):
     ver = str(version or "").strip()
     if not ver:
         return
+    browser_norm = str(browser).lower() if browser else None
+    try:
+        if os.path.exists(EXT_RUNTIME_FILE):
+            with open(EXT_RUNTIME_FILE, "r", encoding="utf-8") as f:
+                existing = json.load(f)
+            if (
+                isinstance(existing, dict)
+                and existing.get("version") == ver
+                and existing.get("browser") == browser_norm
+            ):
+                return
+    except Exception:
+        pass
     try:
         parent = os.path.dirname(EXT_RUNTIME_FILE)
         if parent:
             os.makedirs(parent, exist_ok=True)
         payload = {"version": ver, "reportedAt": int(time.time() * 1000)}
-        if browser:
-            payload["browser"] = str(browser).lower()
+        if browser_norm:
+            payload["browser"] = browser_norm
         fd, tmp = tempfile.mkstemp(dir=parent or ".", prefix=".tmp_ext_", suffix=".json")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -2437,14 +2471,17 @@ def record_connection(browser=None, injected_count=None, source_id=None):
     if not CONNECTION_FILE:
         return
     now_ms = int(time.time() * 1000)
+    existing = None
     data = {}
     try:
         if os.path.exists(CONNECTION_FILE):
             with open(CONNECTION_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
                 if isinstance(loaded, dict):
+                    existing = dict(loaded)
                     data = loaded
     except Exception:
+        existing = None
         data = {}
     if not isinstance(data.get("connectedAt"), (int, float)):
         data["connectedAt"] = now_ms
@@ -2455,6 +2492,8 @@ def record_connection(browser=None, injected_count=None, source_id=None):
         data["lastInjectedBookmarkCount"] = int(injected_count)
     if source_id:
         data["lastInjectedSourceId"] = str(source_id)
+    if existing is not None and data == existing:
+        return
     target_dir = os.path.dirname(CONNECTION_FILE)
     fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".conn_", suffix=".json")
     try:
@@ -3414,7 +3453,10 @@ class Handler(BaseHTTPRequestHandler):
 
         is_unchanged = bool(migration.pop("unchanged", False))
         cnt = count_urls(payload["bookmarks"])
-        record_connection(browser=browser, injected_count=cnt, source_id=ident["sourceId"])
+        if is_unchanged:
+            record_connection(browser=browser)
+        else:
+            record_connection(browser=browser, injected_count=cnt, source_id=ident["sourceId"])
         if payload.get("extensionVersion"):
             record_ext_runtime(payload["extensionVersion"], browser)
         self._send_json(200, {

@@ -1201,4 +1201,70 @@ describe("account-bridge", () => {
     const remaining = await loadImportRecoveryPoints(testDir, memFs);
     expect(remaining.map((p) => p.id)).toEqual(["rec_2"]);
   });
+
+  test("readInjectedSignature matches loadInjectedAccounts identically with fractional sub-ms mtimeMs (macOS APFS)", async () => {
+    const { fs: memFs, files } = makeMemBridgeFs();
+    const opts = { dataDir: "/apfs", fs: memFs };
+    const dir = "/apfs/injected";
+    const chromeFile = join(dir, "chrome_p_prof_apfs.json");
+    const xBaseFile = join(dir, "x_zbin.json");
+    const xDeltaFile = join(dir, "x_zbin.json.delta");
+    const migrationFile = join(dir, "migrations", "state.json");
+
+    await memFs.writeFile(
+      chromeFile,
+      JSON.stringify({
+        schemaVersion: 2,
+        browser: "chrome",
+        profileId: "prof_apfs",
+        profileName: "APFS Profile",
+        accountEmail: "apfs@example.com",
+        syncedAt: 1797700000000,
+        bookmarks: makeTree([{ id: "1", title: "APFS", url: "https://apfs.example.com" }]),
+      }),
+    );
+    await memFs.writeFile(
+      xBaseFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        handle: "zbin",
+        browser: "chrome",
+        syncedAt: 1797700001000,
+        bookmarks: [{ id: "100", author: "alice", text: "Hello APFS", publishedAt: 1797700001000 }],
+      }),
+    );
+    await memFs.writeFile(
+      xDeltaFile,
+      JSON.stringify({
+        schemaVersion: 1,
+        handle: "zbin",
+        browser: "chrome",
+        syncedAt: 1797700002000,
+        bookmarks: [{ id: "101", author: "bob", text: "Delta APFS", publishedAt: 1797700002000 }],
+      }) + "\n",
+    );
+    await memFs.writeFile(
+      migrationFile,
+      JSON.stringify({ schemaVersion: 1, pending: [], dismissedPairs: [] }),
+    );
+
+    // Inject fractional sub-millisecond mtimeMs values like macOS APFS returns
+    files.get(chromeFile)!.mtimeMs = 1797764794197.7891;
+    files.get(xBaseFile)!.mtimeMs = 1797764794210.4562;
+    files.get(xDeltaFile)!.mtimeMs = 1797764794300.9994;
+    files.get(migrationFile)!.mtimeMs = 1797764794400.1235;
+
+    const sig = await readInjectedSignature(opts);
+    const loaded = await loadInjectedAccounts(opts);
+    expect(sig).not.toBe("");
+    expect(loaded.signature).toBe(sig);
+    expect(sig).not.toMatch(/:\d+\.\d+:/);
+
+    // Even if X base JSON is corrupted while a .delta exists, signatures stay identical (no polling loop)
+    files.get(xBaseFile)!.content = "{corrupted";
+    const sigBroken = await readInjectedSignature(opts);
+    const loadedBroken = await loadInjectedAccounts(opts);
+    expect(loadedBroken.errors.length).toBeGreaterThan(0);
+    expect(loadedBroken.signature).toBe(sigBroken);
+  });
 });

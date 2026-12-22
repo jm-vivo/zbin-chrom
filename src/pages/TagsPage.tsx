@@ -299,7 +299,7 @@ export function TagsPage() {
 
         <If when={expanded()}>
           <View class="ml-3 gap-0.5 border-l border-border/80 pl-2">
-            <Each of={group().children}>
+            <Each of={group().children} key={(child) => child.fullTag}>
               {(child) => {
                 const isChildSelected = () =>
                   selectedTag()?.toLowerCase() ===
@@ -393,7 +393,7 @@ export function TagsPage() {
 
           {/* Sample bookmarks in this tag */}
           <View class="gap-1 pt-0.5">
-            <Each of={child().samples}>
+            <Each of={child().samples} key={(sample) => sample.id}>
               {(sample) => (
                 <View
                   role="button"
@@ -690,7 +690,7 @@ export function TagsPage() {
                   <View class="h-px w-5 bg-border" />
                 </View>
                 <View class="gap-1">
-                  <Each of={filteredGroups().categories}>
+                  <Each of={filteredGroups().categories} key={(group) => group.id}>
                     {(group, idx) => renderTreeGroup(group, () => idx() === 0)}
                   </Each>
                 </View>
@@ -707,7 +707,7 @@ export function TagsPage() {
                   <View class="h-px w-5 bg-border" />
                 </View>
                 <View class="gap-1">
-                  <Each of={filteredGroups().domainGroups}>
+                  <Each of={filteredGroups().domainGroups} key={(group) => group.id}>
                     {(group, idx) =>
                       renderTreeGroup(
                         group,
@@ -738,7 +738,7 @@ export function TagsPage() {
                   else={
                     /* Mode C: All Directories grouped cleanly by 1st-level directory */
                     <View class="gap-5">
-                      <Each of={filteredGroups().allGroups}>
+                      <Each of={filteredGroups().allGroups} key={(group) => group.id}>
                         {(group) => {
                           const isExpandedInOverview = () =>
                             searchDraft().trim().length > 0 ||
@@ -800,7 +800,7 @@ export function TagsPage() {
 
                               {/* Ordered 2nd-level cards */}
                               <View class="flex-row flex-wrap gap-3">
-                                <Each of={visibleChildren()}>
+                                <Each of={visibleChildren()} key={(child) => child.fullTag}>
                                   {(child) => renderChildCard(group, child)}
                                 </Each>
                               </View>
@@ -929,7 +929,7 @@ export function TagsPage() {
 
                       {/* All 2nd-level children inside this 1st-level directory */}
                       <View class="flex-row flex-wrap gap-3">
-                        <Each of={group().children}>
+                        <Each of={group().children} key={(child) => child.fullTag}>
                           {(child) => renderChildCard(group, child)}
                         </Each>
                       </View>
@@ -994,7 +994,7 @@ export function TagsPage() {
                       {t("tags.preview", { shown: focusedChildBookmarks().length, total: entry().child.count })}
                     </Text>
                     <View class="gap-1">
-                      <Each of={focusedChildBookmarks()}>
+                      <Each of={focusedChildBookmarks()} key={(bm) => bm.id}>
                         {(bm) => (
                           <View
                             role="button"

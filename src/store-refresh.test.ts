@@ -1,5 +1,7 @@
+import { effect } from "nsh";
 import { setLocale } from "nsh/i18n";
 import { describe, expect, test } from "nsh/test";
+import { formatRelativeTime, tickRelativeTimeClock } from "./components/format";
 import {
   buildInjectedSource,
   type AccountInjectPayload,
@@ -7,14 +9,19 @@ import {
 import type { RawBookmark, Source } from "./core/types";
 import {
   clearToast,
+  items,
   lastRefreshedAt,
+  openAddSourceFlow,
   pollInjectedChanges,
   refreshLibrary,
+  refreshStatus,
+  resetStoreForTesting,
   results,
   setActivePage,
   setActiveView,
   setQuery,
   setSourceFilter,
+  showMainWindow,
   showToast,
   sources,
   toastMessage,
@@ -413,5 +420,301 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     expect(loaded.origin).toBe("local");
     // On failure without prior in-memory timestamp, lastReadAt must NOT be fabricated to nowT
     expect(loaded.lastReadAt).toBeUndefined();
+  });
+
+  test("no-op background poll causes zero signal churn and never flashes refreshing state", async () => {
+    resetStoreForTesting();
+    setLocale("zh-CN");
+
+    const baseT = 1_700_030_000_000;
+    const ext = makePayload(baseT, baseT, [
+      { id: "n1", title: "No-op Item", url: "https://noop.example.com" },
+    ]);
+    let sig = "chrome_noop.json:1700030000:128";
+    const deps = {
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext);
+        return {
+          sources: [built.source],
+          rawBookmarks: built.bookmarks,
+          signature: sig,
+        };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+      readInjectedSig: async () => sig,
+    };
+
+    await refreshLibrary({ ...deps, reason: "startup", now: baseT });
+    expect(refreshStatus()).toBe("ready");
+
+    let sourcesRuns = 0;
+    let itemsRuns = 0;
+    let resultsRuns = 0;
+    const seenStatuses: string[] = [];
+
+    effect(() => {
+      sources();
+      sourcesRuns += 1;
+    });
+    effect(() => {
+      items();
+      itemsRuns += 1;
+    });
+    effect(() => {
+      results();
+      resultsRuns += 1;
+    });
+    effect(() => {
+      seenStatuses.push(refreshStatus());
+    });
+
+    const baseSourcesRuns = sourcesRuns;
+    const baseItemsRuns = itemsRuns;
+    const baseResultsRuns = resultsRuns;
+    seenStatuses.length = 0;
+
+    // 1. Touch signature without changing payload content -> zero reactive churn & never "refreshing"
+    sig = "chrome_noop.json:1700030005:128";
+    await pollInjectedChanges({ ...deps, now: baseT + 5_000 });
+    expect(sourcesRuns).toBe(baseSourcesRuns);
+    expect(itemsRuns).toBe(baseItemsRuns);
+    expect(resultsRuns).toBe(baseResultsRuns);
+    expect(seenStatuses).not.toContain("refreshing");
+    expect(refreshStatus()).toBe("ready");
+    expect(lastRefreshedAt()).toBe(baseT);
+
+    // 2. Real background change still updates data silently without flashing "refreshing"
+    const nextExt = makePayload(baseT + 10_000, baseT + 10_000, [
+      { id: "n1", title: "No-op Item", url: "https://noop.example.com" },
+      { id: "n2", title: "Added Item", url: "https://added.example.com" },
+    ]);
+    sig = "chrome_noop.json:1700030010:256";
+    await pollInjectedChanges({
+      ...deps,
+      loadInjected: async () => {
+        const built = buildInjectedSource(nextExt);
+        return {
+          sources: [built.source],
+          rawBookmarks: built.bookmarks,
+          signature: sig,
+        };
+      },
+      now: baseT + 10_000,
+    });
+    expect(seenStatuses).not.toContain("refreshing");
+    expect(results().some((h) => h.item.canonicalUrl === "https://added.example.com")).toBe(true);
+    expect(toastMessage()).toBeNull();
+  });
+
+  test("manual refresh queued during an in-flight background poll runs instead of being dropped", async () => {
+    resetStoreForTesting();
+    setLocale("zh-CN");
+
+    const baseT = 1_700_040_000_000;
+    const manualT = baseT + 15_000;
+    const ext1 = makePayload(baseT, baseT, [
+      { id: "q1", title: "Initial", url: "https://queue1.example.com" },
+    ]);
+    const ext2 = makePayload(baseT + 5_000, baseT + 5_000, [
+      { id: "q1", title: "Initial", url: "https://queue1.example.com" },
+      { id: "q2", title: "From Poll", url: "https://queue2.example.com" },
+    ]);
+
+    await refreshLibrary({
+      reason: "startup",
+      now: baseT,
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext1);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "q-sig-1" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+    clearToast();
+
+    let releaseBg!: () => void;
+    const bgGate = new Promise<void>((resolve) => {
+      releaseBg = resolve;
+    });
+    let bgStarted = false;
+
+    const bgPromise = pollInjectedChanges({
+      now: baseT + 5_000,
+      readInjectedSig: async () => "q-sig-2",
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        bgStarted = true;
+        await bgGate;
+        const built = buildInjectedSource(ext2);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "q-sig-2" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+
+    // Wait for background loadInjected to start
+    await new Promise((r) => setTimeout(r, 10));
+    expect(bgStarted).toBe(true);
+
+    // User clicks manual refresh while background poll is still reading disk
+    const manualPromise = refreshLibrary({
+      reason: "manual",
+      now: manualT,
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext2);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "q-sig-2" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+
+    releaseBg();
+    await Promise.all([bgPromise, manualPromise]);
+
+    // Manual refresh MUST have executed after background poll completed
+    expect(lastRefreshedAt()).toBe(manualT);
+    expect(toastMessage()).toContain("已刷新书签库");
+    clearToast();
+  });
+
+  test("failed background poll does not advance signature and retries cleanly on next tick", async () => {
+    resetStoreForTesting();
+    setLocale("zh-CN");
+
+    const baseT = 1_700_050_000_000;
+    const ext1 = makePayload(baseT, baseT, [
+      { id: "r1", title: "Before", url: "https://retry1.example.com" },
+    ]);
+    const ext2 = makePayload(baseT + 5_000, baseT + 5_000, [
+      { id: "r1", title: "Before", url: "https://retry1.example.com" },
+      { id: "r2", title: "Recovered", url: "https://retry2.example.com" },
+    ]);
+
+    await refreshLibrary({
+      reason: "startup",
+      now: baseT,
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext1);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "retry-sig-1" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+
+    // Transient failure on new signature: returns false and must NOT lose signature
+    const failedPoll = await pollInjectedChanges({
+      now: baseT + 5_000,
+      readInjectedSig: async () => "retry-sig-2",
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        throw new Error("EIO transient");
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+    expect(failedPoll).toBe(false);
+    // Healthy status preserved on background transient failure
+    expect(refreshStatus()).toBe("ready");
+
+    // Next tick with the SAME signature retries and succeeds
+    const retriedPoll = await pollInjectedChanges({
+      now: baseT + 7_500,
+      readInjectedSig: async () => "retry-sig-2",
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext2);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "retry-sig-2" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+    expect(retriedPoll).toBe(true);
+    expect(results().some((h) => h.item.canonicalUrl === "https://retry2.example.com")).toBe(true);
+  });
+
+  test("background extension-received never pops partial-error toast even when another source fails", async () => {
+    resetStoreForTesting();
+    setLocale("zh-CN");
+
+    const baseT = 1_700_060_000_000;
+    const brokenLocal: Source = {
+      id: "chrome:Broken",
+      browser: "chrome",
+      profileDir: "Broken",
+      name: "Broken Local",
+      origin: "local",
+      bookmarksPath: "/definitely/missing/Bookmarks",
+      enabled: true,
+    };
+    const ext1 = makePayload(baseT, baseT, [
+      { id: "e1", title: "Ext 1", url: "https://ext1.example.com" },
+    ]);
+    const ext2 = makePayload(baseT + 5_000, baseT + 5_000, [
+      { id: "e1", title: "Ext 1", url: "https://ext1.example.com" },
+      { id: "e2", title: "Ext 2", url: "https://ext2.example.com" },
+    ]);
+
+    await refreshLibrary({
+      silent: true,
+      reason: "startup",
+      now: baseT,
+      discover: async () => ({ sources: [brokenLocal], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext1);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "part-1" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+    clearToast();
+
+    await pollInjectedChanges({
+      now: baseT + 5_000,
+      readInjectedSig: async () => "part-2",
+      discover: async () => ({ sources: [brokenLocal], errors: [] }),
+      loadInjected: async () => {
+        const built = buildInjectedSource(ext2);
+        return { sources: [built.source], rawBookmarks: built.bookmarks, signature: "part-2" };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+
+    // Background poll must stay completely silent even when another source is in error
+    expect(toastMessage()).toBeNull();
+    expect(results().some((h) => h.item.canonicalUrl === "https://ext2.example.com")).toBe(true);
+  });
+
+  test("navigation shortcuts (showMainWindow / openAddSourceFlow) clear transient toasts and relative time clock updates without touching results", () => {
+    resetStoreForTesting();
+    setLocale("zh-CN");
+
+    showToast("Transient toast");
+    openAddSourceFlow();
+    expect(toastMessage()).toBeNull();
+
+    showToast("Another transient");
+    showMainWindow("organize");
+    expect(toastMessage()).toBeNull();
+
+    // Actionable toast survives navigation
+    showToast("Actionable", { action: { label: "Undo", onPress: () => {} } });
+    showMainWindow("library");
+    expect(toastMessage()).toBe("Actionable");
+    clearToast();
+
+    // Relative time clock updates formatted text without touching items()/results()
+    const base = Date.now() - 10_000;
+    let relLabel = "";
+    let resultsTicks = 0;
+    effect(() => {
+      results();
+      resultsTicks += 1;
+    });
+    effect(() => {
+      relLabel = formatRelativeTime(base);
+    });
+    const beforeTicks = resultsTicks;
+    expect(relLabel).toBe("刚刚");
+
+    tickRelativeTimeClock(base + 5 * 60_000);
+    expect(relLabel).toBe("5 分钟前");
+    expect(resultsTicks).toBe(beforeTicks);
   });
 });

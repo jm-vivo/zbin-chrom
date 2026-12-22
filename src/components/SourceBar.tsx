@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, View, type ScrollRef, type ViewRef } from "nsh";
+import { computed, effect, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from "nsh";
 import { Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
 import { formatShortProfileId } from "../core/account-bridge";
@@ -18,8 +18,14 @@ function SourceChip(props: { source?: Source; label: string; maxWidth?: number; 
     if (!b) return who;
     return `${who} · ${t("sources.batchSummary", { raw: b.rawCount, visible: b.visibleCount })}`;
   };
+  let wasSelected = false;
   effect(() => {
-    if (selected() && props.maxWidth) chip?.reveal({ horizontal: "nearest", animated: false });
+    const isSel = selected();
+    const hasMax = Boolean(props.maxWidth);
+    if (isSel && !wasSelected && hasMax) {
+      chip?.reveal({ horizontal: "nearest", animated: false });
+    }
+    wasSelected = isSel;
   });
   return (
     <View
@@ -90,15 +96,20 @@ export function SourceBar() {
   const slots = () => Math.max(1, Math.floor((width() + 6) / 124));
   const overflow = () => slots() < profiles().length;
   const chipWidth = () => width() ? Math.floor((width() + 6) / slots()) - 6 : undefined;
+  let prevFilter = untracked(sourceFilter);
   effect(() => {
-    if (!sourceFilter()) scroller?.scrollTo({ x: 0, animated: false });
+    const nextFilter = sourceFilter();
+    if (!nextFilter && prevFilter !== null) {
+      scroller?.scrollTo({ x: 0, animated: false });
+    }
+    prevFilter = nextFilter;
   });
   return (
     <View testID="source-bar" class="h-8 flex-row items-center gap-1.5">
       <SourceChip label={activeView() === "x" ? t("x.accounts") : t("rail.allSources")} />
       <Scroll horizontal scrollbar={false} class="min-w-0 flex-1" contentClass="flex-row items-center gap-1.5"
         ref={(node) => { scroller = node; }} onLayout={(e) => width.set(e.bounds.size.width)}>
-        <Each of={profiles()}>
+        <Each of={profiles()} key={(profile) => profile.source.id}>
           {(profile) => <SourceChip source={profile().source} label={profile().label} maxWidth={chipWidth()} fill={overflow()} />}
         </Each>
       </Scroll>
@@ -113,7 +124,7 @@ export function SourceBar() {
             </View>
           }
         >
-          <Each of={profiles()}>
+          <Each of={profiles()} key={(profile) => profile.source.id}>
             {(profile) => (
               <MenuItem
                 testID={`source-option-${profile().source.id}`}

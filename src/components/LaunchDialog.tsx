@@ -159,7 +159,7 @@ export function LaunchDialog(props: { surface: LaunchSurface }) {
                       {t("launch.localAlternatives")}
                     </Text>
                     <View class="gap-1">
-                      <Each of={alternatives()}>
+                      <Each of={alternatives()} key={(alt) => alt.id}>
                         {(alt) => (
                           <View
                             testID={`launch-choose-profile-${alt().id}`}
