@@ -5,7 +5,9 @@ import {
   aiProviderInstances, filterByTag, items, openProviderSettings, openX, prepareExtensionInstall, query,
   setActivePage, setQuery, xAccount, xAssistant, xSources,
 } from "../store";
+import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
+import { Hint } from "../ui/Hint";
 import { TagPill } from "../ui/TagPill";
 
 export function XFilters() {
@@ -131,7 +133,12 @@ export function XToolbar() {
   );
 }
 
-export function XPostDetail(props: { item: LibraryItem }) {
+export function XPostDetail(props: {
+  item: LibraryItem;
+  onEditTitle?: () => void;
+  titleManual?: boolean;
+  onResetTitle?: () => void;
+}) {
   const choosing = signal(false);
   const original = signal(false);
   const id = () => props.item.id;
@@ -150,11 +157,35 @@ export function XPostDetail(props: { item: LibraryItem }) {
   };
   return (
     <View testID="x-detail" class="gap-2">
-      <If when={!props.item.title.startsWith(`@${post().author} · `)}>
-        <Text testID="x-post-title" class="text-base font-semibold text-foreground">{props.item.title}</Text>
-      </If>
+      <View class="gap-1">
+        <View
+          role={props.onEditTitle ? "button" : undefined}
+          tooltip={props.onEditTitle ? <Hint text={t("inspector.editTitleHint")} /> : undefined}
+          onPress={props.onEditTitle}
+          class="rounded-lg px-1 py-0.5 -mx-1 hover:bg-mist"
+        >
+          <Text testID="x-post-title" class="line-clamp-2 text-base font-bold leading-snug text-foreground">
+            {props.item.title}
+          </Text>
+        </View>
+        <If when={props.titleManual}>
+          <View class="flex-row flex-wrap items-center gap-1.5">
+            <Badge testID="inspector-title-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+            <If when={props.onResetTitle}>
+              <View
+                testID="inspector-title-reset"
+                role="button"
+                onPress={props.onResetTitle}
+                class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+              >
+                <Text class="text-[11px] text-muted-foreground">{t("inspector.resetTitle")}</Text>
+              </View>
+            </If>
+          </View>
+        </If>
+      </View>
       <View class="flex-row flex-wrap items-center justify-between gap-1">
-        <Text testID="inspector-title" class="text-base font-semibold text-foreground">@{post().author}</Text>
+        <Text testID="inspector-title" class="text-sm font-medium text-muted-foreground">@{post().author}</Text>
         <If when={post().publishedAt > 0}>
           <Text class="text-xs text-muted-foreground">{t("x.published", { date: date() })}</Text>
         </If>

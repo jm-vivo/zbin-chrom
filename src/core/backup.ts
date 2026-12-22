@@ -272,10 +272,15 @@ function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   const out: UserItemMeta = {};
   if (meta.xTranslations) out.xTranslations = { ...meta.xTranslations };
   if (meta.xTitles) out.xTitles = { ...meta.xTitles };
+  if (meta.xSummaries) out.xSummaries = { ...meta.xSummaries };
   if (meta.xTaggedHashes) out.xTaggedHashes = [...meta.xTaggedHashes];
   if (meta.xManualTitleHashes) out.xManualTitleHashes = [...meta.xManualTitleHashes];
+  if (meta.xManualSummaryHashes) out.xManualSummaryHashes = [...meta.xManualSummaryHashes];
   if (meta.tags !== undefined) {
     out.tags = dedupeTags(meta.tags);
+  }
+  if (meta.summary !== undefined) {
+    out.summary = meta.summary;
   }
   if (meta.note !== undefined) {
     out.note = meta.note;
@@ -433,7 +438,10 @@ function validateUserData(raw: unknown): UserData {
     if (Array.isArray(entry.xManualTitleHashes)) {
       meta.xManualTitleHashes = entry.xManualTitleHashes.filter(h => typeof h === "string" && /^[0-9a-f]{8}$/.test(h));
     }
-    for (const field of ["xTranslations", "xTitles"] as const) {
+    if (Array.isArray(entry.xManualSummaryHashes)) {
+      meta.xManualSummaryHashes = entry.xManualSummaryHashes.filter(h => typeof h === "string" && /^[0-9a-f]{8}$/.test(h));
+    }
+    for (const field of ["xTranslations", "xTitles", "xSummaries"] as const) {
       const values = entry[field];
       if (!isPlainObject(values)) continue;
       const valid: Record<string, string> = {};
@@ -452,6 +460,14 @@ function validateUserData(raw: unknown): UserData {
         );
       }
       meta.tags = dedupeTags(entry.tags);
+    }
+    if (entry.summary !== undefined) {
+      if (typeof entry.summary !== "string") {
+        throw new BackupParseError(
+          `Invalid userData entry for "${id}": summary must be string`,
+        );
+      }
+      meta.summary = entry.summary;
     }
     if (entry.note !== undefined) {
       if (typeof entry.note !== "string") {
@@ -768,6 +784,7 @@ export function mergeUserData(base: UserData, incoming: UserData): UserData {
     const merged: UserItemMeta = {};
     if (a.xTranslations || b.xTranslations) merged.xTranslations = { ...b.xTranslations, ...a.xTranslations };
     if (a.xTitles || b.xTitles) merged.xTitles = { ...b.xTitles, ...a.xTitles };
+    if (a.xSummaries || b.xSummaries) merged.xSummaries = { ...b.xSummaries, ...a.xSummaries };
     if (a.xTaggedHashes || b.xTaggedHashes) {
       merged.xTaggedHashes = [...new Set([...(a.xTaggedHashes ?? []), ...(b.xTaggedHashes ?? [])])];
     }
@@ -776,26 +793,39 @@ export function mergeUserData(base: UserData, incoming: UserData): UserData {
         ...new Set([...(a.xManualTitleHashes ?? []), ...(b.xManualTitleHashes ?? [])]),
       ];
     }
+    if (a.xManualSummaryHashes || b.xManualSummaryHashes) {
+      merged.xManualSummaryHashes = [
+        ...new Set([...(a.xManualSummaryHashes ?? []), ...(b.xManualSummaryHashes ?? [])]),
+      ];
+    }
 
     const mergedTags = dedupeTags([...(a.tags ?? []), ...(b.tags ?? [])]);
     if (mergedTags.length > 0 || a.tags !== undefined || b.tags !== undefined) {
       merged.tags = mergedTags;
     }
 
-    const incomingNote = b.note?.trim();
-    const baseNote = a.note?.trim();
+    const incomingSummary = b.summary?.trim();
+    const baseSummary = a.summary?.trim();
     if (a.summaryManual && !b.summaryManual) {
-      if (baseNote) merged.note = baseNote;
+      if (baseSummary) merged.summary = baseSummary;
       merged.summaryManual = true;
-    } else if (incomingNote) {
-      merged.note = incomingNote;
-    } else if (baseNote) {
-      merged.note = baseNote;
+    } else if (incomingSummary) {
+      merged.summary = incomingSummary;
+    } else if (baseSummary) {
+      merged.summary = baseSummary;
     }
     if (a.summaryManual || b.summaryManual) {
       merged.summaryManual = true;
     } else if (a.summaryManual !== undefined || b.summaryManual !== undefined) {
       merged.summaryManual = false;
+    }
+
+    const incomingNote = b.note?.trim();
+    const baseNote = a.note?.trim();
+    if (incomingNote) {
+      merged.note = incomingNote;
+    } else if (baseNote) {
+      merged.note = baseNote;
     }
 
     const incomingTitle = b.title?.trim();

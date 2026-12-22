@@ -127,7 +127,7 @@ test("disabled account and superseded content ignore late model output", async (
   expect(s.data[id]).toEqual({ tags: ["手动"], note: "Keep this", starred: true });
 });
 
-test("Issue #46: x-assistant skips URL-only posts and preserves manually locked titles", async () => {
+test("Issue #46/#48: x-assistant skips URL-only posts, saves clean xSummaries, and preserves manually locked titles/summaries", async () => {
   const urlOnly = records("Empty", "https://x.com/vista8/status/2135050350482825296");
   expect(pendingXPosts(buildLibrary(urlOnly.bookmarks, {}, undefined, {}, urlOnly.source.id), {}, urlOnly.source.id)).toEqual([]);
 
@@ -137,6 +137,8 @@ test("Issue #46: x-assistant skips URL-only posts and preserves manually locked 
       tags: ["手动"],
       xTitles: { [hash]: "人工确认的标题" },
       xManualTitleHashes: [hash],
+      xSummaries: { [hash]: "人工确认的总结" },
+      xManualSummaryHashes: [hash],
     },
   };
   const assistant = createXAssistant({
@@ -144,7 +146,7 @@ test("Issue #46: x-assistant skips URL-only posts and preserves manually locked 
     providers: () => [{ enabled: true, kind: "codex", id: "offline", displayName: "Test" }],
     data: () => data, save: next => { data = next; }, notify: () => {},
     run: () => ({
-      promise: Promise.resolve([{ id, title: "模型重新生成的标题", tags: ["科技/研究"] }]),
+      promise: Promise.resolve([{ id, title: "模型重新生成的标题", summary: "模型想覆盖的总结", tags: ["科技/研究"] }]),
       cancel() {},
     }),
   });
@@ -152,6 +154,8 @@ test("Issue #46: x-assistant skips URL-only posts and preserves manually locked 
   await Promise.resolve();
   await assistant.refresh();
   expect(data[id].xTitles?.[hash]).toBe("人工确认的标题");
+  expect(data[id].xSummaries?.[hash]).toBe("人工确认的总结");
   expect(data[id].tags).toEqual(["手动", "科技/研究"]);
   expect(data[id].xManualTitleHashes).toEqual([hash]);
+  expect(data[id].xManualSummaryHashes).toEqual([hash]);
 });

@@ -323,7 +323,8 @@ describe("Issue #22 (D04): backup versioning, write-safe batch ops & normal edit
     const aiApplied = await applyPendingAiPlan({ now: t3 });
     expect(aiApplied).toBe(true);
     const afterAiData = userDataSnapshot();
-    expect(afterAiData[targetItems[0]!.id]?.note).toContain("[AI摘要]");
+    expect(afterAiData[targetItems[0]!.id]?.summary).toBe("AI总结条目1");
+    expect(afterAiData[targetItems[0]!.id]?.note ?? "").not.toContain("[AI摘要]");
 
     // Verify 3 distinct identifiable recovery points exist for the same day
     const records = backupRecords();

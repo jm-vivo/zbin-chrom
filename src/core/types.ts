@@ -137,6 +137,9 @@ export interface LibraryItem {
   host: string;
   occurrences: Occurrence[];
   tags: string[];
+  /** Clean objective Chinese AI summary (separate from private user `note`). */
+  aiSummary?: string;
+  /** Pure private user note (AI never writes or overwrites this field). */
   note?: string;
   starred: boolean;
   hidden?: boolean;
@@ -150,11 +153,17 @@ export interface UserItemMeta {
   xTaggedHashes?: string[];
   /** Post hashes whose title was manually edited/approved by the user (blocks AI overwrite). */
   xManualTitleHashes?: string[];
+  /** Post hashes whose AI summary was manually edited/cleared by the user (blocks AI overwrite). */
+  xManualSummaryHashes?: string[];
   xTitles?: Record<string, string>;
+  /** Account/post-text-hash-scoped objective Chinese AI summaries for X posts. */
+  xSummaries?: Record<string, string>;
   xTranslations?: Record<string, string>;
   tags?: string[];
+  /** Clean objective Chinese AI summary for non-X bookmarks (separate from private `note`). */
+  summary?: string;
   note?: string;
-  /** True when the user manually edited or removed the AI summary; blocks AI overwrite. */
+  /** True when the user manually edited or cleared the AI summary; blocks AI overwrite. */
   summaryManual?: boolean;
   starred?: boolean;
   title?: string;

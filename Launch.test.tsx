@@ -370,7 +370,7 @@ describe("Issues #18 / #44 · 自动打开、目标定位与失败提示", () =>
       { timeout: 5000 },
     );
 
-    await app.press("Python 官方文档");
+    await app.press("id:bookmark-list >> Python 官方文档");
     await app.press("id:inspector-open-btn");
     expect(spy.runs).toEqual([{ command: "open", args: ["-a", "Google Chrome", "https://docs.python.org/3/"] }]);
     expect(app.shows("id:launch-dialog")).toBe(false);

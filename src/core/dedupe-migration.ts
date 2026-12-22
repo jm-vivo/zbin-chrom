@@ -118,9 +118,12 @@ export function cloneUserMeta(meta: UserItemMeta): UserItemMeta {
   const out: UserItemMeta = {};
   if (meta.xTranslations) out.xTranslations = { ...meta.xTranslations };
   if (meta.xTitles) out.xTitles = { ...meta.xTitles };
+  if (meta.xSummaries) out.xSummaries = { ...meta.xSummaries };
   if (meta.xTaggedHashes) out.xTaggedHashes = [...meta.xTaggedHashes];
   if (meta.xManualTitleHashes) out.xManualTitleHashes = [...meta.xManualTitleHashes];
+  if (meta.xManualSummaryHashes) out.xManualSummaryHashes = [...meta.xManualSummaryHashes];
   if (meta.tags !== undefined) out.tags = dedupeTags(meta.tags);
+  if (meta.summary !== undefined) out.summary = meta.summary;
   if (meta.note !== undefined) out.note = meta.note;
   if (meta.summaryManual !== undefined) out.summaryManual = meta.summaryManual;
   if (meta.starred !== undefined) out.starred = meta.starred;

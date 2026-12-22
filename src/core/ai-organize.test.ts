@@ -254,13 +254,12 @@ describe("ai-organize", () => {
 
     const applied = applyAiOrganizePlan(initialUserData, plan);
 
-    // Existing star & manual note preserved alongside [AI摘要]
+    // Existing star & private manual note remain 100% untouched; AI summary stored cleanly in `summary`
     expect(applied[nsh.id]?.starred).toBe(true);
     expect(applied[nsh.id]?.title).toBe("Native Shell (NSH)");
     expect(applied[nsh.id]?.tags).toEqual(["开发/跨端框架", "Rust", "TSX"]);
-    expect(applied[nsh.id]?.note).toBe(
-      "[AI摘要] Rust 驱动的跨平台原生 UI 开发框架。\n团队选型重点关注",
-    );
+    expect(applied[nsh.id]?.summary).toBe("Rust 驱动的跨平台原生 UI 开发框架。");
+    expect(applied[nsh.id]?.note).toBe("团队选型重点关注");
 
     // 404 dead bookmark automatically gets #待清理 tag
     expect(applied[dead.id]?.tags).toContain("待清理");
@@ -340,7 +339,8 @@ describe("ai-organize", () => {
     expect(locatedLast[0]?.item.afterTags).toEqual(["开发/核心架构", "终极条目"]);
     expect(locatedLast[0]?.item.removedTags).toEqual(["vip"]);
     expect(locatedLast[0]?.item.beforeNote).toBe("Last item manual note");
-    expect(locatedLast[0]?.item.afterNote).toContain("[AI摘要] 第 30 条书签中文用途摘要");
+    expect(locatedLast[0]?.item.afterNote).toBe("Last item manual note");
+    expect(locatedLast[0]?.item.afterSummary).toBe("第 30 条书签中文用途摘要");
     expect(locatedLast[0]?.item.changeTypes).toContain("title");
     expect(locatedLast[0]?.item.changeTypes).toContain("tags");
     expect(locatedLast[0]?.item.changeTypes).toContain("summary");
@@ -466,22 +466,24 @@ describe("ai-organize", () => {
     );
     expect(setManualAiSummary("[AI 摘要] 待补充网址及用途\n个人收藏备注", "")).toBe("个人收藏备注");
 
-    // 4. Manual locks block AI overwrite on both normal bookmarks and X bookmarks (even for stale cached garbage)
+    // 4. Manual locks block AI overwrite on both normal bookmarks and X bookmarks (Scheme A: separated summary & pure note)
     const nsh = itemsWithX.find((i) => i.url.includes("longbridge/nsh"))!;
     const postHash = fnv1aHex(xItem.xPost!.text);
     const lockedData: UserData = {
       [nsh.id]: {
         title: "我手动定的 NSH 标题",
         titleManual: true,
-        note: "[AI摘要] 我手动写的 NSH 总结\n保留的私人备注",
+        summary: "我手动写的 NSH 总结",
         summaryManual: true,
+        note: "保留的私人备注",
         tags: ["旧标签"],
       },
       [xItem.id]: {
         xTitles: { [postHash]: "人工修正后的 @vista8 帖子标题" },
         xManualTitleHashes: [postHash],
-        note: "[AI摘要] 人工修正后的摘要",
-        summaryManual: true,
+        xSummaries: { [postHash]: "人工修正后的摘要" },
+        xManualSummaryHashes: [postHash],
+        note: "X 私人笔记",
       },
     };
     const lockedItems = buildLibrary([...RAW_BOOKMARKS, xUrlOnlyRaw], lockedData);
@@ -511,19 +513,23 @@ describe("ai-organize", () => {
 
     const nshDiff = plan.items.find((d) => d.itemId === nsh.id)!;
     expect(nshDiff.afterTitle).toBe("我手动定的 NSH 标题");
-    expect(nshDiff.afterNote).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(nshDiff.afterSummary).toBe("我手动写的 NSH 总结");
+    expect(nshDiff.afterNote).toBe("保留的私人备注");
     expect(nshDiff.changeTypes).toEqual(["tags"]);
 
     const xDiff = plan.items.find((d) => d.itemId === xItem.id)!;
     expect(xDiff.afterTitle).toBe("人工修正后的 @vista8 帖子标题");
-    expect(xDiff.afterNote).toBe("[AI摘要] 人工修正后的摘要");
+    expect(xDiff.afterSummary).toBe("人工修正后的摘要");
+    expect(xDiff.afterNote).toBe("X 私人笔记");
     expect(xDiff.changeTypes).toEqual(["tags"]);
 
     const applied = applyAiOrganizePlan(lockedData, plan);
     expect(applied[nsh.id]?.title).toBe("我手动定的 NSH 标题");
-    expect(applied[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(applied[nsh.id]?.summary).toBe("我手动写的 NSH 总结");
+    expect(applied[nsh.id]?.note).toBe("保留的私人备注");
     expect(applied[xItem.id]?.xTitles?.[postHash]).toBe("人工修正后的 @vista8 帖子标题");
-    expect(applied[xItem.id]?.note).toBe("[AI摘要] 人工修正后的摘要");
+    expect(applied[xItem.id]?.xSummaries?.[postHash]).toBe("人工修正后的摘要");
+    expect(applied[xItem.id]?.note).toBe("X 私人笔记");
 
     // Live edits arriving between preview and apply also respect manual locks
     const livePatch = prepareAiChanges(
@@ -537,25 +543,56 @@ describe("ai-organize", () => {
       lockedData,
     );
     expect(livePatch.userDataPatch[nsh.id]?.title).toBe("我手动定的 NSH 标题");
-    expect(livePatch.userDataPatch[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(livePatch.userDataPatch[nsh.id]?.summary).toBe("我手动写的 NSH 总结");
+    expect(livePatch.userDataPatch[nsh.id]?.note).toBe("保留的私人备注");
 
-    // 5. Backup round-trip and merge preserve manual lock flags
+    // 5. Legacy `[AI 摘要]` in note cleanly splits into `aiSummary` + pure `note`, and X raw English falls back to Chinese summary title
+    const legacySamraaj: RawBookmark = {
+      sourceId: "ext:x_zbinlq",
+      guid: "x-samraaj",
+      title: "@samraaj · OpenAI undersold skydive. It's actually the greatest phone assistant ever...",
+      url: "https://x.com/samraaj/status/2133274246801707243",
+      folderPath: ["X 书签"],
+      dateAdded: 1797901000000,
+      xPost: {
+        id: "2133274246801707243",
+        author: "samraaj",
+        text: "OpenAI undersold skydive. I built a relay called pocketdive to control my mac with my voice.",
+        publishedAt: 1797901000000,
+      },
+    };
+    const samId = fnv1aHex(legacySamraaj.url);
+    const samItems = buildLibrary([legacySamraaj], {
+      [samId]: {
+        tags: ["AI/智能助手", "Pocketdive"],
+        note: "[AI 摘要] 通过手机语音控制电脑\n我的测试计划",
+      },
+    });
+    expect(samItems[0]?.title).toBe("通过手机语音控制电脑");
+    expect(samItems[0]?.aiSummary).toBe("通过手机语音控制电脑");
+    expect(samItems[0]?.note).toBe("我的测试计划");
+
+    // 6. Backup round-trip and merge preserve separated summary, xSummaries, and manual lock flags
     const roundTripped = parseBackupJson(exportBackupJson({ userData: lockedData })).userData;
     expect(roundTripped[nsh.id]?.titleManual).toBe(true);
+    expect(roundTripped[nsh.id]?.summary).toBe("我手动写的 NSH 总结");
     expect(roundTripped[nsh.id]?.summaryManual).toBe(true);
     expect(roundTripped[xItem.id]?.xManualTitleHashes).toEqual([postHash]);
+    expect(roundTripped[xItem.id]?.xSummaries?.[postHash]).toBe("人工修正后的摘要");
+    expect(roundTripped[xItem.id]?.xManualSummaryHashes).toEqual([postHash]);
 
     const merged = mergeUserData(
       { [nsh.id]: lockedData[nsh.id]! },
       {
         [nsh.id]: {
           title: "远端未锁定标题",
-          note: "[AI摘要] 远端未锁定摘要",
+          summary: "远端未锁定总结",
+          note: "远端补充私人备注",
         },
       },
     );
     expect(merged[nsh.id]?.title).toBe("我手动定的 NSH 标题");
-    expect(merged[nsh.id]?.note).toBe("[AI摘要] 我手动写的 NSH 总结\n保留的私人备注");
+    expect(merged[nsh.id]?.summary).toBe("我手动写的 NSH 总结");
     expect(merged[nsh.id]?.titleManual).toBe(true);
     expect(merged[nsh.id]?.summaryManual).toBe(true);
   });

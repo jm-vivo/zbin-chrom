@@ -52,7 +52,7 @@ describe("书签中枢 App E2E", () => {
     );
 
     // Select GitHub row and verify inspector displays URL
-    await app.press("GitHub · longbridge/nsh");
+    await app.press("id:bookmark-list >> GitHub · longbridge/nsh");
     await app.waitUntil(
       () =>
         app

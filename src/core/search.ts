@@ -354,7 +354,7 @@ export function createIndex(
     const foldersPinyin = foldersLower.map((f) => toPinyinInitials(f));
     const titlePinyin = toPinyinInitials(item.title);
     const sourceLabelsLower = Array.from(sourceLabelsSet);
-    const noteLower = (item.note ?? "").toLowerCase();
+    const noteLower = `${item.aiSummary ?? ""}\n${item.note ?? ""}`.trim().toLowerCase();
     const postLower = item.xPost
       ? `@${item.xPost.author}\n${item.xPost.text}\n${item.translation ?? ""}`.toLowerCase()
       : "";

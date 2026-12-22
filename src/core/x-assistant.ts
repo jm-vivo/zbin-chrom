@@ -104,12 +104,16 @@ export function createXAssistant(deps: Dependencies) {
           const previous = data[id];
           const key = fnv1aHex(text);
           const titleLocked = Boolean(previous?.xManualTitleHashes?.includes(key));
+          const summaryLocked = Boolean(previous?.xManualSummaryHashes?.includes(key));
           data[id] = {
             ...previous,
             tags: [...new Set([...(previous?.tags ?? []), ...result.tags])],
             xTitles: titleLocked
               ? previous?.xTitles
               : { ...previous?.xTitles, [key]: result.title },
+            ...(!summaryLocked && result.summary
+              ? { xSummaries: { ...previous?.xSummaries, [key]: result.summary } }
+              : {}),
             xTaggedHashes: [...new Set([...(previous?.xTaggedHashes ?? []), key])],
           };
           changed = true;

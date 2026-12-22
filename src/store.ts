@@ -44,7 +44,7 @@ import {
   removeItemsFromAiPlan,
   revertAiOrganizePlan,
   selectAiOrganizePlan,
-  setManualAiSummary,
+  stripAiSummaryLines,
   type AiOrganizePlan,
   type AiOrganizeScope,
   type AiProviderChoice,
@@ -2929,45 +2929,76 @@ export function renameTagGroupGlobal(
 }
 
 export function setNote(id: string, note: string): void {
+  // Note belongs 100% to the user — never touch AI summary or lock flags.
   updateItemMeta(id, (prev) => {
-    const hadAi = hasAiSummaryLine(prev.note);
-    const hasAi = hasAiSummaryLine(note);
-    const summaryChanged =
-      hadAi && (!hasAi || extractAiSummary(prev.note) !== extractAiSummary(note));
+    const trimmed = note;
     return {
       ...prev,
-      note,
-      ...(summaryChanged ? { summaryManual: true } : {}),
+      note: trimmed,
     };
   });
 }
 
-export function setManualSummary(id: string, summary: string): void {
-  updateItemMeta(
-    id,
-    (prev) => ({
-      ...prev,
-      note: setManualAiSummary(prev.note, summary),
-      summaryManual: true,
-    }),
-    { immediate: true },
-  );
-}
-
-export function unlockSummary(id: string): void {
+export function setManualSummary(
+  id: string,
+  summary: string,
+  opts?: { postHash?: string },
+): void {
+  const clean = summary.replace(/[\r\n]+/g, " ").trim();
+  const postHash = opts?.postHash;
   updateItemMeta(
     id,
     (prev) => {
-      const next = { ...prev };
-      delete next.summaryManual;
+      const next: UserItemMeta = { ...prev };
+      // Cleanly migrate any legacy `[AI摘要]` line out of `note` without losing private lines.
+      if (hasAiSummaryLine(next.note)) {
+        next.note = stripAiSummaryLines(next.note);
+      }
+      if (postHash) {
+        next.xSummaries = { ...next.xSummaries, [postHash]: clean };
+        next.xManualSummaryHashes = [
+          ...new Set([...(next.xManualSummaryHashes ?? []), postHash]),
+        ];
+      } else {
+        next.summary = clean;
+        next.summaryManual = true;
+      }
       return next;
     },
     { immediate: true },
   );
 }
 
-export function isItemSummaryManual(id: string): boolean {
-  return Boolean(_userData()[id]?.summaryManual);
+export function unlockSummary(
+  id: string,
+  opts?: { postHash?: string },
+): void {
+  const postHash = opts?.postHash;
+  updateItemMeta(
+    id,
+    (prev) => {
+      const next: UserItemMeta = { ...prev };
+      if (postHash) {
+        if (next.xManualSummaryHashes) {
+          const filtered = next.xManualSummaryHashes.filter((h) => h !== postHash);
+          if (filtered.length > 0) next.xManualSummaryHashes = filtered;
+          else delete next.xManualSummaryHashes;
+        }
+      } else {
+        delete next.summaryManual;
+      }
+      return next;
+    },
+    { immediate: true },
+  );
+}
+
+export function isItemSummaryManual(id: string, postHash?: string): boolean {
+  const meta = _userData()[id];
+  if (!meta) return false;
+  return postHash
+    ? Boolean(meta.xManualSummaryHashes?.includes(postHash))
+    : Boolean(meta.summaryManual);
 }
 
 export function isItemTitleManual(id: string, postHash?: string): boolean {
