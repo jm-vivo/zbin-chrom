@@ -2120,6 +2120,13 @@ export function clearToast(): void {
   _toast.set(null);
 }
 
+function clearTransientToast(): void {
+  const current = untracked(() => _toast());
+  if (current && !current.action) {
+    clearToast();
+  }
+}
+
 export function showToast(
   message: string,
   options?: { action?: ToastAction; durationMs?: number },
@@ -2344,15 +2351,20 @@ export function sourceFilter(): string | null {
 }
 
 export function setSourceFilter(id: string | null): void {
+  const changed = untracked(() => _sourceFilter()) !== id;
   batch(() => {
     _sourceFilter.set(id);
     _selectedOccurrence.set(null);
     _aiScopeOverride.set(null);
     _aiConfirmOpen.set(false);
+    if (changed) clearTransientToast();
   });
 }
 
 export function setActiveView(view: ActiveView): void {
+  const changed =
+    untracked(() => _activeView()) !== view ||
+    untracked(() => _activePage()) !== "library";
   batch(() => {
     if (view === "x" && !xSources().some(s => s.id === sourceFilter())) setSourceFilter(null);
     if (view === "all" && _activeView() === "x") setSourceFilter(null);
@@ -2360,6 +2372,7 @@ export function setActiveView(view: ActiveView): void {
     _activePage.set("library");
     _aiScopeOverride.set(null);
     _aiConfirmOpen.set(false);
+    if (changed) clearTransientToast();
   });
 }
 
@@ -2513,6 +2526,7 @@ export function startSearchingFromNotice(): void {
 }
 
 export function setActivePage(page: AppPage): void {
+  const changed = untracked(() => _activePage()) !== page;
   batch(() => {
     if (page !== "sources") {
       _addSourceOpen.set(false);
@@ -2524,6 +2538,7 @@ export function setActivePage(page: AppPage): void {
     }
     _aiConfirmOpen.set(false);
     _activePage.set(page);
+    if (changed) clearTransientToast();
   });
 }
 
@@ -3390,95 +3405,6 @@ export interface RefreshLibraryOptions {
  * and already-imported static file caches on this device (one-way, read-only).
  * Never overwrites or advances an extension source's `syncedAt`/`receivedAt` or a file source's `importedAt`.
  */
-function bookmarkSyncSignature(b: RawBookmark): string {
-  return JSON.stringify([
-    b.url,
-    b.title,
-    b.folderPath,
-    b.dateAdded,
-    b.xPost?.id ?? "",
-    b.xPost?.author ?? "",
-    b.xPost?.publishedAt ?? 0,
-    b.xPost?.text ?? "",
-  ]);
-}
-
-function countBookmarkMapDiff(
-  prev: Map<string, string[]>,
-  next: Map<string, string[]>,
-): number {
-  let changed = 0;
-  const keys = new Set<string>([...prev.keys(), ...next.keys()]);
-  for (const key of keys) {
-    const before = prev.get(key) ?? [];
-    const after = next.get(key) ?? [];
-    if (before.length === 1 && after.length === 1) {
-      if (before[0] !== after[0]) changed += 1;
-      continue;
-    }
-    const counts = new Map<string, number>();
-    for (const sig of before) counts.set(sig, (counts.get(sig) ?? 0) + 1);
-    let added = 0;
-    for (const sig of after) {
-      const n = counts.get(sig) ?? 0;
-      if (n > 0) counts.set(sig, n - 1);
-      else added += 1;
-    }
-    let removed = 0;
-    for (const n of counts.values()) removed += n;
-    changed += Math.max(added, removed);
-  }
-  return changed;
-}
-
-function summarizeInjectedChanges(
-  prevSources: Source[],
-  prevRawBookmarks: RawBookmark[],
-  nextSources: Source[],
-  nextRawBookmarks: RawBookmark[],
-): { changedSources: number; changedItems: number } {
-  const prevEnabledIds = new Set(
-    prevSources
-      .filter((s) => s.enabled && (s.origin === "extension" || s.origin === "x"))
-      .map((s) => s.id),
-  );
-  const groupBySource = (items: RawBookmark[], allowed: Set<string>) => {
-    const grouped = new Map<string, Map<string, string[]>>();
-    for (const item of items) {
-      if (!allowed.has(item.sourceId)) continue;
-      let byGuid = grouped.get(item.sourceId);
-      if (!byGuid) {
-        byGuid = new Map();
-        grouped.set(item.sourceId, byGuid);
-      }
-      const sig = bookmarkSyncSignature(item);
-      const list = byGuid.get(item.guid);
-      if (list) list.push(sig);
-      else byGuid.set(item.guid, [sig]);
-    }
-    return grouped;
-  };
-  const nextInjected = nextSources.filter(
-    (s) => s.enabled && (s.origin === "extension" || s.origin === "x"),
-  );
-  const nextIds = new Set(nextInjected.map((s) => s.id));
-  const prevGrouped = groupBySource(prevRawBookmarks, prevEnabledIds);
-  const nextGrouped = groupBySource(nextRawBookmarks, nextIds);
-  let changedSources = 0;
-  let changedItems = 0;
-  for (const s of nextInjected) {
-    const diff = countBookmarkMapDiff(
-      prevGrouped.get(s.id) ?? new Map(),
-      nextGrouped.get(s.id) ?? new Map(),
-    );
-    if (diff > 0) {
-      changedSources += 1;
-      changedItems += diff;
-    }
-  }
-  return { changedSources, changedItems };
-}
-
 export async function refreshLibrary(
   options?: RefreshLibraryOptions,
 ): Promise<void> {
@@ -3703,21 +3629,6 @@ export async function refreshLibrary(
             failed: reconciled.summary.failedCount,
           }),
         );
-      } else if (reason === "extension-received") {
-        const diff = summarizeInjectedChanges(
-          prevSources,
-          prevRawBookmarks,
-          mergedSources,
-          allRaw,
-        );
-        if (diff.changedSources > 0 && diff.changedItems > 0) {
-          showToast(
-            t("toast.extensionReceived", {
-              sources: diff.changedSources,
-              changed: diff.changedItems,
-            }),
-          );
-        }
       } else if (reason === "manual") {
         if (injectedSources.length > 0) {
           showToast(t("toast.refreshedWithExtensionHint", { count: nextItemCount }));

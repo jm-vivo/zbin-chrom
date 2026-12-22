@@ -805,7 +805,6 @@ toast:
   restoredBatch: "已恢复 %{count} 条已隐藏书签到书签库"
   accounts: "（含 %{count} 个插件账号）"
   synced: "已刷新 %{sources} 个来源%{accounts}，共 %{count} 条书签"
-  extensionReceived: "已接收 %{sources} 个账号的新快照（变更 %{changed} 条），搜索结果已更新"
   refreshedWithExtensionHint: "已刷新书签库（%{count} 条，仅重读本机缓存）。如需拉取浏览器新增书签，请在插件中点击「同步当前账号书签」。"
   refreshed: "已刷新 %{sources} 个本机来源，共 %{count} 条书签"
   refreshedEmpty: "书签库已刷新（暂无可读取的本机来源）"

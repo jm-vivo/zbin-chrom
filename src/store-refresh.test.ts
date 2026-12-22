@@ -6,11 +6,16 @@ import {
 } from "./core/account-bridge";
 import type { RawBookmark, Source } from "./core/types";
 import {
+  clearToast,
   lastRefreshedAt,
   pollInjectedChanges,
   refreshLibrary,
   results,
+  setActivePage,
+  setActiveView,
   setQuery,
+  setSourceFilter,
+  showToast,
   sources,
   toastMessage,
 } from "./store";
@@ -130,6 +135,7 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
 
     // Manual refresh toast directs user to send from the extension
     expect(toastMessage()).toContain("同步当前账号书签");
+    clearToast();
 
     // Unchanged injected directory: polling returns false and does not advance timestamps
     const polledUnchanged = await pollInjectedChanges({
@@ -180,11 +186,11 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     ).toBe(true);
     setQuery("");
 
-    // Toast confirms only the 1 changed account and 1 changed bookmark
-    expect(toastMessage()).toBe("已接收 1 个账号的新快照（变更 1 条），搜索结果已更新");
+    // Issue #53: background snapshot receipt updates data silently without a global toast
+    expect(toastMessage()).toBeNull();
   });
 
-  test("Issue #50: background poll ignores no-op changes and counts only actually changed accounts", async () => {
+  test("Issue #50 & #53: background poll updates data silently without popping snapshot toast or bumping refresh time", async () => {
     setLocale("zh-CN");
 
     const baseT = 1_700_010_000_000;
@@ -248,13 +254,13 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
 
     await refreshLibrary({ ...deps, reason: "manual", now: manualT });
     expect(lastRefreshedAt()).toBe(manualT);
-    const manualToast = toastMessage();
+    clearToast();
 
     // 1. Signature changed (e.g. file touched or migrations rewritten) with identical bookmarks -> silent, no refresh timestamp bump
     currentSig = "sig-v2-touched";
     await pollInjectedChanges({ ...deps, now: touchT });
     expect(lastRefreshedAt()).toBe(manualT);
-    expect(toastMessage()).toBe(manualToast);
+    expect(toastMessage()).toBeNull();
 
     // 2. Only dateLastUsed changed (visiting a bookmark in Chrome) -> silent, no refresh timestamp bump
     extA = {
@@ -286,9 +292,9 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     currentSig = "sig-v3-visited";
     await pollInjectedChanges({ ...deps, now: touchT + 1_000 });
     expect(lastRefreshedAt()).toBe(manualT);
-    expect(toastMessage()).toBe(manualToast);
+    expect(toastMessage()).toBeNull();
 
-    // 3. Only 1 of the 3 accounts adds 1 bookmark -> toast reports 1 account and 1 item, NOT 3 accounts;
+    // 3. Account adds 1 bookmark -> data & search update silently without popping a global toast;
     // global lastRefreshedAt stays at manualT
     extB = {
       ...makePayload(updateT, updateT, [
@@ -301,7 +307,66 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     currentSig = "sig-v4-one-added";
     await pollInjectedChanges({ ...deps, now: updateT });
     expect(lastRefreshedAt()).toBe(manualT);
-    expect(toastMessage()).toBe("已接收 1 个账号的新快照（变更 1 条），搜索结果已更新");
+    expect(toastMessage()).toBeNull();
+    expect(results().some((hit) => hit.item.canonicalUrl === "https://beta2.example.com")).toBe(true);
+  });
+
+  test("Issue #53: switching accounts, X view, or pages clears transient toasts but keeps actionable toasts", async () => {
+    const baseT = 1_700_015_000_000;
+    const extPayload = {
+      ...makePayload(baseT, baseT, [
+        { id: "a1", title: "Alpha", url: "https://alpha.example.com" },
+      ]),
+      profileName: "Chrome A",
+      accountEmail: "a@company.dev",
+    };
+    const builtA = buildInjectedSource(extPayload);
+    const xSource: Source = {
+      id: "x:zbinlq",
+      browser: "chrome",
+      profileDir: "x:zbinlq",
+      name: "X · @zbinlq",
+      origin: "x",
+      bookmarksPath: "x://zbinlq",
+      enabled: true,
+      syncedAt: baseT,
+      receivedAt: baseT,
+      lastSyncedAt: baseT,
+    };
+
+    await refreshLibrary({
+      reason: "manual",
+      now: baseT,
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => ({
+        sources: [builtA.source, xSource],
+        rawBookmarks: builtA.bookmarks,
+        signature: "sig-switch-test",
+      }),
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    });
+    expect(toastMessage()).not.toBeNull();
+
+    // Switching to a specific Chrome account clears the transient refresh toast
+    setSourceFilter(builtA.source.id);
+    expect(toastMessage()).toBeNull();
+
+    // Switching to X bookmarks view clears a transient toast
+    showToast("Transient info");
+    expect(toastMessage()).toBe("Transient info");
+    setActiveView("x");
+    expect(toastMessage()).toBeNull();
+
+    // Switching to another page clears a transient toast
+    showToast("Another transient info");
+    setActivePage("sources");
+    expect(toastMessage()).toBeNull();
+
+    // Actionable toasts (e.g. Undo hide) are preserved across view switches
+    showToast("Hidden item", { action: { label: "Undo", onPress: () => {} } });
+    setActiveView("starred");
+    expect(toastMessage()).toBe("Hidden item");
+    clearToast();
   });
 
   test("Issue #50: refreshLibrary background reason preserves existing lastRefreshedAt", async () => {
