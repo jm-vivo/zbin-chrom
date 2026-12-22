@@ -805,7 +805,7 @@ toast:
   restoredBatch: "Restored %{count} hidden bookmarks to Library"
   accounts: " (extension accounts: %{count})"
   synced: "Library refreshed: %{sources}%{accounts} · Bookmarks: %{count}"
-  extensionReceived: "Received snapshot from %{sources} account(s) · Library updated (%{count} bookmarks)"
+  extensionReceived: "Received snapshot from %{sources} account(s) (%{changed} changed) · Search updated"
   refreshedWithExtensionHint: "Library refreshed (%{count} bookmarks from local cache). To pull new browser bookmarks, click “Sync Current Account Bookmarks” in the extension."
   refreshed: "Library refreshed: %{sources} local source(s) · Bookmarks: %{count}"
   refreshedEmpty: "Library refreshed (no readable local sources yet)"

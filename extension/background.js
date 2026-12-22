@@ -381,7 +381,7 @@ chrome.runtime.onStartup.addListener(async () => {
   const prefs = await getStoredPrefs();
   if (!prefs.autoSync || !prefs.lastSyncAt) return;
   try {
-    await syncCurrentAccount();
+    await syncCurrentAccount(undefined, "startup");
   } catch {
     // Ignore if desktop app is not open yet
   }
@@ -392,7 +392,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   const prefs = await getStoredPrefs();
   if (!prefs.autoSync || !prefs.lastSyncAt) return;
   try {
-    await syncCurrentAccount();
+    await syncCurrentAccount(undefined, "alarm");
   } catch {
     // Ignore when desktop app is not running
   }
