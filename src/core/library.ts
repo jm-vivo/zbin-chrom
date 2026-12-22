@@ -1,5 +1,48 @@
+import { isPlaceholderAiSummary, isPlaceholderAiTitle } from "./ai-title";
 import { fnv1aHex } from "./hash";
 import { hostOf, normalizeUrl } from "./normalize";
+
+const LEGACY_AI_SUMMARY_RE = /^\[AI\s*摘要\]\s*/i;
+
+function splitLegacyNote(note: string | undefined): {
+  legacySummary?: string;
+  pureNote?: string;
+} {
+  if (!note) return {};
+  let legacySummary: string | undefined;
+  const userLines: string[] = [];
+  for (const rawLine of note.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (LEGACY_AI_SUMMARY_RE.test(trimmed)) {
+      if (!legacySummary) {
+        const extracted = trimmed.replace(LEGACY_AI_SUMMARY_RE, "").trim();
+        if (extracted && !isPlaceholderAiSummary(extracted)) legacySummary = extracted;
+      }
+      continue;
+    }
+    userLines.push(rawLine);
+  }
+  const pureNote = userLines.join("\n").trim();
+  return {
+    ...(legacySummary ? { legacySummary } : {}),
+    ...(pureNote ? { pureNote } : {}),
+  };
+}
+
+function deriveDisplayTitleFromSummary(
+  summary: string | undefined,
+  author: string,
+  rawTitle: string,
+): string | undefined {
+  if (!summary || !rawTitle.startsWith(`@${author} · `)) return undefined;
+  const trimmed = summary.trim();
+  if (!trimmed || !/[\u3400-\u9fff]/.test(trimmed) || isPlaceholderAiTitle(trimmed)) {
+    return undefined;
+  }
+  const chars = Array.from(trimmed);
+  if (chars.length > 36) return undefined;
+  return trimmed;
+}
 import type {
   HealthState,
   LibraryCountSummary,
@@ -143,14 +186,37 @@ export function partitionLibrary(
       : undefined;
     const post = occurrence?.xPost ?? bucket.xPost;
     const postHash = post && fnv1aHex(post.text);
-    const preferredTitle = (postHash && meta?.xTitles?.[postHash]) ||
-      meta?.title?.trim() || occurrence?.title || bucket.title;
+    const { legacySummary, pureNote } = splitLegacyNote(meta?.note);
+    const hasExplicitXSummary = Boolean(
+      postHash && meta?.xSummaries && Object.prototype.hasOwnProperty.call(meta.xSummaries, postHash),
+    );
+    const aiSummary = post
+      ? (hasExplicitXSummary
+          ? (meta?.xSummaries?.[postHash!]?.trim() || undefined)
+          : (legacySummary || undefined))
+      : (meta?.summary !== undefined
+          ? (meta.summary.trim() || undefined)
+          : (legacySummary || undefined));
+    const rawTitle = occurrence?.title || bucket.title;
+    const explicitXTitle = postHash && meta?.xTitles?.[postHash]?.trim();
+    const titleResetByUser = Boolean(
+      postHash && meta?.xManualTitleHashes?.includes(postHash) && !explicitXTitle,
+    );
+    const summaryTitleFallback =
+      post && !titleResetByUser
+        ? deriveDisplayTitleFromSummary(aiSummary, post.author, rawTitle)
+        : undefined;
+    const preferredTitle =
+      explicitXTitle ||
+      meta?.title?.trim() ||
+      summaryTitleFallback ||
+      rawTitle;
     const tags = meta?.tags
       ? Array.from(
           new Set(meta.tags.map((t) => t.trim()).filter((t) => t.length > 0)),
         )
       : [];
-    const note = meta?.note?.trim() ? meta.note.trim() : undefined;
+    const note = pureNote;
     const starred = Boolean(meta?.starred);
     const health = healthByCanonicalUrl[bucket.canonicalUrl];
 
@@ -164,6 +230,7 @@ export function partitionLibrary(
       host: hostOf(bucket.canonicalUrl),
       occurrences: bucket.occurrences,
       tags,
+      ...(aiSummary ? { aiSummary } : {}),
       note,
       starred,
       ...(isHidden ? { hidden: true } : {}),

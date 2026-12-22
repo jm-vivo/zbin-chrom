@@ -1,7 +1,6 @@
 import { computed, effect, Scroll, signal, Text, token, View, type ScrollRef } from "nsh";
 import { Dialog, Input, Menu, MenuItem } from "nsh/base";
 import { t } from "nsh/i18n";
-import { extractAiSummary } from "../core/ai-organize";
 import { fnv1aHex } from "../core/hash";
 import { canOpenInDefaultBrowser, launchCapability, planLaunch } from "../core/launcher";
 import {
@@ -183,8 +182,9 @@ export function Inspector() {
   const tagDraft = signal("");
   const editingTitle = signal(false);
   const titleDraft = signal("");
+  const editingSummary = signal(false);
   const summaryDraft = signal("");
-  let lastSummaryItemId: string | undefined;
+  let lastItemId: string | undefined;
   const currentId = computed(() => selectedItem()?.id);
   const lastSync = () => {
     const item = selectedItem();
@@ -200,16 +200,14 @@ export function Inspector() {
   effect(() => {
     const item = selectedItem();
     const id = item?.id;
-    const syncedSummary = extractAiSummary(item?.note);
-    if (id !== lastSummaryItemId) {
-      lastSummaryItemId = id;
+    if (id !== lastItemId) {
+      lastItemId = id;
       if (id) content?.scrollTo({ y: 0, animated: false });
       tagDraft.set("");
       editingTitle.set(false);
       titleDraft.set("");
-      summaryDraft.set(syncedSummary);
-    } else if (syncedSummary !== summaryDraft().replace(/[\r\n]+/g, " ").trim()) {
-      summaryDraft.set(syncedSummary);
+      editingSummary.set(false);
+      summaryDraft.set("");
     }
   });
   const submitTag = () => {
@@ -326,37 +324,41 @@ export function Inspector() {
                       <If when={editingTitle()} else={
                         <View class="gap-1.5">
                           <If when={item().xPost} else={
-                            <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
-                              {item().title}
-                            </Text>
-                          }>
-                            <XPostDetail item={item()} />
-                          </If>
-                          <View class="flex-row flex-wrap items-center gap-2">
-                            <View
-                              testID="inspector-title-edit"
-                              role="button"
-                              onPress={beginEditTitle}
-                              class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
-                            >
-                              <Text class="text-[11px] font-medium text-primary">
-                                {t("inspector.editTitle")}
-                              </Text>
-                            </View>
-                            <If when={titleManual()}>
-                              <Badge testID="inspector-title-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+                            <View class="gap-1">
                               <View
-                                testID="inspector-title-reset"
                                 role="button"
-                                onPress={() => resetCustomTitle(item().id, { postHash: postHash() })}
-                                class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+                                tooltip={<Hint text={t("inspector.editTitleHint")} />}
+                                onPress={beginEditTitle}
+                                class="rounded-lg px-1 py-0.5 -mx-1 hover:bg-mist"
                               >
-                                <Text class="text-[11px] text-muted-foreground">
-                                  {t("inspector.resetTitle")}
+                                <Text testID="inspector-title" class="text-lg font-bold leading-snug text-foreground">
+                                  {item().title}
                                 </Text>
                               </View>
-                            </If>
-                          </View>
+                              <If when={titleManual()}>
+                                <View class="flex-row flex-wrap items-center gap-1.5">
+                                  <Badge testID="inspector-title-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+                                  <View
+                                    testID="inspector-title-reset"
+                                    role="button"
+                                    onPress={() => resetCustomTitle(item().id, { postHash: postHash() })}
+                                    class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
+                                  >
+                                    <Text class="text-[11px] text-muted-foreground">
+                                      {t("inspector.resetTitle")}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </If>
+                            </View>
+                          }>
+                            <XPostDetail
+                              item={item()}
+                              onEditTitle={beginEditTitle}
+                              titleManual={titleManual()}
+                              onResetTitle={() => resetCustomTitle(item().id, { postHash: postHash() })}
+                            />
+                          </If>
                         </View>
                       }>
                         <View class="gap-1.5">
@@ -470,41 +472,96 @@ export function Inspector() {
                   </Each>
                 </View>
 
-                <View class="gap-1.5">
-                  <View class="flex-row flex-wrap items-center justify-between gap-1">
-                    <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.summary")}</Text>
-                    <If when={isItemSummaryManual(item().id)}>
-                      <View class="flex-row items-center gap-1.5">
-                        <Badge testID="inspector-summary-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
-                        <View
-                          testID="inspector-summary-unlock"
-                          role="button"
-                          onPress={() => unlockSummary(item().id)}
-                          class="rounded-md px-1.5 py-0.5 hover:bg-secondary"
-                        >
-                          <Text class="text-[11px] text-primary">
-                            {t("inspector.unlockSummary")}
-                          </Text>
+                {(() => {
+                  const postHash = () => item().xPost ? fnv1aHex(item().xPost!.text) : undefined;
+                  const summaryManual = () => isItemSummaryManual(item().id, postHash());
+                  const beginEditSummary = () => {
+                    summaryDraft.set(item().aiSummary ?? "");
+                    editingSummary.set(true);
+                  };
+                  const commitSummary = () => {
+                    setManualSummary(item().id, summaryDraft(), { postHash: postHash() });
+                    editingSummary.set(false);
+                  };
+                  return (
+                    <View class="gap-3">
+                      <If when={editingSummary()} else={
+                        <If when={item().aiSummary}>
+                          {(summaryText) => (
+                            <View class="gap-1 rounded-xl bg-accent/55 px-3 py-2">
+                              <View class="flex-row flex-wrap items-center justify-between gap-1">
+                                <Text class="text-[11px] font-semibold text-accent-foreground">
+                                  {t("inspector.summary")}
+                                </Text>
+                                <If when={summaryManual()}>
+                                  <View class="flex-row items-center gap-1.5">
+                                    <Badge testID="inspector-summary-manual-badge" label={t("inspector.manualBadge")} variant="accent" />
+                                    <View
+                                      testID="inspector-summary-unlock"
+                                      role="button"
+                                      onPress={() => unlockSummary(item().id, { postHash: postHash() })}
+                                      class="rounded-md px-1 py-0.5 hover:bg-secondary"
+                                    >
+                                      <Text class="text-[11px] text-primary">
+                                        {t("inspector.unlockSummary")}
+                                      </Text>
+                                    </View>
+                                  </View>
+                                </If>
+                              </View>
+                              <View
+                                role="button"
+                                tooltip={<Hint text={t("inspector.editSummaryHint")} />}
+                                onPress={beginEditSummary}
+                                class="rounded-md px-1 py-0.5 -mx-1 hover:bg-card/60"
+                              >
+                                <Text testID="inspector-summary-text" class="text-xs leading-5 text-foreground">
+                                  {summaryText()}
+                                </Text>
+                              </View>
+                            </View>
+                          )}
+                        </If>
+                      }>
+                        <View class="gap-1.5">
+                          <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.summary")}</Text>
+                          <Input
+                            testID="inspector-summary-input"
+                            multiline
+                            value={summaryDraft()}
+                            placeholder={t("inspector.summaryPlaceholder")}
+                            onChange={(e) => summaryDraft.set(e.value)}
+                            class="h-16 rounded-xl border border-primary/40 bg-mist px-2.5 py-2 text-xs leading-5 text-foreground placeholder:text-muted-foreground"
+                          />
+                          <View class="flex-row items-center gap-1.5">
+                            <Button testID="inspector-summary-save" size="sm" variant="primary" label={t("inspector.saveTitle")} onPress={commitSummary} />
+                            <Button testID="inspector-summary-cancel" size="sm" variant="ghost" label={t("inspector.cancelEdit")} onPress={() => editingSummary.set(false)} />
+                          </View>
                         </View>
-                      </View>
-                    </If>
-                  </View>
-                  <Input testID="inspector-summary" multiline value={summaryDraft()}
-                    placeholder={t("inspector.summaryPlaceholder")}
-                    onChange={(e) => {
-                      summaryDraft.set(e.value);
-                      setManualSummary(item().id, e.value);
-                    }}
-                    class="h-14 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
-                </View>
+                      </If>
 
-                <View class="gap-1.5">
-                  <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.note")}</Text>
-                  <Input testID="inspector-note" multiline value={item().note ?? ""}
-                    placeholder={t("inspector.notePlaceholder")}
-                    onChange={(e) => setNote(item().id, e.value)}
-                    class="h-20 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
-                </View>
+                      <View class="gap-1.5">
+                        <View class="flex-row items-center justify-between gap-1">
+                          <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.note")}</Text>
+                          <If when={!item().aiSummary && !editingSummary()}>
+                            <View
+                              testID="inspector-summary-add"
+                              role="button"
+                              onPress={beginEditSummary}
+                              class="rounded-md px-1 py-0.5 hover:bg-secondary"
+                            >
+                              <Text class="text-[11px] text-muted-foreground">{t("inspector.addSummary")}</Text>
+                            </View>
+                          </If>
+                        </View>
+                        <Input testID="inspector-note" multiline value={item().note ?? ""}
+                          placeholder={t("inspector.notePlaceholder")}
+                          onChange={(e) => setNote(item().id, e.value)}
+                          class="h-16 rounded-xl border border-transparent bg-mist px-2.5 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary/40" />
+                      </View>
+                    </View>
+                  );
+                })()}
 
                 <View class="gap-2">
                   <Text class="text-xs font-semibold text-sidebar-foreground">{t("inspector.tags")}</Text>

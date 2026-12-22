@@ -172,16 +172,15 @@ test("small X view keeps model choices in reach and never silently falls back to
   expect(app.texts().join(" ")).not.toContain("运营/成本");
 });
 
-test("Issue #46: Inspector manually edits AI title and summary, persists across restart, preserves manual note lines, and unlocks cleanly", async () => {
+test("Issue #48 (Scheme A): Title / AI Summary / pure Note are cleanly separated, click-to-edit inline, migrated from legacy [AI 摘要], persisted, and unlocked", async () => {
   const id = fnv1aHex(url);
   const hash = fnv1aHex(post.text);
   const files: Record<string, string> = {
     "/mock/injected/x_team.json": snapshot("team"),
     "/mock/library.json": JSON.stringify({
       [id]: {
-        tags: ["信息管理/待识别链接"],
-        note: "[AI 摘要] 待补充网址及用途\n个人收藏备注",
-        xTitles: { [hash]: "未提供具体内容的网址记录" },
+        tags: ["运营/成本"],
+        note: "[AI 摘要] 全球仓储单件成本同比下降\n个人收藏备注",
       },
     }),
   };
@@ -214,34 +213,41 @@ test("Issue #46: Inspector manually edits AI title and summary, persists across 
   });
   await app.press("id:nav-x");
   await app.press("id:source-chip-ext:x_team");
-  await app.waitUntil(() => app.shows("id:inspector-title-edit"));
-  expect(app.value("id:inspector-summary")).toBe("待补充网址及用途");
+  await app.waitUntil(() => app.shows("id:x-post-title"));
 
-  // Manually edit X title/summary heading
-  await app.press("id:inspector-title-edit");
+  // Legacy `[AI 摘要]` splits cleanly into lightweight `AI 总结` + pure `备注`, and raw English title falls back to Chinese summary
+  expect(app.shows("id:inspector-title-edit")).toBe(false);
+  expect(app.shows("id:inspector-summary-text")).toBe(true);
+  expect(app.texts().join(" ")).toContain("全球仓储单件成本同比下降");
+  expect(app.value("id:inspector-note")).toBe("个人收藏备注");
+
+  // Click title itself directly to edit inline (no standalone button row)
+  await app.press("id:x-post-title");
   await app.clear("id:inspector-title-input");
   await app.type("id:inspector-title-input", "各地区仓储成本变化复盘");
   await app.press("id:inspector-title-save");
   await app.waitUntil(() => app.shows("id:inspector-title-manual-badge"));
   expect(app.texts().join(" ")).toContain("各地区仓储成本变化复盘");
 
-  // Manually edit AI summary while preserving manual note lines
-  await app.clear("id:inspector-summary");
-  await app.type("id:inspector-summary", "华东华南仓储单件成本下降");
+  // Click lightweight AI summary text directly to edit inline (migrates legacy `[AI 摘要]` out of `note`)
+  await app.press("id:inspector-summary-text");
+  await app.clear("id:inspector-summary-input");
+  await app.type("id:inspector-summary-input", "华东华南仓储单件成本持续下降。");
+  await app.press("id:inspector-summary-save");
   await app.waitUntil(() => app.shows("id:inspector-summary-manual-badge"));
-  expect(app.value("id:inspector-note")).toBe("[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注");
+  expect(app.value("id:inspector-note")).toBe("个人收藏备注");
 
-  // Wait for immediate persistence to flush into /mock/library.json
+  // Wait for immediate persistence to flush separated Scheme A fields into /mock/library.json
   await app.waitUntil(() => {
     const saved = JSON.parse(files["/mock/library.json"] ?? "{}");
-    return saved[id]?.titleManual === undefined &&
-      saved[id]?.xManualTitleHashes?.includes(hash) &&
-      saved[id]?.summaryManual === true &&
+    return saved[id]?.xManualTitleHashes?.includes(hash) &&
+      saved[id]?.xManualSummaryHashes?.includes(hash) &&
       saved[id]?.xTitles?.[hash] === "各地区仓储成本变化复盘" &&
-      saved[id]?.note === "[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注";
+      saved[id]?.xSummaries?.[hash] === "华东华南仓储单件成本持续下降。" &&
+      saved[id]?.note === "个人收藏备注";
   });
 
-  // Restart app against same persisted files -> edits and manual locks survive
+  // Restart app against same persisted files -> all 3 distinct fields and locks survive
   const restarted = await open("./App.tsx", {
     width: 1200, height: 760, platform: "macos", locale: "zh-CN", modules,
   });
@@ -250,13 +256,12 @@ test("Issue #46: Inspector manually edits AI title and summary, persists across 
   await restarted.waitUntil(() => restarted.shows("id:inspector-title-manual-badge"));
   expect(restarted.shows("id:inspector-summary-manual-badge")).toBe(true);
   expect(restarted.texts().join(" ")).toContain("各地区仓储成本变化复盘");
-  expect(restarted.value("id:inspector-summary")).toBe("华东华南仓储单件成本下降");
-  expect(restarted.value("id:inspector-note")).toBe("[AI摘要] 华东华南仓储单件成本下降\n个人收藏备注");
+  expect(restarted.texts().join(" ")).toContain("华东华南仓储单件成本持续下降。");
+  expect(restarted.value("id:inspector-note")).toBe("个人收藏备注");
 
-  // Unlock summary & reset title back to original
+  // Unlock summary & reset title back to original/summary fallback
   await restarted.press("id:inspector-summary-unlock");
   await restarted.waitUntil(() => !restarted.shows("id:inspector-summary-manual-badge"));
   await restarted.press("id:inspector-title-reset");
   await restarted.waitUntil(() => !restarted.shows("id:inspector-title-manual-badge"));
-  expect(restarted.texts().join(" ")).not.toContain("各地区仓储成本变化复盘");
 });

@@ -1,4 +1,4 @@
-import { CHINESE_TITLE_RULE, chineseTitle, hasMeaningfulXPostText } from "./ai-title";
+import { CHINESE_TITLE_RULE, chineseTitle, hasMeaningfulXPostText, isPlaceholderAiSummary } from "./ai-title";
 
 export type XAiTask = "tag" | "translate";
 export interface XAiInput {
@@ -9,6 +9,7 @@ export interface XAiResult {
   id: string;
   tags?: string[];
   title?: string;
+  summary?: string;
   translation?: string;
 }
 
@@ -24,7 +25,7 @@ interface XAiBatch {
 }
 
 const TASK_PROMPTS = {
-  tag: (id: string) => `根据每篇帖子的实际主题生成 1 至 3 个简短的中文「一级/二级」标签，同领域复用一级名。避免“社交平台、其他、杂项”等笼统分类。${CHINESE_TITLE_RULE}格式 {"items":[{"id":"${id}","title":"本地部署大模型的显存要求","tags":["人工智能/大模型"]}]}。`,
+  tag: (id: string) => `根据每篇帖子的实际主题生成 1 至 3 个简短的中文「一级/二级」标签，同领域复用一级名。避免“社交平台、其他、杂项”等笼统分类。${CHINESE_TITLE_RULE}同时生成 1 至 2 句客观核心中文总结 summary（25 至 60 字，说明“帖子具体说了什么或有什么用”，不加前缀，信息不足留空）。格式 {"items":[{"id":"${id}","title":"本地部署大模型的显存要求","summary":"比较 7B 至 70B 常见量化模型在消费级显卡上的显存占用与推理速度建议。","tags":["人工智能/大模型"]}]}。`,
   translate: (id: string) => `逐句完整翻译成简体中文，保留原意、段落、专有名词、代码、账号名和链接。不得概括、删减或添加解释。格式 {"items":[{"id":"${id}","translation":"中文译文"}]}。`,
 };
 
@@ -135,7 +136,16 @@ export function collectXAiResults(
       if (task === "tag") {
         const tags = validTags(row?.tags);
         const title = chineseTitle(row?.title ?? row?.cleanTitle);
-        if (tags.length && title) results.push({ id, tags, title });
+        const rawSummary = typeof row?.summary === "string"
+          ? row.summary.replace(/\s+/g, " ").trim().slice(0, 120)
+          : "";
+        const summary =
+          rawSummary && /[\u3400-\u9fff]/.test(rawSummary) && !isPlaceholderAiSummary(rawSummary)
+            ? rawSummary
+            : undefined;
+        if (tags.length && title) {
+          results.push({ id, tags, title, ...(summary ? { summary } : {}) });
+        }
       } else {
         const value = typeof row?.translation === "string" ? row.translation.trim() : "";
         // Discard obvious summaries and oversized replies, never silently
