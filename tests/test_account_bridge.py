@@ -495,6 +495,169 @@ function bootProfile(storage, account, bookmarks, request = global.fetch) {
         ids = {a["sourceId"] for a in health["accounts"]}
         self.assertEqual(ids, {parsed["idA"], parsed["idB"]})
 
+    def test_http_background_triggers_skip_unchanged_snapshot_writes(self):
+        base_url, _ = self.start_bridge_server()
+
+        # 1. Initial v2 write
+        base_payload = {
+            "schemaVersion": 2,
+            "browser": "chrome",
+            "profileId": "prof_issue50_noop",
+            "profileName": "Work",
+            "accountEmail": "issue50@example.com",
+            "accountId": "gaia-50",
+            "autoSync": True,
+            "extensionVersion": "0.2.0",
+            "syncedAt": 1797673300000,
+            "bookmarks": make_tree([{"id": "1", "title": "One", "url": "https://one.dev"}]),
+        }
+        _, first = http_json(f"{base_url}/api/v2/inject", {**base_payload, "trigger": "manual"})
+        self.assertFalse(first["unchanged"])
+        snap_path = self.injected_dir / f"{first['storageKey']}.json"
+        mtime_1 = snap_path.stat().st_mtime_ns
+        recv_1 = first["receivedAt"]
+        sync_1 = first["syncedAt"]
+
+        time.sleep(0.02)
+
+        # 2. Background triggers (auto / startup / alarm) with identical semantics must NOT rewrite or advance timestamps
+        for trig in ("auto", "startup", "alarm"):
+            _, resp = http_json(
+                f"{base_url}/api/v2/inject",
+                {**base_payload, "trigger": trig, "syncedAt": sync_1 + 60_000},
+            )
+            self.assertTrue(resp["unchanged"], trig)
+            self.assertEqual(resp["syncedAt"], sync_1, trig)
+            self.assertEqual(resp["receivedAt"], recv_1, trig)
+            self.assertEqual(snap_path.stat().st_mtime_ns, mtime_1, trig)
+
+        # 3. Manual trigger with identical semantics still refreshes timestamps
+        _, manual_again = http_json(
+            f"{base_url}/api/v2/inject",
+            {**base_payload, "trigger": "manual", "syncedAt": sync_1 + 120_000},
+        )
+        self.assertFalse(manual_again["unchanged"])
+        self.assertEqual(manual_again["syncedAt"], sync_1 + 120_000)
+        mtime_2 = snap_path.stat().st_mtime_ns
+        sync_2 = manual_again["syncedAt"]
+
+        time.sleep(0.02)
+
+        # 4. Background trigger with an actual bookmark change writes normally
+        _, changed = http_json(
+            f"{base_url}/api/v2/inject",
+            {
+                **base_payload,
+                "trigger": "auto",
+                "syncedAt": sync_2 + 60_000,
+                "bookmarks": make_tree([
+                    {"id": "1", "title": "One", "url": "https://one.dev"},
+                    {"id": "2", "title": "Two", "url": "https://two.dev"},
+                ]),
+            },
+        )
+        self.assertFalse(changed["unchanged"])
+        self.assertEqual(changed["bookmarkCount"], 2)
+        self.assertEqual(changed["syncedAt"], sync_2 + 60_000)
+        self.assertGreaterEqual(snap_path.stat().st_mtime_ns, mtime_2)
+
+        # 5. Legacy v1 payload with alarm trigger and identical content skips rewrite
+        v1_payload = {
+            "schemaVersion": 1,
+            "browser": "chrome",
+            "profileName": "Legacy",
+            "accountEmail": "legacy50@example.com",
+            "syncedAt": 1797673400000,
+            "bookmarks": make_tree([{"id": "l1", "title": "L1", "url": "https://l1.dev"}]),
+        }
+        _, v1_first = http_json(f"{base_url}/api/inject", {**v1_payload, "trigger": "manual"})
+        v1_path = self.injected_dir / f"{v1_first['storageKey']}.json"
+        v1_mtime = v1_path.stat().st_mtime_ns
+        time.sleep(0.02)
+        _, v1_alarm = http_json(f"{base_url}/api/inject", {**v1_payload, "trigger": "alarm", "syncedAt": 1797673500000})
+        self.assertTrue(v1_alarm["unchanged"])
+        self.assertEqual(v1_path.stat().st_mtime_ns, v1_mtime)
+
+        # 6. Pending needs_review with unchanged alarm trigger does NOT rewrite snapshot or migrations/state.json
+        legacy_amb = {
+            "schemaVersion": 1,
+            "browser": "chrome",
+            "profileName": "默认账号",
+            "syncedAt": 1797673000000,
+            "bookmarks": make_tree([{"id": "amb1", "title": "Amb", "url": "https://amb.dev"}]),
+        }
+        (self.injected_dir / "chrome_legacy_amb50.json").write_text(json.dumps(legacy_amb), "utf-8")
+        amb_v2 = {
+            "schemaVersion": 2,
+            "browser": "chrome",
+            "profileId": "prof_amb50",
+            "profileName": "默认账号",
+            "syncedAt": 1797673600000,
+            "bookmarks": make_tree([{"id": "n1", "title": "New", "url": "https://new.dev"}]),
+        }
+        _, amb_1 = http_json(f"{base_url}/api/v2/inject", {**amb_v2, "trigger": "manual"})
+        self.assertEqual(amb_1["migration"]["status"], "needs_review")
+        amb_path = self.injected_dir / f"{amb_1['storageKey']}.json"
+        state_path = self.injected_dir / "migrations" / "state.json"
+        amb_mtime = amb_path.stat().st_mtime_ns
+        state_mtime = state_path.stat().st_mtime_ns
+        time.sleep(0.02)
+        _, amb_2 = http_json(f"{base_url}/api/v2/inject", {**amb_v2, "trigger": "alarm", "syncedAt": 1797673700000})
+        self.assertTrue(amb_2["unchanged"])
+        self.assertEqual(amb_path.stat().st_mtime_ns, amb_mtime)
+        self.assertEqual(state_path.stat().st_mtime_ns, state_mtime)
+
+    def test_extension_background_triggers_for_startup_and_alarm(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        bg_source = (ROOT / "extension/background.js").read_text("utf-8")
+        node_script = r"""
+const assert = require("assert");
+const bgCode = process.env.BG_CODE;
+let onStartup = null;
+let onAlarm = null;
+const triggers = [];
+const chrome = {
+  runtime: {
+    lastError: null,
+    getManifest: () => ({ version: "0.2.0" }),
+    onInstalled: { addListener() {} },
+    onStartup: { addListener(fn) { onStartup = fn; } },
+    onMessage: { addListener() {} },
+  },
+  alarms: { create() {}, onAlarm: { addListener(fn) { onAlarm = fn; } } },
+  bookmarks: {
+    onCreated: { addListener() {} },
+    onChanged: { addListener() {} },
+    onRemoved: { addListener() {} },
+    onMoved: { addListener() {} },
+    getTree(cb) { cb([]); },
+  },
+  identity: { getProfileUserInfo(a, b) { (typeof a === "function" ? a : b)({ email: "", id: "" }); } },
+  storage: {
+    local: {
+      async get() { return { profileId: "prof_trig", autoSync: true, lastSyncAt: 1000 }; },
+      async set() {},
+    },
+  },
+  action: { async setBadgeBackgroundColor() {}, async setBadgeText() {} },
+};
+const fakeFetch = async (_url, init) => {
+  const body = JSON.parse(init.body);
+  triggers.push(body.trigger);
+  return { ok: true, status: 200, async json() { return { ok: true, bookmarkCount: 0, migration: { status: "none" } }; } };
+};
+const fn = new Function("chrome", "navigator", "fetch", "setTimeout", "clearTimeout", "importScripts", "getXStatus", bgCode);
+fn(chrome, { userAgent: "Mozilla/5.0 Chrome/131.0.0.0" }, fakeFetch, () => 1, () => {}, () => {}, async () => null);
+(async () => {
+  await onStartup();
+  await onAlarm({ name: "zbin-chrom-periodic-sync" });
+  assert.deepStrictEqual(triggers, ["startup", "alarm"]);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        subprocess.check_output([node, "-e", node_script], env=dict(os.environ, BG_CODE=bg_source), text=True, timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

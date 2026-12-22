@@ -2966,6 +2966,31 @@ def list_accounts_and_migrations(include_x=False):
             pending.append(copy_rev)
     return (items, pending, x_accounts) if include_x else (items, pending)
 
+def semantic_snapshot_equal(existing, candidate):
+    if not isinstance(existing, dict) or not isinstance(candidate, dict):
+        return False
+    for key in (
+        "schemaVersion",
+        "browser",
+        "profileId",
+        "profileName",
+        "accountEmail",
+        "accountId",
+        "autoSync",
+        "extensionVersion",
+        "bookmarks",
+    ):
+        if existing.get(key) != candidate.get(key):
+            return False
+    return list(existing.get("migratedFrom") or []) == list(candidate.get("migratedFrom") or [])
+
+def review_equal_ignoring_time(a, b):
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    return {k: v for k, v in a.items() if k != "updatedAt"} == {
+        k: v for k, v in b.items() if k != "updatedAt"
+    }
+
 def ingest_payload(data):
     browser = normalize_browser(data.get("browser"))
     profile_id = normalize_profile_id(data.get("profileId"))
@@ -2975,6 +3000,8 @@ def ingest_payload(data):
     now_ms = int(time.time() * 1000)
     synced_at = int(data.get("syncedAt") or now_ms)
     received_at = now_ms
+    trigger = str(data.get("trigger") or "").strip().lower()
+    is_background_trigger = trigger in ("auto", "startup", "alarm")
     bookmarks = data["bookmarks"]
     ident = resolve_identity(browser, profile_id, acc_id, email, profile)
     target_key = ident["key"]
@@ -3009,7 +3036,16 @@ def ingest_payload(data):
         return obj
 
     if not profile_id:
+        existing_v1 = None
+        if os.path.exists(target_path):
+            try:
+                with open(target_path, "r", encoding="utf-8") as f:
+                    existing_v1 = json.load(f)
+            except Exception:
+                existing_v1 = None
         payload = make_payload(prior_migrated)
+        if is_background_trigger and semantic_snapshot_equal(existing_v1, payload):
+            return ident, existing_v1, {"status": "none", "unchanged": True}
         atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
         return ident, payload, {"status": "none"}
 
@@ -3106,7 +3142,11 @@ def ingest_payload(data):
             cands_out.append(cand_entry)
 
         payload = make_payload(prior_migrated)
-        atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
+        unchanged = is_background_trigger and semantic_snapshot_equal(existing_data, payload)
+        if unchanged:
+            payload = existing_data
+        else:
+            atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
 
         now_ms = int(time.time() * 1000)
         review_id = f"mig:{target_key}"
@@ -3129,20 +3169,28 @@ def ingest_payload(data):
         if acc_id:
             review["targetAccountId"] = acc_id
 
-        next_pending = [r for r in state["pending"] if r.get("id") != review_id]
-        next_pending.append(review)
-        save_migration_state({"schemaVersion": 1, "pending": next_pending, "dismissedPairs": state["dismissedPairs"]})
+        if not review_equal_ignoring_time(existing_rev, review):
+            next_pending = [r for r in state["pending"] if r.get("id") != review_id]
+            next_pending.append(review)
+            save_migration_state({"schemaVersion": 1, "pending": next_pending, "dismissedPairs": state["dismissedPairs"]})
 
-        return ident, payload, {
+        outcome = {
             "status": "needs_review",
             "reviewId": review_id,
             "reason": review["reason"],
             "candidateSourceIds": [c["sourceId"] for c in cands_out],
             "backupPaths": backup_paths,
         }
+        if unchanged:
+            outcome["unchanged"] = True
+        return ident, payload, outcome
 
     payload = make_payload(prior_migrated)
-    atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
+    unchanged = is_background_trigger and semantic_snapshot_equal(existing_data, payload)
+    if unchanged:
+        payload = existing_data
+    else:
+        atomic_write_text(target_path, json.dumps(payload, ensure_ascii=False))
 
     existing_idx = next((i for i, r in enumerate(state["pending"]) if r.get("targetStorageKey") == target_key), -1)
     if existing_idx >= 0:
@@ -3152,6 +3200,7 @@ def ingest_payload(data):
         next_pending = list(state["pending"])
         if not still_valid:
             next_pending.pop(existing_idx)
+            save_migration_state({"schemaVersion": 1, "pending": next_pending, "dismissedPairs": state["dismissedPairs"]})
         else:
             updated_rev = dict(existing_rev)
             updated_rev["targetProfileName"] = profile
@@ -3166,10 +3215,11 @@ def ingest_payload(data):
             updated_rev["targetBookmarkCount"] = count_urls(bookmarks)
             updated_rev["candidates"] = still_valid
             updated_rev["updatedAt"] = int(time.time() * 1000)
-            next_pending[existing_idx] = updated_rev
-        save_migration_state({"schemaVersion": 1, "pending": next_pending, "dismissedPairs": state["dismissedPairs"]})
+            if not review_equal_ignoring_time(existing_rev, updated_rev):
+                next_pending[existing_idx] = updated_rev
+                save_migration_state({"schemaVersion": 1, "pending": next_pending, "dismissedPairs": state["dismissedPairs"]})
 
-    return ident, payload, {"status": "none"}
+    return ident, payload, ({"status": "none", "unchanged": True} if unchanged else {"status": "none"})
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -3362,6 +3412,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(500, {"ok": False, "error": "snapshot_write_failed"})
             return
 
+        is_unchanged = bool(migration.pop("unchanged", False))
         cnt = count_urls(payload["bookmarks"])
         record_connection(browser=browser, injected_count=cnt, source_id=ident["sourceId"])
         if payload.get("extensionVersion"):
@@ -3378,6 +3429,7 @@ class Handler(BaseHTTPRequestHandler):
             "pendingMigrationsCount": len(pending),
             "migration": migration,
             "reconnected": bool(_was_disconnected and _manual_reconnect),
+            "unchanged": is_unchanged,
             "syncedAt": payload.get("syncedAt"),
             "receivedAt": payload.get("receivedAt") or payload.get("syncedAt"),
         })

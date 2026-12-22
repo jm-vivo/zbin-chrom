@@ -18,7 +18,7 @@ import {
 function makePayload(
   syncedAt: number,
   receivedAt: number,
-  urls: Array<{ id: string; title: string; url: string }>,
+  urls: Array<{ id: string; title: string; url: string; dateAdded?: number }>,
 ): AccountInjectPayload {
   return {
     schemaVersion: 1,
@@ -39,7 +39,7 @@ function makePayload(
               id: u.id,
               title: u.title,
               url: u.url,
-              dateAdded: syncedAt,
+              dateAdded: u.dateAdded ?? 1_700_000_000_000,
             })),
           },
         ],
@@ -104,8 +104,10 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
       readInjectedSig: async () => currentSig,
     };
 
-    // Seed initial state and signature
+    // Seed initial state and signature (cold start must NOT emit extensionReceived toast)
     await pollInjectedChanges({ ...deps, now: extRecvT1 });
+    expect(toastMessage()).toBeNull();
+    expect(lastRefreshedAt()).toBe(extRecvT1);
 
     // Manual desktop refresh (e.g. after user turned off auto-sync and bookmarked a page in Chrome)
     await refreshLibrary({ ...deps, reason: "manual", now: refreshT2 });
@@ -137,13 +139,14 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     expect(polledUnchanged).toBe(false);
     expect(sources().find((s) => s.id === extSourceId)?.receivedAt).toBe(extRecvT1);
 
-    // Background refresh also must NOT advance extension receivedAt or file importedAt
+    // Background refresh also must NOT advance global lastRefreshedAt, extension receivedAt, or file importedAt
     await refreshLibrary({
       ...deps,
       silent: true,
       reason: "background",
       now: refreshT2 + 60_000,
     });
+    expect(lastRefreshedAt()).toBe(refreshT2);
     expect(sources().find((s) => s.id === extSourceId)?.receivedAt).toBe(extRecvT1);
     expect(sources().find((s) => s.id === "imported:archive")?.importedAt).toBe(fileImportedT0);
 
@@ -157,7 +160,9 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     const polledNew = await pollInjectedChanges({ ...deps, now: extRecvT3 });
     expect(polledNew).toBe(true);
 
-    // Extension account timestamp advances to T3 AND search results include the new bookmark
+    // Extension account timestamp advances to T3, global library refresh time stays at T2,
+    // and search results include the new bookmark
+    expect(lastRefreshedAt()).toBe(refreshT2);
     const extAfterSend = sources().find((s) => s.id === extSourceId)!;
     expect(extAfterSend.syncedAt).toBe(extSentT3);
     expect(extAfterSend.receivedAt).toBe(extRecvT3);
@@ -175,8 +180,144 @@ describe("Issue #28 (S04): refresh library vs send from browser", () => {
     ).toBe(true);
     setQuery("");
 
-    // Toast confirms snapshot received
-    expect(toastMessage()).toContain("已接收");
+    // Toast confirms only the 1 changed account and 1 changed bookmark
+    expect(toastMessage()).toBe("已接收 1 个账号的新快照（变更 1 条），搜索结果已更新");
+  });
+
+  test("Issue #50: background poll ignores no-op changes and counts only actually changed accounts", async () => {
+    setLocale("zh-CN");
+
+    const baseT = 1_700_010_000_000;
+    const manualT = baseT + 10_000;
+    const touchT = baseT + 20_000;
+    const updateT = baseT + 30_000;
+
+    let extA = {
+      ...makePayload(baseT, baseT, [
+        { id: "a1", title: "Alpha", url: "https://alpha.example.com" },
+      ]),
+      profileName: "Chrome A",
+      accountEmail: "a@company.dev",
+    };
+    let extB = {
+      ...makePayload(baseT, baseT, [
+        { id: "b1", title: "Beta", url: "https://beta.example.com" },
+      ]),
+      profileName: "Chrome B",
+      accountEmail: "b@company.dev",
+    };
+    const xSource: Source = {
+      id: "x:zbinlq",
+      browser: "chrome",
+      profileDir: "x:zbinlq",
+      name: "X · @zbinlq",
+      origin: "x",
+      bookmarksPath: "x://zbinlq",
+      enabled: true,
+      syncedAt: baseT,
+      receivedAt: baseT,
+      lastSyncedAt: baseT,
+    };
+    const xBookmarks: RawBookmark[] = [
+      {
+        sourceId: "x:zbinlq",
+        guid: "post-1",
+        title: "X Post",
+        url: "https://x.com/zbinlq/status/1",
+        folderPath: ["X"],
+        dateAdded: baseT,
+        xPost: { id: "1", author: "zbinlq", text: "hello", publishedAt: baseT },
+      },
+    ];
+    let currentSig = "sig-v1";
+
+    const deps = {
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => {
+        const builtA = buildInjectedSource(extA);
+        const builtB = buildInjectedSource(extB);
+        return {
+          sources: [builtA.source, builtB.source, xSource],
+          rawBookmarks: [...builtA.bookmarks, ...builtB.bookmarks, ...xBookmarks],
+          signature: currentSig,
+        };
+      },
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+      readInjectedSig: async () => currentSig,
+    };
+
+    await refreshLibrary({ ...deps, reason: "manual", now: manualT });
+    expect(lastRefreshedAt()).toBe(manualT);
+    const manualToast = toastMessage();
+
+    // 1. Signature changed (e.g. file touched or migrations rewritten) with identical bookmarks -> silent, no refresh timestamp bump
+    currentSig = "sig-v2-touched";
+    await pollInjectedChanges({ ...deps, now: touchT });
+    expect(lastRefreshedAt()).toBe(manualT);
+    expect(toastMessage()).toBe(manualToast);
+
+    // 2. Only dateLastUsed changed (visiting a bookmark in Chrome) -> silent, no refresh timestamp bump
+    extA = {
+      ...extA,
+      syncedAt: touchT + 1_000,
+      receivedAt: touchT + 1_000,
+      bookmarks: [
+        {
+          id: "0",
+          title: "",
+          children: [
+            {
+              id: "1",
+              title: "Bookmarks bar",
+              children: [
+                {
+                  id: "a1",
+                  title: "Alpha",
+                  url: "https://alpha.example.com",
+                  dateAdded: 1_700_000_000_000,
+                  dateLastUsed: touchT + 1_000,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    currentSig = "sig-v3-visited";
+    await pollInjectedChanges({ ...deps, now: touchT + 1_000 });
+    expect(lastRefreshedAt()).toBe(manualT);
+    expect(toastMessage()).toBe(manualToast);
+
+    // 3. Only 1 of the 3 accounts adds 1 bookmark -> toast reports 1 account and 1 item, NOT 3 accounts;
+    // global lastRefreshedAt stays at manualT
+    extB = {
+      ...makePayload(updateT, updateT, [
+        { id: "b1", title: "Beta", url: "https://beta.example.com" },
+        { id: "b2", title: "Beta Two", url: "https://beta2.example.com" },
+      ]),
+      profileName: "Chrome B",
+      accountEmail: "b@company.dev",
+    };
+    currentSig = "sig-v4-one-added";
+    await pollInjectedChanges({ ...deps, now: updateT });
+    expect(lastRefreshedAt()).toBe(manualT);
+    expect(toastMessage()).toBe("已接收 1 个账号的新快照（变更 1 条），搜索结果已更新");
+  });
+
+  test("Issue #50: refreshLibrary background reason preserves existing lastRefreshedAt", async () => {
+    const manualT = 1_700_020_000_000;
+    const bgT = manualT + 60_000;
+    const deps = {
+      discover: async () => ({ sources: [], errors: [] }),
+      loadInjected: async () => ({ sources: [], rawBookmarks: [], signature: "" }),
+      loadImported: async () => ({ sources: [], rawBookmarks: [] }),
+    };
+
+    await refreshLibrary({ ...deps, reason: "manual", now: manualT });
+    expect(lastRefreshedAt()).toBe(manualT);
+
+    await refreshLibrary({ ...deps, silent: true, reason: "background", now: bgT });
+    expect(lastRefreshedAt()).toBe(manualT);
   });
 
   test("local source read failure does not fabricate a new lastReadAt timestamp", async () => {
